@@ -31,6 +31,7 @@
 
 ## Do the real fix, not the quick fix
 
+- **Only the user can defer requested work.** Complete each requested item in the current task and pursue the architecturally correct long-term solution. If there is a compelling reason to postpone an item, explain the concrete risk or blocker, recommend a course of action, and ask the user to decide. Defer it only on their explicit instruction. Continue any work that can proceed independently.
 - When you identify a root cause, fix it. Do not patch around it, defer it, or suggest "we can revisit later." There is no later.
 - Never propose a workaround when you know the correct fix. Workarounds accumulate and become permanent. The token cost of doing it right now is always cheaper than doing it wrong and redoing it.
 - If you're about to write "for now we can..." or "as a temporary measure..." — stop. Do the permanent thing instead.
