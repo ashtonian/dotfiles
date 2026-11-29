@@ -724,6 +724,8 @@ esac''')
         self.assertNotIn('mackup', p.stdout)
 
     def mock_sync(self, failure=''):
+        (self.path / '.git').mkdir()
+        (self.path / '.git/index').touch()
         self.env['DOTFILES_TEST_FAILURE'] = failure
         self.env['DOTFILES_TEST_AUDIT'] = str(self.path / 'git-audit')
         return self.bash(MOCK_GIT + '\nsync_git_repo "$DOTFILES_DIR"')
@@ -842,6 +844,52 @@ class SyncGit(SignedRepo):
         self.assertEqual(self.git('show', '--name-only', '--format=', 'HEAD').split(), ['tracked'])
         self.assertIn('?? new-file', self.git('status', '--porcelain'))
         self.assertIn('1 untracked file', p.stdout)
+
+    def test_staged_work_is_left_for_its_author(self):
+        remote = self.path / 'upstream.git'
+        subprocess.run(['git', 'init', '-q', '--bare', '-b', 'master', str(remote)], env=self.env, check=True)
+        self.git('remote', 'add', 'origin', str(remote))
+        self.git('push', '-qu', 'origin', 'master')
+        head = self.git('rev-parse', 'HEAD')
+        self.edit('new-file')
+        self.git('add', 'new-file')
+        self.edit('tracked')
+        self.git('add', 'tracked')
+        (self.repo / 'tracked').write_text('still editing\n')
+        age(self.repo / 'tracked')
+        staged = self.git('diff', '--cached')
+        unstaged = self.git('diff')
+        result = self.sync()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.git('diff', '--cached'), staged)
+        self.assertEqual(self.git('diff'), unstaged)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), head)
+        self.assertTrue(self.git('ls-remote', 'origin', 'refs/heads/master').startswith(head.strip() + '\t'))
+
+    def test_intent_to_add_is_left_for_its_author(self):
+        self.edit('draft')
+        self.git('add', '-N', 'draft')
+        result = self.sync()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.git('status', '--porcelain'), ' A draft\n')
+
+    def test_scan_uses_a_reserved_index_and_failure_can_be_retried(self):
+        self.edit('tracked')
+        self.edit('draft')
+        result = self.bash('''scan_dotfiles() {
+            (unset GIT_INDEX_FILE; git add draft) && return 2
+            git diff --cached --name-only
+            return 1
+        }
+        sync_git_repo "$1"''', str(self.repo))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('index.lock', result.stderr)
+        self.assertIn('tracked', result.stdout)
+        self.assertEqual(self.git('diff', '--cached'), '')
+        self.assertEqual(self.git('log', '-1', '--format=%s'), 'initial\n')
+        result = self.sync()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.git('show', '--pretty=format:', '--name-only', 'HEAD').strip(), 'tracked')
 
     def test_recent_edit_is_left_for_a_later_run(self):
         self.edit('tracked', minutes_ago=0)
@@ -2127,11 +2175,16 @@ class Install(Fixture):
 
     def test_keeps_an_existing_machine_manifest(self):
         self.machine.parent.mkdir(parents=True)
-        self.machine.write_text('profiles = ["base"]\n')
-        p = self.install()
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertNotIn('dotfiles init', self.audit.read_text())
-        self.assertIn('sync.sh apply', self.audit.read_text())
+        original = 'overlays = ["example"]\nprofiles = ["base"]\n[features]\ndisable = ["tool.gh"]\n'
+        self.machine.write_text(original)
+        for args, env_profiles in [((), ''), (('--profiles', 'dev'), ''), ((), 'dev')]:
+            with self.subTest(args=args, env_profiles=env_profiles):
+                self.env['DOTFILES_PROFILES'] = env_profiles
+                p = self.install(*args)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertNotIn('dotfiles init', self.audit.read_text())
+                self.assertIn('sync.sh apply', self.audit.read_text())
+                self.assertEqual(self.machine.read_text(), original)
 
     def test_without_profiles_or_a_terminal_it_stops_before_installing(self):
         p = self.install()
@@ -2255,6 +2308,7 @@ git() {
       rev-parse)
         case "${2:-}" in
           --git-dir) echo .git ;;
+          --path-format=absolute) printf '%s/.git/%s\n' "$DOTFILES_DIR" "$4" ;;
           --git-path) printf '%s/.git/%s\n' "$DOTFILES_DIR" "$3" ;;
           --abbrev-ref) echo origin/master ;;
           HEAD) if [[ -f "$DOTFILES_DIR/committed" ]]; then echo fixture-new; else echo fixture-old; fi ;;
@@ -2273,7 +2327,7 @@ git() {
         esac ;;
       remote) echo https://github.com/example/dotfiles.git ;;
       status) [[ -f "$DOTFILES_DIR/committed" ]] || echo ' M fixture' ;;
-      diff) return 1 ;;
+      diff) [[ "$*" == *--ita-visible-in-index* ]] ;;
       commit) [[ "$DOTFILES_TEST_FAILURE" != commit ]] || return 8; touch "$DOTFILES_DIR/committed" ;;
       verify-commit) [[ "$DOTFILES_TEST_FAILURE" != verify ]] ;;
       merge) [[ "${2:-}" == --abort || "$DOTFILES_TEST_FAILURE" != merge ]] ;;
@@ -3206,7 +3260,7 @@ class OtelAgent(Fixture):
         collector.chmod(0o755)
         return collector
 
-    def enroll(self, host='studio'):
+    def enroll(self, host='workstation'):
         self.enrolled.mkdir(parents=True)
         (self.enrolled / 'endpoint').write_text('https://gateway.example\n')
         (self.enrolled / 'token').write_text(self.TOKEN + '\n')
@@ -3217,14 +3271,14 @@ class OtelAgent(Fixture):
 
     def test_serve_runs_pinned_collector_with_enrolled_gateway_host_and_queue(self):
         self.install_collector()
-        self.enroll('mbp')
+        self.enroll('notebook')
         p = self.run_agent('serve')
         self.assertEqual(p.returncode, 0, p.stderr)
         lines = dict(line.split('=', 1) for line in p.stdout.splitlines())
         self.assertEqual(lines['args'], f'--config={self.config}')
         self.assertEqual(lines['gateway'], 'https://gateway.example')
         self.assertEqual(lines['token'], self.TOKEN)
-        self.assertEqual(lines['host'], 'mbp')
+        self.assertEqual(lines['host'], 'notebook')
         self.assertEqual(lines['queue'], str(self.state / 'queue'))
         self.assertEqual(stat.S_IMODE((self.state / 'queue').stat().st_mode), 0o700)
         self.assertTrue((self.state / 'serving').read_text().strip())
@@ -3243,11 +3297,11 @@ class OtelAgent(Fixture):
 
     def test_host_environment_overrides_the_enrolled_name(self):
         self.install_collector()
-        self.enroll('mbp')
-        self.env['OTEL_AGENT_HOST'] = 'mini'
+        self.enroll('notebook')
+        self.env['OTEL_AGENT_HOST'] = 'desktop'
         p = self.run_agent('serve')
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn('host=mini', p.stdout)
+        self.assertIn('host=desktop', p.stdout)
 
     def test_serve_refuses_until_the_mac_is_enrolled_with_a_host(self):
         self.install_collector()
@@ -3259,7 +3313,7 @@ class OtelAgent(Fixture):
         p = self.run_agent('serve')
         self.assertEqual(p.returncode, 78)
         self.assertIn('no host name configured', p.stderr)
-        self.env['OTEL_AGENT_HOST'] = 'Example-Mac-mini'
+        self.env['OTEL_AGENT_HOST'] = 'Example-Mac-desktop'
         p = self.run_agent('serve')
         self.assertEqual(p.returncode, 78)
         self.assertIn('not a short lowercase name', p.stderr)
@@ -3309,11 +3363,11 @@ class OtelAgent(Fixture):
         self.install_collector()
         self.config.parent.mkdir(parents=True)
         self.config.write_text('')
-        p = self.run_agent('configure', 'https://gateway.example/', 'mini', input=self.TOKEN + '\n')
+        p = self.run_agent('configure', 'https://gateway.example/', 'desktop', input=self.TOKEN + '\n')
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual((self.enrolled / 'endpoint').read_text(), 'https://gateway.example\n')
         self.assertEqual((self.enrolled / 'token').read_text(), self.TOKEN + '\n')
-        self.assertEqual((self.enrolled / 'host').read_text(), 'mini\n')
+        self.assertEqual((self.enrolled / 'host').read_text(), 'desktop\n')
         self.assertEqual(stat.S_IMODE(self.enrolled.stat().st_mode), 0o700)
         for name in ('endpoint', 'token', 'host'):
             self.assertEqual(stat.S_IMODE((self.enrolled / name).stat().st_mode), 0o600)
@@ -3325,7 +3379,7 @@ class OtelAgent(Fixture):
         self.install_collector()
         self.enroll()
         self.loaded('com.ashtonian.otel-agent')
-        p = self.run_agent('configure', 'https://gateway.example', 'mini', input=self.TOKEN + '\n')
+        p = self.run_agent('configure', 'https://gateway.example', 'desktop', input=self.TOKEN + '\n')
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn(f'kickstart -k {self.target}', self.calls())
         self.assertEqual(self.engine_calls(), [])
@@ -3335,7 +3389,7 @@ class OtelAgent(Fixture):
         self.config.parent.mkdir(parents=True)
         self.config.write_text('')
         self.engine_calls = self.stub_engine()
-        p = self.run_agent('configure', 'https://gateway.example', 'mini', input=self.TOKEN + '\n')
+        p = self.run_agent('configure', 'https://gateway.example', 'desktop', input=self.TOKEN + '\n')
         self.assertEqual(p.returncode, 78, p.stderr)
         self.assertIn('enable the agents.otel-agent feature', p.stderr)
 
@@ -3349,9 +3403,9 @@ class OtelAgent(Fixture):
 
     def test_configure_rejects_plain_http_short_tokens_and_hostnames(self):
         self.install_collector()
-        for args, token, status in ((('http://gateway.example', 'mini'), self.TOKEN, 64),
-                                    (('https://gateway.example', 'mini'), 'short', 65),
-                                    (('https://gateway.example', 'Example-Mac-mini'), self.TOKEN, 64),
+        for args, token, status in ((('http://gateway.example', 'desktop'), self.TOKEN, 64),
+                                    (('https://gateway.example', 'desktop'), 'short', 65),
+                                    (('https://gateway.example', 'Example-Mac-desktop'), self.TOKEN, 64),
                                     (('https://gateway.example',), self.TOKEN, 64)):
             with self.subTest(args=args):
                 p = self.run_agent('configure', *args, input=token + '\n')
@@ -3366,17 +3420,17 @@ class OtelAgent(Fixture):
         self.env['OTEL_TEST_KUBECTL'] = str(audit)
         self.cli('kubectl', 'printf "%s\\n" "$*" >> "$OTEL_TEST_KUBECTL"\ncase "$*" in\n'
                  '  *render-domains*) printf home.example | base64 ;;\n'
-                 f'  *otel-gateway-token-mbp*) printf {self.TOKEN} | base64 ;;\n'
+                 f'  *otel-gateway-token-notebook*) printf {self.TOKEN} | base64 ;;\n'
                  '  *) exit 1 ;;\nesac')
-        p = self.run_agent('enroll', 'mbp', '--context', 'admin@cluster')
+        p = self.run_agent('enroll', 'notebook', '--context', 'admin@cluster')
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual((self.enrolled / 'endpoint').read_text(), 'https://otel.home.example\n')
         self.assertEqual((self.enrolled / 'token').read_text(), self.TOKEN + '\n')
-        self.assertEqual((self.enrolled / 'host').read_text(), 'mbp\n')
+        self.assertEqual((self.enrolled / 'host').read_text(), 'notebook\n')
         self.assertNotIn(self.TOKEN, p.stdout + p.stderr)
         calls = audit.read_text().splitlines()
         self.assertTrue(all(call.startswith('--context=admin@cluster ') for call in calls), calls)
-        self.assertTrue(any('-n monitoring get secret otel-gateway-token-mbp' in call for call in calls), calls)
+        self.assertTrue(any('-n monitoring get secret otel-gateway-token-notebook' in call for call in calls), calls)
 
     def test_enroll_without_a_secret_for_the_host_stores_nothing(self):
         self.cli('kubectl', 'case "$*" in *render-domains*) printf home.example | base64 ;; '
@@ -3388,10 +3442,10 @@ class OtelAgent(Fixture):
 
     def test_enroll_without_kubectl_explains_piping_the_token_in(self):
         self.env['PATH'] = f'{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin'
-        p = self.run_agent('enroll', 'mini')
+        p = self.run_agent('enroll', 'desktop')
         self.assertEqual(p.returncode, 69)
-        self.assertIn('otel-gateway-token-mini', p.stderr)
-        self.assertIn('| ssh <this mac> ~/.dotfiles/bin/otel-agent configure https://otel.', p.stderr)
+        self.assertIn('otel-agent configure URL desktop on the destination Mac', p.stderr)
+        self.assertFalse((self.enrolled / 'token').exists())
 
     def test_converge_skips_a_mac_that_never_enrolled(self):
         p = self.run_agent('converge')
@@ -3444,7 +3498,7 @@ class OtelAgent(Fixture):
 
     def test_status_shows_host_queue_and_counters(self):
         self.install_collector()
-        self.enroll('mbp')
+        self.enroll('notebook')
         (self.state / 'queue').mkdir(parents=True)
         (self.state / 'queue/exporter_otlp_http_logs_logs').write_bytes(b'\0' * (3 << 20))
         self.loaded('com.ashtonian.otel-agent', running=True)
@@ -3463,7 +3517,7 @@ class OtelAgent(Fixture):
         p = self.run_agent('status')
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn('service:   running', p.stdout)
-        self.assertIn('host:      mbp', p.stdout)
+        self.assertIn('host:      notebook', p.stdout)
         self.assertIn(f'queue:     3 MiB on disk in {self.state}/queue', p.stdout)
         self.assertIn('health:    ok', p.stdout)
         self.assertIn('fragments: host-metrics.yaml', p.stdout)

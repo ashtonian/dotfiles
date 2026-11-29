@@ -15,7 +15,7 @@ relocate the installer or rewrite LaunchAgent templates.
 | `DOTFILES_LAUNCHCTL` | File path | `/bin/launchctl` | The launchctl the engine runs to load and unload LaunchAgents; tests point it at a stand-in |
 | `DOTFILES_MUXY_APP` | Directory path | unset: `~/Applications/Muxy.app` if it holds the tool, else `/Applications/Muxy.app` | The Muxy app whose `Contents/MacOS/muxy` the engine runs to read and set Muxy settings; when set, the only one tried |
 | `XPC_SERVICE_NAME` | launchd label | set by launchd in a job's processes | The job a `dotfiles apply` runs in. apply never reloads or unloads that job, which would stop the run; a later apply outside it does ([LaunchAgents](#launchagents)) |
-| `DOTFILES_PROFILES` | Comma-separated names | unset | `install.sh`: the profiles to write, as `--profiles` does; without either it keeps an existing manifest or asks |
+| `DOTFILES_PROFILES` | Comma-separated names | unset | `install.sh`: first-install profiles, as for `--profiles`. An existing manifest takes precedence |
 | `SYNC_QUIET_MINUTES` | Minutes | `30` | Sync skips a repository whose newest tracked edit is younger than this, so half-finished work is not committed |
 | `SYNC_CONNECTIVITY_URL` | URL | `https://github.com` | Sync's reachability check, a HEAD request before any network step; set it in the `dotfiles.sync` template's `EnvironmentVariables` to probe another host |
 | `SYNC_CONNECTIVITY_TIMEOUT` | Seconds | `15` | How long that HEAD request may take (connecting is capped at 5 s) before sync logs "No network connectivity" and skips the run |
@@ -94,7 +94,7 @@ OpenCode's [config tables](../features/agents.opencode/README.md#config) cover i
 address, port, gateway files, worker binaries, concurrency, and retention. The
 agent telemetry collector's are in [AGENT-TELEMETRY.md](AGENT-TELEMETRY.md#config),
 and `muxy-reconcile`'s in [MUXY.md](MUXY.md#config).
-LaunchAgents do not read `~/.zshrc.local`. Set a service's variables in its
+LaunchAgents do not read `~/.zshrc.local`. Set shared non-secret service defaults in the
 template's `EnvironmentVariables` (`features/<id>/launchagents/`); the next
 `dotfiles apply` writes the plist and reloads the job. apply never overwrites an
 installed plist edited by hand: it reports it every run and leaves it loaded.
@@ -680,56 +680,105 @@ Folders lists it afterwards). Until someone answers, the job waits in its first
 Go command. macOS ties the grant to that build of bash, so a `brew upgrade bash`
 can ask again.
 
-Start with `git -C ~/.dotfiles status` and `logs/sync.log`. Do not delete Git
-state files, disable signing, or force-push to clear a failure.
+## Sync failures
 
-| Symptom | Check and recovery |
-| --------- | -------------------- |
-| Another sync or update is already running | The sync lock, `logs/sync.flock`, is held by a sync or by the weekly update, which holds it for its whole run so no sync runs while packages upgrade; the scheduled sync skips its run and the next one proceeds. Run `sync.sh check` to test it. `logs/sync.flock` normally persists after exit. Removing it does not release a live lock and can allow overlap. If it persists across runs, `lsof ~/.dotfiles/logs/sync.flock` names the holder: a run in progress is `sync.sh` or `dotfiles-update.sh` under launchd; anything else (such as `op daemon`) is a leftover from before the scripts stopped handing the lock to their steps, so end it and the next run proceeds. |
-| `Another sync or update still held .../sync.flock after ...s; nothing was updated` | The update waited `UPDATE_LOCK_WAIT` seconds (30 minutes) for the lock and gave up before any stage ran. `lsof ~/.dotfiles/logs/sync.flock` names the holder; a sync that runs this long is usually stuck on a network or signing step, so check `logs/sync.log`. Rerun with `launchctl kickstart gui/$(id -u)/com.dotfiles.update` once it is free. |
-| No network connectivity | Sync checks <https://github.com> with a five-second timeout. Restore connectivity, then retry. |
-| Git operation in progress | Finish or deliberately abort the merge, rebase, cherry-pick, revert, or bisect; then rerun sync. |
-| Detached HEAD / missing tracking branch | Check out the intended branch and set its same-named origin upstream after fetching. |
-| Gitleaks fails | Fix staged content or the outgoing commit. Rotate/revoke an exposed secret; deleting the current file does not remove Git history. |
-| Signing fails | Check effective Git config, key availability, GPG/pinentry, and background unlock behavior. Diagnose with a deliberate signed commit interactively; never disable signing. |
-| `gpg: signing failed: No pinentry` | The gpg-agent that answered runs outside the GUI login, where pinentry-mac cannot reach the keychain or show a dialog. Check `launchctl print "gui/$(id -u)/com.ashtonian.gpg-agent"`: not found means `dotfiles doctor` shows why apply has not loaded it (gnupg missing, or the `tool.gpg-agent` feature off); running means the supervisor replaces that agent within `GPG_AGENT_SUPERVISOR_SECONDS`, so retry. If nobody is logged in at the Mac's screen, log in there. If pinentry-mac asks on every signature, tick "Save in Keychain" in its dialog ([GPG agent](#gpg-agent)). |
-| `has no signing identity ...; receiving only` | The repository's effective Git config lacks `user.name`, `user.email`, `user.signingkey` or a working `gpg.program`. Sync still fast-forwards it, so an overlay that supplies the email arrives and the apply after it installs it; the next run publishes. If the warning persists, check `git -C <repo> config --show-origin --get user.email` and that `machine.toml` lists the overlay that sets it. The `... needs a signing identity` errors name what waits for it: local edits, local commits or a branch that diverged, all left as they are. |
-| GitHub reports bad_email | Correct the affected commit to a signing-key email verified on GitHub. Keep a backup ref before any authorized history repair. |
-| GitHub verification fails after push | Publication already occurred. Inspect the reason and GitHub status; repair only affected commits within authorized history scope. |
-| Merge conflict | Automation aborts the merge. Resolve and sign the integration deliberately. Dotfiles has no conflict preference; auxiliary repos use local-preferred conflicting hunks (`-X ours`). |
-| Push rejected | Check permissions and remote changes. Sync tries at most three times with fetch and signed merge; it never force-pushes. |
-| Excluded tracked changes remain | Review tracked `*.local`, `.env*` or `*.secret*` paths in any directory. Sync skips merge/push while excluded tracked changes remain. |
-| Sync leaves a repository alone | The log says why: a Git index lock (another Git command is running, or one crashed and left `.git/index.lock`; check `ps` before removing it), or a tracked edit newer than `SYNC_QUIET_MINUTES`. The next run picks it up. |
-| `No network connectivity (... did not answer within ...s), skipping sync` | The HEAD request to `SYNC_CONNECTIVITY_URL` failed. Check `curl -sfI https://github.com` from a terminal; if it answers only slowly, raise `SYNC_CONNECTIVITY_TIMEOUT` in the `dotfiles.sync` template. The next run retries. |
-| Sync never finishes; `ps` shows a Go command at 0% CPU under it | macOS is waiting for an answer to "bash would like to access files on a removable volume" because Go's caches are on an external drive. Answer it on the machine's screen, or allow `bash` under System Settings > Privacy & Security > Files and Folders. `log show --last 1h --predicate 'subsystem == "com.apple.TCC"' \| grep AUTHREQ_PROMPTING` names the binary it is waiting on; after a `brew upgrade bash` it is the new build. A prompt holds every later removable-volume check behind it until someone answers, whichever binary asked, so a sync can stall on another tool's prompt (an agent runtime, `python3`). |
-| New files are not published | By design: sync stages tracked files only (`git add -u`). Commit new files yourself. |
-| `installs machine features and this machine has no .../machine.toml` | Upstream uses the feature engine and this machine has no manifest, so sync neither merges nor pushes (merging would leave the old stow links pointing at moved files). Write `~/.config/dotfiles/machine.toml` with this machine's profiles from the list in the message, such as `profiles = ["base", "dev", "desktop"]`, then run `sync.sh`: the same run merges and applies. |
-| `installs machine features and Go is not installed to build its engine` | Sync builds the upstream engine before merging it and found no `go` on its PATH, so it neither merges nor pushes. Install Go (`brew install go`; the LaunchAgent's PATH includes `/opt/homebrew/bin`), then run `sync.sh`. |
-| `engine does not build with this machine's Go` | The lines above it are the build error. It usually means Go is older than `go.mod` (sync uses `GOTOOLCHAIN=local`): upgrade Go. Nothing was merged; rerun `sync.sh`. |
-| `engine cannot plan ...machine.toml with this machine's overlays` | The lines above it are `dotfiles check`'s message (exit 2). It names the profile, feature or setting in `machine.toml` that upstream no longer accepts, or a feature no overlay defines. Fix the manifest, or list the overlay that defines the feature in `machine.toml`. Sync brings the listed overlays up to date before this check, so a feature their incoming commits add is already seen. Nothing was merged; rerun `sync.sh`. |
-| `<overlay>'s incoming commits cannot be planned with this checkout of dotfiles; holding them back` (INFO), then `Overlay <overlay> stays at its current commit` (ERROR) | The lines above are `dotfiles check`'s message, planned with the overlay's incoming tree. Usually the overlay enables a feature this checkout of dotfiles lacks, such as one added by a dotfiles commit that has not merged here yet. Sync takes both in the run where dotfiles merges, so check why dotfiles did not: an earlier line in the same run says, for example `changed in the last 30 minutes` or `Git operation in progress`. If the overlay removes or renames a feature `machine.toml` enables, edit the manifest. The overlay and apply stay as they were; rerun `sync.sh` once the cause is fixed. Only the ERROR line fails the run: the INFO alone means dotfiles merged and the overlay followed in the same run. |
-| `Building ~/.local/bin/dotfiles failed` / `Go is not installed` | Sync builds the engine with the installed Go and `GOTOOLCHAIN=local`, so it never downloads a toolchain. Install or upgrade Go to the version in `go.mod` (`brew install go`), then rerun `sync.sh apply`. |
-| `dotfiles apply left problems to resolve` | The log above lists them; see [Feature engine troubleshooting](#feature-engine-troubleshooting). Sync carries on with packages and the other repositories. |
-| `the telemetry collector did not converge` | The line above it is `otel-agent converge`'s reason: `no host name configured` means the Mac was enrolled before per-host tokens, so run `~/.dotfiles/bin/otel-agent enroll <studio\|mbp\|mini>`; a download or checksum error is retried by the next sync. See [Agent telemetry](AGENT-TELEMETRY.md#operations). Sync carries on with the other steps. |
-| `downloading the Claude Code installer ... failed` / `the Claude Code installer failed (exit N)` | Sync could not install Claude Code on a machine with `agents.claude`; the lines above are the installer's output. Check `curl -fsSL https://claude.ai/install.sh -o /dev/null` and the network; the next sync retries, or run `~/.dotfiles/sync.sh claude-code` from a terminal. Sync carries on with the other steps. |
-| `the Claude Code installer did not finish within ...s and was stopped` | A download stalled past `CLAUDE_CODE_INSTALL_TIMEOUT`. The next sync retries; on a slow link raise the timeout in the `dotfiles.sync` template. |
-| `jq is not installed, so sync cannot tell whether this machine wants Claude Code` | `jq` comes from `brew.base`; install it (`brew install jq`) or let the Brewfile step install it, and the next sync goes on. |
-| `claude` is old, or `type -a claude` lists `/opt/homebrew/bin/claude` | That is the Homebrew cask, which dotfiles no longer installs. `brew uninstall --cask claude-code`; the native `~/.local/bin/claude` comes first on PATH and updates itself (`claude doctor`). |
-| Theme repo cannot push | Installer theme clones point at upstream projects. Use an owned fork as origin before publishing local changes. All immediate Git repos under `SYNC_DIR` participate. |
-| Package install fails | Run the check below. Check App Store sign-in and tapped/private package access; sync does not upgrade existing packages. |
-| `Refusing to load formula ... from untrusted tap` | Homebrew loads third-party tap items only once trusted. The generated Brewfile trusts every `brew` or `cask` a feature names in full (`user/repo/name`); an item listed by its short name cannot be trusted that way, so name it in full in its feature. Trusted entries are in `~/.homebrew/trust.json` (`brew trust --json=v1` lists them). |
-| `WARN: Left cask <name>, mas <app> (<id>) for a terminal` | Expected under the LaunchAgent, which has no terminal for sudo to ask a password in: a cask whose install runs a `.pkg`, a keyboard layout or a `sudo` installer step, and every App Store app (mas 7 installs as root), wait instead of failing the run, and sync still exits 0. Run the command the line ends with from a terminal (`brew bundle install --file=...`); later syncs find them installed. A run with passwordless sudo, or from a terminal, installs them itself. |
-| `Installing <cask> has failed!` with `sudo is disabled by HOMEBREW_NO_SUDO` | The cask needs root for a step the pkg/installer check above does not see. Install it from a terminal (`brew install --cask <cask>`). |
-| `Could not tell which of Brewfile's missing casks need root` | `brew info --json=v2 --cask` failed for a missing cask, usually one renamed or removed upstream; the lines above name it. Fix the feature's entry. Root-needing casks then fail with `HOMEBREW_NO_SUDO` instead of waiting, and sync reports an error until then. |
-| `Could not symlink ...` / `is a symlink belonging to <formula>` | Another installed formula owns the same files, usually the one a feature's entry replaced (`tldr` for `tlrc`). `brew uninstall <old formula>`, then `brew link <new formula>`. |
-| `mise could not install every tool` | Sync installs what `conf.d/dotfiles.toml` and `~/.config/mise/config.toml` name after the Brewfile. Run `mise -C ~ install` from a terminal for the full error: usually no network, or a pin (such as a Go release) that does not exist. The next sync retries. |
-| `go: downloading go1.X.Y` in a build | A module's `go.mod` or `go.work` needs a newer Go than the pin, and `GOTOOLCHAIN=auto` fetched it (once per release, into the module cache). Expected for a module ahead of the fleet; to run it everywhere, raise the pin's minor. With `GOTOOLCHAIN=local` the same module fails with `requires go >= ...`. |
-| `go version` is not the pin in a checkout | `mise ls go` names the file that selected it: a `.go-version` or `mise.toml` there pins its own, or the module needs a newer Go (row above). A session started before an update keeps the `GOTOOLCHAIN` it inherited until it restarts. |
-| `The Go pin moves on the canary machine only` | Expected everywhere but the canary (`mise.canary`). On the canary, the update log names why a newer patch was left: the checkout is off its tracking branch, `conf.d/dotfiles.toml` has uncommitted edits, or the release would not install or run. Fix that and run `dotfiles-update.sh --go`. |
-| `Full update finished; failed stages: ...` | Every stage (Homebrew, the Go pin, Zinit, sync) runs whatever the others did; the run exits 1 when any failed, and `logs/update.log` has each one's `ERROR:` lines. Within Homebrew, update, the formula and cask upgrades, and cleanup each run regardless. Rerun one stage with `dotfiles-update.sh --brew`, `--go`, `--zinit` or `--sync`. |
-| `brew upgrade --formula failed for <name>` | When one run of `brew upgrade` fails, each item still outdated is retried alone, so the others upgrade. The item's own output is above the line: `Your Xcode (...) is too outdated` means a formula that builds from source needs a newer Xcode or Command Line Tools (update Xcode from the App Store, or `sudo rm -rf /Library/Developer/CommandLineTools && sudo xcode-select --install`); anything else is the item's own error. |
-| `WARN: Left <casks> for a terminal: upgrading them needs root` | Run unattended, upgrades run with `HOMEBREW_NO_SUDO`; an item that fails on it or on a permission error (an app installed root-owned) waits. Run the command the line names from a terminal. Not a failure. |
-| `WARN: brew doctor reported problems` | Advisory: `brew doctor` exits 1 for any warning. Read its output above the line and fix what matters by hand (an outdated Xcode, deprecated casks); it never fails the update. |
+Start with `git -C ~/.dotfiles status` and `logs/sync.log`. Preserve Git state files and signing checks while diagnosing a failure.
+
+### Locks and connectivity
+
+- **Another sync or update is already running.** The sync lock, `logs/sync.flock`, is held by a sync or by the weekly update, which holds it for its whole run so no sync runs while packages upgrade; the scheduled sync skips its run and the next one proceeds. Run `sync.sh check` to test it. `logs/sync.flock` normally persists after exit. Removing it does not release a live lock and can allow overlap. If it persists across runs, `lsof ~/.dotfiles/logs/sync.flock` names the holder: a run in progress is `sync.sh` or `dotfiles-update.sh` under launchd; anything else (such as `op daemon`) is a leftover from before the scripts stopped handing the lock to their steps, so end it and the next run proceeds.
+
+- **`Another sync or update still held .../sync.flock after ...s; nothing was updated`.** The update waited `UPDATE_LOCK_WAIT` seconds (30 minutes) for the lock and gave up before any stage ran. `lsof ~/.dotfiles/logs/sync.flock` names the holder; a sync that runs this long is usually stuck on a network or signing step, so check `logs/sync.log`. Rerun with `launchctl kickstart gui/$(id -u)/com.dotfiles.update` once it is free.
+
+- **`No network connectivity (... did not answer within ...s), skipping sync`.** The HEAD request to `SYNC_CONNECTIVITY_URL` failed. Check `curl -sfI https://github.com` from a terminal; if it answers only slowly, raise `SYNC_CONNECTIVITY_TIMEOUT` in the `dotfiles.sync` template. The next run retries.
+
+- **Sync never finishes; `ps` shows a Go command at 0% CPU under it.** macOS is waiting for an answer to "bash would like to access files on a removable volume" because Go's caches are on an external drive. Answer it on the machine's screen, or allow `bash` under System Settings > Privacy & Security > Files and Folders. `log show --last 1h --predicate 'subsystem == "com.apple.TCC"' | grep AUTHREQ_PROMPTING` names the binary it is waiting on; after a `brew upgrade bash` it is the new build. A prompt holds every later removable-volume check behind it until someone answers, whichever binary asked, so a sync can stall on another tool's prompt (an agent runtime, `python3`).
+
+### Git and signing
+
+- **Git operation in progress.** Finish or deliberately abort the merge, rebase, cherry-pick, revert, or bisect; then rerun sync.
+
+- **Detached HEAD / missing tracking branch.** Check out the intended branch and set its same-named origin upstream after fetching.
+
+- **Gitleaks fails.** Review the tracked edits or the outgoing commit identified by the scan. Rotate/revoke an exposed secret; deleting the current file does not remove Git history.
+
+- **Signing fails.** Check effective Git config, key availability, GPG/pinentry, and background unlock behavior. Diagnose with a deliberate signed commit interactively; never disable signing.
+
+- **`gpg: signing failed: No pinentry`.** The gpg-agent that answered runs outside the GUI login, where pinentry-mac cannot reach the keychain or show a dialog. Check `launchctl print "gui/$(id -u)/com.ashtonian.gpg-agent"`: not found means `dotfiles doctor` shows why apply has not loaded it (gnupg missing, or the `tool.gpg-agent` feature off); running means the supervisor replaces that agent within `GPG_AGENT_SUPERVISOR_SECONDS`, so retry. If nobody is logged in at the Mac's screen, log in there. If pinentry-mac asks on every signature, tick "Save in Keychain" in its dialog ([GPG agent](#gpg-agent)).
+
+- **`has no signing identity ...; receiving only`.** The repository's effective Git config lacks `user.name`, `user.email`, `user.signingkey` or a working `gpg.program`. Sync still fast-forwards it, so an overlay that supplies the email arrives and the apply after it installs it; the next run publishes. If the warning persists, check `git -C <repo> config --show-origin --get user.email` and that `machine.toml` lists the overlay that sets it. The `... needs a signing identity` errors name what waits for it: local edits, local commits or a branch that diverged, all left as they are.
+
+- **GitHub reports bad_email.** Correct the affected commit to a signing-key email verified on GitHub. Keep a backup ref before any authorized history repair.
+
+- **GitHub verification fails after push.** Publication already occurred. Inspect the reason and GitHub status; repair only affected commits within authorized history scope.
+
+- **Merge conflict.** Automation aborts the merge. Resolve and sign the integration deliberately. Dotfiles has no conflict preference; auxiliary repos use local-preferred conflicting hunks (`-X ours`).
+
+- **Push rejected.** Check permissions and remote changes. Sync tries at most three times with fetch and signed merge; it never force-pushes.
+
+- **Excluded tracked changes remain.** Review tracked `*.local`, `.env*` or `*.secret*` paths in any directory. Sync skips merge/push while excluded tracked changes remain.
+
+- **Sync leaves a repository alone.** Check `git status` and `git diff --cached`. Sync waits while a Git index lock exists, the index contains staged work (including intent-to-add), or a tracked edit is inside `SYNC_QUIET_MINUTES`. Finish the Git operation or commit your staged work when ready.
+
+- **A new file is missing on the remote.** Stage and commit it when ready. The next eligible sync publishes the signed commit.
+
+- **Theme repo cannot push.** Installer theme clones point at upstream projects. Use an owned fork as origin before publishing local changes. All immediate Git repos under `SYNC_DIR` participate.
+
+### Feature and overlay convergence
+
+- **`installs machine features and this machine has no .../machine.toml`.** Upstream uses the feature engine and this machine has no manifest, so sync neither merges nor pushes (merging would leave the old stow links pointing at moved files). Write `~/.config/dotfiles/machine.toml` with this machine's profiles from the list in the message, such as `profiles = ["base", "dev", "desktop"]`, then run `sync.sh`: the same run merges and applies.
+
+- **`installs machine features and Go is not installed to build its engine`.** Sync builds the upstream engine before merging it and found no `go` on its PATH, so it neither merges nor pushes. Install Go (`brew install go`; the LaunchAgent's PATH includes `/opt/homebrew/bin`), then run `sync.sh`.
+
+- **`engine does not build with this machine's Go`.** The lines above it are the build error. It usually means Go is older than `go.mod` (sync uses `GOTOOLCHAIN=local`): upgrade Go. Nothing was merged; rerun `sync.sh`.
+
+- **`engine cannot plan ...machine.toml with this machine's overlays`.** The lines above it are `dotfiles check`'s message (exit 2). It names the profile, feature or setting in `machine.toml` that upstream no longer accepts, or a feature no overlay defines. Fix the manifest, or list the overlay that defines the feature in `machine.toml`. Sync brings the listed overlays up to date before this check, so a feature their incoming commits add is already seen. Nothing was merged; rerun `sync.sh`.
+
+- **`<overlay>'s incoming commits cannot be planned with this checkout of dotfiles; holding them back` (INFO), then `Overlay <overlay> stays at its current commit` (ERROR).** The lines above are `dotfiles check`'s message, planned with the overlay's incoming tree. Usually the overlay enables a feature this checkout of dotfiles lacks, such as one added by a dotfiles commit that has not merged here yet. Sync takes both in the run where dotfiles merges, so check why dotfiles did not: an earlier line in the same run says, for example `changed in the last 30 minutes` or `Git operation in progress`. If the overlay removes or renames a feature `machine.toml` enables, edit the manifest. The overlay and apply stay as they were; rerun `sync.sh` once the cause is fixed. Only the ERROR line fails the run: the INFO alone means dotfiles merged and the overlay followed in the same run.
+
+- **`Building ~/.local/bin/dotfiles failed` / `Go is not installed`.** Sync builds the engine with the installed Go and `GOTOOLCHAIN=local`, so it never downloads a toolchain. Install or upgrade Go to the version in `go.mod` (`brew install go`), then rerun `sync.sh apply`.
+
+- **`dotfiles apply left problems to resolve`.** The log above lists them; see [Feature engine troubleshooting](#feature-engine-troubleshooting). Sync carries on with packages and the other repositories.
+
+- **`the telemetry collector did not converge`.** The line above it is `otel-agent converge`'s reason: `no host name configured` means the Mac was enrolled before per-host tokens, so enroll the affected Mac with its assigned source name; a download or checksum error is retried by the next sync. See [Agent telemetry](AGENT-TELEMETRY.md#operations). Sync carries on with the other steps.
+
+### Packages and updates
+
+- **`downloading the Claude Code installer ... failed` / `the Claude Code installer failed (exit N)`.** Sync could not install Claude Code on a machine with `agents.claude`; the lines above are the installer's output. Check `curl -fsSL https://claude.ai/install.sh -o /dev/null` and the network; the next sync retries, or run `~/.dotfiles/sync.sh claude-code` from a terminal. Sync carries on with the other steps.
+
+- **`the Claude Code installer did not finish within ...s and was stopped`.** A download stalled past `CLAUDE_CODE_INSTALL_TIMEOUT`. The next sync retries; on a slow link raise the timeout in the `dotfiles.sync` template.
+
+- **`jq is not installed, so sync cannot tell whether this machine wants Claude Code`.** `jq` comes from `brew.base`; install it (`brew install jq`) or let the Brewfile step install it, and the next sync goes on.
+
+- **`claude` is old, or `type -a claude` lists `/opt/homebrew/bin/claude`.** That is the Homebrew cask, which dotfiles no longer installs. `brew uninstall --cask claude-code`; the native `~/.local/bin/claude` comes first on PATH and updates itself (`claude doctor`).
+
+- **Package install fails.** Run the check below. Check App Store sign-in and tapped/private package access; sync does not upgrade existing packages.
+
+- **`Refusing to load formula ... from untrusted tap`.** Homebrew loads third-party tap items only once trusted. The generated Brewfile trusts every `brew` or `cask` a feature names in full (`user/repo/name`); an item listed by its short name cannot be trusted that way, so name it in full in its feature. Trusted entries are in `~/.homebrew/trust.json` (`brew trust --json=v1` lists them).
+
+- **`WARN: Left cask <name>, mas <app> (<id>) for a terminal`.** Expected under the LaunchAgent, which has no terminal for sudo to ask a password in: a cask whose install runs a `.pkg`, a keyboard layout or a `sudo` installer step, and every App Store app (mas 7 installs as root), wait instead of failing the run, and sync still exits 0. Run the command the line ends with from a terminal (`brew bundle install --file=...`); later syncs find them installed. A run with passwordless sudo, or from a terminal, installs them itself.
+
+- **`Installing <cask> has failed!` with `sudo is disabled by HOMEBREW_NO_SUDO`.** The cask needs root for a step the pkg/installer check above does not see. Install it from a terminal (`brew install --cask <cask>`).
+
+- **`Could not tell which of Brewfile's missing casks need root`.** `brew info --json=v2 --cask` failed for a missing cask, usually one renamed or removed upstream; the lines above name it. Fix the feature's entry. Root-needing casks then fail with `HOMEBREW_NO_SUDO` instead of waiting, and sync reports an error until then.
+
+- **`Could not symlink ...` / `is a symlink belonging to <formula>`.** Another installed formula owns the same files, usually the one a feature's entry replaced (`tldr` for `tlrc`). `brew uninstall <old formula>`, then `brew link <new formula>`.
+
+- **`mise could not install every tool`.** Sync installs what `conf.d/dotfiles.toml` and `~/.config/mise/config.toml` name after the Brewfile. Run `mise -C ~ install` from a terminal for the full error: usually no network, or a pin (such as a Go release) that does not exist. The next sync retries.
+
+- **`go: downloading go1.X.Y` in a build.** A module's `go.mod` or `go.work` needs a newer Go than the pin, and `GOTOOLCHAIN=auto` fetched it (once per release, into the module cache). Expected for a module ahead of the fleet; to run it everywhere, raise the pin's minor. With `GOTOOLCHAIN=local` the same module fails with `requires go >= ...`.
+
+- **`go version` is not the pin in a checkout.** `mise ls go` names the file that selected it: a `.go-version` or `mise.toml` there pins its own, or the module needs a newer Go (row above). A session started before an update keeps the `GOTOOLCHAIN` it inherited until it restarts.
+
+- **`The Go pin moves on the canary machine only`.** Expected everywhere but the canary (`mise.canary`). On the canary, the update log names why a newer patch was left: the checkout is off its tracking branch, `conf.d/dotfiles.toml` has uncommitted edits, or the release would not install or run. Fix that and run `dotfiles-update.sh --go`.
+
+- **`Full update finished; failed stages: ...`.** Every stage (Homebrew, the Go pin, Zinit, sync) runs whatever the others did; the run exits 1 when any failed, and `logs/update.log` has each one's `ERROR:` lines. Within Homebrew, update, the formula and cask upgrades, and cleanup each run regardless. Rerun one stage with `dotfiles-update.sh --brew`, `--go`, `--zinit` or `--sync`.
+
+- **`brew upgrade --formula failed for <name>`.** When one run of `brew upgrade` fails, each item still outdated is retried alone, so the others upgrade. The item's own output is above the line: `Your Xcode (...) is too outdated` means a formula that builds from source needs a newer Xcode or Command Line Tools (update Xcode from the App Store, or `sudo rm -rf /Library/Developer/CommandLineTools && sudo xcode-select --install`); anything else is the item's own error.
+
+- **`WARN: Left <casks> for a terminal: upgrading them needs root`.** Run unattended, upgrades run with `HOMEBREW_NO_SUDO`; an item that fails on it or on a permission error (an app installed root-owned) waits. Run the command the line names from a terminal. Not a failure.
+
+- **`WARN: brew doctor reported problems`.** Advisory: `brew doctor` exits 1 for any warning. Read its output above the line and fix what matters by hand (an outdated Xcode, deprecated casks); it never fails the update.
 
 ```sh
 HOMEBREW_NO_AUTO_UPDATE=1 brew bundle check --no-upgrade \

@@ -7,6 +7,7 @@
 # [commit]
 #     gpgsign = true
 # [user]
+#     email = YOUR_VERIFIED_SIGNING_EMAIL  # only if this context has no email configured
 #     signingkey = YOUR_GPG_KEY_ID
 # [gpg]
 #     program = /opt/homebrew/bin/gpg

@@ -103,10 +103,13 @@ Keep them compatible with the server configuration.
 | `DELEGATE_RETENTION_DAYS` | Positive integer, days | 14 | Finished jobs pruned at server start |
 
 Settings parse as base-10 integers; nonnumeric or nonpositive results fall back
-to their defaults. Set service overrides in the installed LaunchAgent's `EnvironmentVariables`, then reload it;
-the daemon does not read `~/.zshrc.local`. Reinstallation replaces local plist
-edits. A shell-only `OPENCODE_PORT` override changes where `oc`/`ocweb` connect, not
-where an already running server listens.
+to their defaults. For a shared non-secret service default, edit the feature's
+[LaunchAgent template](launchagents/com.ashtonian.opencode.plist) and run
+`dotfiles apply`. Every Mac with the feature receives the change. A hand edit
+to the installed plist leaves the job running that version and blocks later
+template updates. Keep each Mac's gateway URL, API key and server password in
+the local files listed above. A shell-only `OPENCODE_PORT` changes where `oc`
+and `ocweb` connect. The running server uses the port it received at startup.
 
 ### Worker invocation
 

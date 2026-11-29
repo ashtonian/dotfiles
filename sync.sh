@@ -246,6 +246,58 @@ repo_busy() {
     return 1
 }
 
+# An occupied index is a successful skip for the repository, including its push.
+SYNC_INDEX_BUSY=76
+
+require_clean_index() {
+    local status=0
+    git diff --cached --quiet --ita-visible-in-index -- || status=$?
+    if [[ $status -eq 1 ]]; then
+        log "INFO: ${PWD##*/} has staged changes; leaving it for the next sync"
+        return "$SYNC_INDEX_BUSY"
+    fi
+    return "$status"
+}
+
+# Git reserves index.lock while it changes the index. Extend that reservation
+# across staging, scanning and signing so all three see the same candidate.
+# On a failed scan or commit the contributor's original index stays intact.
+commit_tracked_edits() (
+    local index lock sha status=0
+    index=$(git rev-parse --path-format=absolute --git-path index) || return
+    lock=$index.lock
+    if ! (set -C; : > "$lock") 2>/dev/null; then
+        if [[ -e "$lock" ]]; then
+            log "INFO: ${PWD##*/} has a Git index lock; leaving it for the next sync"
+            return "$SYNC_INDEX_BUSY"
+        fi
+        log "ERROR: Cannot reserve $lock"
+        return 1
+    fi
+    trap 'rm -f -- "$lock"' EXIT
+    trap 'exit 1' HUP INT TERM
+    cp -p -- "$index" "$lock" || return
+    export GIT_INDEX_FILE="$lock"
+    require_clean_index || return
+    git add -u -- . ':(exclude,glob)**/*.local' ':(exclude,glob)**/.env*' ':(exclude,glob)**/*.secret*' || return
+    git diff --cached --quiet -- || status=$?
+    case $status in
+        0) return 0 ;;
+        1) ;;
+        *) return "$status" ;;
+    esac
+    scan_dotfiles --staged || return
+    run_logged git commit -S -m "auto: sync $(date '+%Y-%m-%d %H:%M') from $(stable_host)" || return
+
+    # Once HEAD has moved the prepared index belongs with it. Leave the lock
+    # for recovery if the rename fails, and never unlink a subsequent owner's.
+    trap - EXIT
+    mv -f -- "$lock" "$index" || return
+    unset GIT_INDEX_FILE
+    sha=$(git rev-parse HEAD) || return
+    run_logged git verify-commit "$sha"
+)
+
 # signing_ready: the repository can make signed commits. Explicit -S signs them
 # even where commit.gpgsign is unset or false.
 signing_ready() {
@@ -469,11 +521,14 @@ verify_github_commits() {
 # checked too; when it refuses, nothing is merged or pushed and the status is
 # SYNC_HELD_BACK.
 sync_git_repo() (
-    local repo_dir="$1" auto_resolve="${2:-false}" gate="${3:-}" branch changes untracked sha commits repo attempt
+    local repo_dir="$1" auto_resolve="${2:-false}" gate="${3:-}" branch changes untracked sha commits repo attempt status=0
     cd "$repo_dir" || return
     git rev-parse --git-dir >/dev/null 2>&1 || { log "WARN: Not a Git repository: $repo_dir"; return 1; }
     repo_idle || return
     if repo_busy; then return 0; fi
+    require_clean_index || status=$?
+    [[ $status -ne $SYNC_INDEX_BUSY ]] || return 0
+    [[ $status -eq 0 ]] || return "$status"
     branch=$(git symbolic-ref --quiet --short HEAD) || { log "ERROR: Detached HEAD; skipping sync"; return 1; }
     log "INFO: Syncing ${repo_dir##*/}"
 
@@ -496,14 +551,9 @@ sync_git_repo() (
         log "INFO: ${repo_dir##*/} has $untracked untracked file(s); sync never publishes new files, so commit them by hand"
     fi
     if [[ -n "$changes" ]]; then
-        # Tracked files only: a file a tool drops into the tree is never published.
-        git add -u -- . ':(exclude,glob)**/*.local' ':(exclude,glob)**/.env*' ':(exclude,glob)**/*.secret*' || return
-        if ! git diff --cached --quiet; then
-            scan_dotfiles --staged || return
-            run_logged git commit -S -m "auto: sync $(date '+%Y-%m-%d %H:%M') from $(stable_host)" || return
-            sha=$(git rev-parse HEAD) || return
-            run_logged git verify-commit "$sha" || return
-        fi
+        commit_tracked_edits || status=$?
+        [[ $status -ne $SYNC_INDEX_BUSY ]] || return 0
+        [[ $status -eq 0 ]] || return "$status"
     fi
     [[ "$has_remote" == true ]] || return 0
     if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
