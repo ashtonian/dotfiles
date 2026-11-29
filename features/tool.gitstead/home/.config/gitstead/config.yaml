@@ -36,3 +36,8 @@ launchers:
     open: sessions
     # The workgroups' Muxy projects already exist; leave their colors alone.
     color: none
+    # Keep a Muxy project for every workspace on this Mac, fleet or not, so the
+    # app's sidebar (and every Mac's view of this one) lists them all. gitstead
+    # makes, moves and removes them with the workspaces; never one with live
+    # terminals. Needs gitstead 0.7 or later.
+    sync_projects: true

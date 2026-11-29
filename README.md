@@ -727,7 +727,11 @@ installs [gitstead](https://github.com/ashtonian/gitstead) and runs its sync eve
 15 minutes under the host gate lock ([gitstead sync](docs/OPERATIONS.md#gitstead-sync)).
 It copies the settings every Mac shares to `~/.config/gitstead/config.yaml`:
 agent profiles, launchers, the update policy and the default workspace
-isolation. That file names no repository and no machine. Each overlay links a
+isolation. Its `launchers.muxy.sync_projects` keeps a Muxy project for every
+workspace on the Mac, made, moved and removed with the workspace (never one
+with live terminals), so each Mac's sidebar, and every peer's view of it
+([Muxy](docs/MUXY.md)), lists them all; the scheduled sync puts back one
+deleted in Muxy by hand. That file names no repository and no machine. Each overlay links a
 fragment into `~/.config/gitstead/config.d/` with its context's repos,
 workspaces and fleets, and with `machines:` sections that say where each Mac
 keeps them; gitstead merges the files into one config. Fleet
