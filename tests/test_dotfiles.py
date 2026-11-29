@@ -2026,8 +2026,8 @@ else:
             self.assertIn(f'waiting     {label}: installs once', self.dotfiles('doctor').stdout)
 
         env_sh = self.home / '.config/dotfiles/generated/env.sh'
-        self.assertIn("MUXY_RECONCILE_MODE='report'; export MUXY_RECONCILE_MODE # muxy.reconcile", env_sh.read_text(),
-                      'every Mac only reports until its machine.toml says apply')
+        self.assertIn("MUXY_RECONCILE_MODE='apply'; export MUXY_RECONCILE_MODE # muxy.reconcile", env_sh.read_text(),
+                      'every Mac writes its server list unless its machine.toml says report')
         machine = self.home / '.config/dotfiles/machine.toml'
         manifest = machine.read_text()
         self.assertNotIn('[settings]', manifest)
@@ -2035,10 +2035,10 @@ else:
         check = self.dotfiles('check')
         self.assertEqual(check.returncode, 2, check.stdout + check.stderr)
         self.assertIn('setting "muxy.reconcile": want one of report, apply, got "aply"', check.stderr)
-        machine.write_text(manifest + '\n[settings]\n"muxy.reconcile" = "apply"\n')
+        machine.write_text(manifest + '\n[settings]\n"muxy.reconcile" = "report"\n')
         p = self.dotfiles('apply')
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertIn("MUXY_RECONCILE_MODE='apply'", env_sh.read_text())
+        self.assertIn("MUXY_RECONCILE_MODE='report'", env_sh.read_text())
 
     @unittest.skipUnless(sys.platform == 'darwin', 'tool.muxy is a macOS feature')
     def test_a_muxy_installed_by_muxy_is_left_alone_while_its_server_copy_is_there(self):
@@ -5255,7 +5255,7 @@ fi''')
         mtime = self.settings.stat().st_mtime_ns
         self.declare_macs()
         env_sh = Path(self.env['HOME']) / '.config/dotfiles/generated/env.sh'
-        # The setting; an env.sh from before it; no env.sh at all. The default is report.
+        # The setting; an env.sh from before it; no env.sh at all: until apply generates it, report.
         for generated in ('report', None, 'no env.sh'):
             with self.subTest(generated=generated):
                 self.generate(mode=generated)

@@ -20,10 +20,10 @@ Two dotfiles settings steer a run. Each is read as dotfiles apply generated it
 never from a variable inherited from a shell that may predate the last apply;
 a flag overrides it for one run.
 
-muxy.reconcile (--mode): report, the default, computes the change, checks it
-with Muxy, and logs each decision and the diff of settings.toml it would make;
-it writes nothing: not settings.toml, not the state file, and no reload. apply
-makes the change.
+muxy.reconcile (--mode): apply, the feature's default, makes the change.
+report computes the change, checks it with Muxy, and logs each decision and the
+diff of settings.toml it would make; it writes nothing: not settings.toml, not
+the state file, and no reload. An env.sh without the setting counts as report.
 
 muxy.exclude_servers (--exclude-servers): declared servers this Mac leaves out,
 space-separated <list>/<ssh> names, such as personal/laptop (the list's file
@@ -120,7 +120,9 @@ EXCLUDE_SETTING = 'muxy.exclude_servers'
 MODE_ENV = 'MUXY_RECONCILE_MODE'
 MODE_SETTING = 'muxy.reconcile'
 MODES = ('report', 'apply')
-DEFAULT_MODE = 'report'
+# Without a generated value (no env.sh, or one from before the setting) this
+# Mac's machine.toml may still say report, so a run writes nothing.
+UNSET_MODE = 'report'
 # The dotfiles settings a run reads, by the variable apply exports each as.
 SETTINGS = {MODE_ENV: MODE_SETTING, EXCLUDE_ENV: EXCLUDE_SETTING}
 # The checkout this script is linked from:
@@ -503,7 +505,7 @@ def read_options(mode, exclude, timeout):
     setting dotfiles apply generated."""
     generated = generated_settings(timeout) if mode is None or exclude is None else {}
     if mode is None:
-        mode = generated[MODE_ENV] or DEFAULT_MODE
+        mode = generated[MODE_ENV] or UNSET_MODE
         if mode not in MODES:
             raise ConfigError(f'{MODE_SETTING} ({MODE_ENV}) is {mode!r}; want one of {", ".join(MODES)}')
     if exclude is None:
@@ -1180,7 +1182,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog='muxy-reconcile', description=__doc__.split('\n', 1)[0])
     parser.add_argument('--mode', choices=MODES,
                         help=f'report what would change and write nothing, or apply it; this run only '
-                             f'(default: the {MODE_SETTING} setting, else {DEFAULT_MODE})')
+                             f'(default: the {MODE_SETTING} setting, else {UNSET_MODE})')
     parser.add_argument('--exclude-servers', metavar="'<list>/<ssh> ...'",
                         help=f'the declared servers to leave out; this run only (default: the {EXCLUDE_SETTING} setting)')
     args = parser.parse_args(argv)
