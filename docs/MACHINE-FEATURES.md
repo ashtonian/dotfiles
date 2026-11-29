@@ -487,7 +487,7 @@ never stops the steps after it.
 | `sync.pull` | every 4 h, at load | Fetch and merge the repo; stop on conflict and notify |
 | `sync.apply` | after every pull that changed something | `dotfiles apply` |
 | `sync.packages` | after apply, only when a generated package file changed or the last install failed | `brew bundle install --no-upgrade` under `umask 022`; `winget configure` on Windows |
-| `sync.publish` | after apply | `git add -u` (tracked files only), gitleaks, signed commit, check the signing key is on GitHub, push. Skips while `index.lock` exists or a changed file is younger than 30 minutes |
+| `sync.publish` | after apply | `git add -u` (tracked files only), gitleaks, signed commit, check the signing key is on GitHub, push. Skips a repository with staged work, an index lock or an edit inside the quiet window |
 | `sync.aux-repos` | after publish | Opt-in list of repos under `~/.sync`; gitleaks before every push |
 | `backup.mackup` | after publish | Mackup backup of enabled apps to the private backup repo |
 | `update.brew` | weekly, Friday 09:00 | `brew update`, `brew upgrade`; `brew doctor` is logged, never fatal |
@@ -975,8 +975,9 @@ Always, friendly-github, GitHub code folding, github-awesome-autocomplete,
 hide-files-on-github, octohint and OctoLinker (removed from the store,
 archived, or covered natively by GitHub), Sourcegraph (see self-hosted
 app extensions), Open in IINA, Todoist and Notion Web Clipper. Don't F*** With
-Paste and Old Reddit Redirect are covered by StopTheMadness Pro (`brew.mas`),
-whose app installs its own extension in Brave, Firefox and Safari.
+Paste and Old Reddit Redirect are covered by StopTheMadness Pro.
+`brew.mas` supplies its Mac app. Enable the extension in each browser using
+the [first-login instructions](../README.md#first-login).
 
 Approved (D24). Extension features are off by default, so nothing reaches a
 machine unless one of its profiles enables it:

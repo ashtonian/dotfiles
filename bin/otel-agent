@@ -65,7 +65,7 @@ die() { # die <exit status> <message>
 source ${bin_dir:h}/lib_sh/launch-agent.sh
 
 # valid_host: the gateway indexes Loki streams and Mimir series by host.name, so
-# it must be a short, stable source name (studio, mbp, mini), not a hostname.
+# it must be a short, stable source name, not a hostname.
 valid_host() {
 	[[ ${1:-} =~ '^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$' ]]
 }
@@ -86,7 +86,7 @@ config_problem() {
 	if [[ ! -s $home/endpoint || ! -s $home/token ]]; then
 		print "no gateway configured; run otel-agent enroll HOST"
 	elif [[ -z $host ]]; then
-		print "no host name configured; run otel-agent enroll HOST (studio, mbp or mini)"
+		print "no host name configured; run otel-agent enroll HOST"
 	elif ! valid_host $host; then
 		print "host name '$host' is not a short lowercase name; run otel-agent enroll HOST"
 	elif [[ ! -r $config ]]; then
@@ -167,7 +167,7 @@ cmd_configure() {
 	local url=${1:-} host=${2:-}
 	url=${url%/}
 	[[ $url == https://?* ]] || die 64 "usage: otel-agent configure https://<gateway> HOST < token-file"
-	valid_host $host || die 64 "HOST is this Mac's source name (studio, mbp or mini): lowercase letters, digits and inner hyphens, at most 32"
+	valid_host $host || die 64 "HOST is this Mac's source name: lowercase letters, digits and inner hyphens, at most 32"
 	local token=
 	IFS= read -r token || true
 	(( ${#token} >= 32 )) || die 65 "the token on stdin is shorter than 32 characters"
@@ -199,11 +199,9 @@ cmd_enroll() {
 			*) die 64 "usage: otel-agent enroll HOST [--context CONTEXT]" ;;
 		esac
 	done
-	valid_host $host || die 64 "usage: otel-agent enroll HOST [--context CONTEXT]; HOST is studio, mbp or mini"
+	valid_host $host || die 64 "usage: otel-agent enroll HOST [--context CONTEXT]; use this Mac's assigned source name"
 	if ! command -v kubectl >/dev/null; then
-		die 69 "kubectl is not installed here. From a Mac with cluster access, run:
-  kubectl -n monitoring get secret otel-gateway-token-$host -o jsonpath='{.data.token}' | base64 -d \\
-    | ssh <this mac> ~/.dotfiles/bin/otel-agent configure https://otel.<internal domain> $host"
+		die 69 "kubectl is not installed here. Use the deployment runbook to supply this Mac's token to otel-agent configure URL $host on the destination Mac."
 	fi
 	local -a kube=(kubectl)
 	[[ -n $context ]] && kube+=(--context=$context)

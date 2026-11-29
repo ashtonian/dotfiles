@@ -4,7 +4,7 @@
 
 Claude Code, Codex and OpenCode export OpenTelemetry metrics and log events to a
 local collector on each Mac. The collector deletes identities and tool content,
-stamps the Mac's source name (`studio`, `mbp` or `mini`) as `host.name`, and
+stamps the enrolled source name as `host.name`, and
 forwards the rest to an OTLP gateway in the cluster with that Mac's own token.
 The gateway stores metrics in Mimir and events in Loki for dashboards and
 queries.
@@ -15,11 +15,9 @@ Codex       ─┼─ OTLP → otel-agent (127.0.0.1:4318/4317) → disk queue �
 OpenCode    ─┘
 ```
 
-The export queue lives on disk. A Mac that is off the LAN (the MacBook Pro
-travels) or whose gateway is down keeps accepting telemetry, survives restarts
-with it queued, and delivers it once the gateway answers again. Loki and Mimir
-accept a backlog up to 7 days old. The queues hold about 8 to 9 days of
-studio's volume, so the backends' 7-day window, not the disk, is the bound.
+The disk queue survives collector restarts. Delivery resumes when the Mac can
+reach its gateway. The recoverable outage is bounded by both the local queue
+capacity and the age of the oldest records the backend will accept.
 
 The same collector forwards each Mac's hardware metrics, through a queue of
 their own, when the `macos.host-metrics` feature adds its pipeline
@@ -67,8 +65,8 @@ so macOS asks for the Local Network grant once per release on each Mac.
 | Setting | Where | Value | Description |
 | --- | --- | --- | --- |
 | Gateway URL | `~/.local/share/otel-agent/endpoint` (0600) | `https://otel.<internal domain>` | Written by `otel-agent enroll` or `configure`; kept out of this public repository. |
-| Ingest token | `~/.local/share/otel-agent/token` (0600) | 48 characters | This Mac's own token, the gateway's `otel-gateway-token-<host>` Secret. |
-| Host name | `~/.local/share/otel-agent/host` (0600) | `studio`, `mbp` or `mini` | The source name enrolled with the token, written to `host.name` on everything forwarded. Lowercase letters, digits and inner hyphens, at most 32. The LaunchAgent keeps the collector alive only while this file exists. |
+| Ingest token | `~/.local/share/otel-agent/token` (0600) | At least 32 characters | The gateway token issued for this source. |
+| Host name | `~/.local/share/otel-agent/host` (0600) | assigned at enrollment | The source name enrolled with the token, written to `host.name` on everything forwarded. Lowercase letters, digits and inner hyphens, at most 32. The LaunchAgent keeps the collector alive only while this file exists. |
 | `OTEL_AGENT_HOME` | environment | `~/.local/share/otel-agent` | Enrollment directory (endpoint, token, host), mode 0700. |
 | `OTEL_AGENT_STATE` | environment | `$XDG_STATE_HOME/otel-agent`, `~/.local/state/otel-agent` | Runtime state: the disk queue (`queue/`, mode 0700) and the `serving` fingerprint. |
 | `OTEL_AGENT_LIBEXEC` | environment | `~/.local/libexec/otelcol` | Where the pinned collector is installed, one directory per version and platform. |
@@ -81,9 +79,9 @@ so macOS asks for the Local Network grant once per release on each Mac.
 | Health / self-metrics | `config.yaml` | `127.0.0.1:13134` / `127.0.0.1:8889` | Read by `otel-agent status`. |
 | Memory limiter | `config.yaml` | 200 MiB, 50 MiB spike | Refuses data before the Go heap grows past it; clients retry. |
 | Batch | `config.yaml` `batch` | 5 s or 8,192 items | One queue entry per batch. |
-| Log events queue | `config.yaml` `otlp_http/logs` `sending_queue` | 768 MiB of serialized data (`sizer: bytes`) | About 9 days at studio's rate (~93,000 events a day at ~860 bytes each, ~80 MB a day). |
-| Metric points queue | `config.yaml` `otlp_http/metrics` `sending_queue` | 2 GiB of serialized data (`sizer: bytes`) | About 8 days at studio's rate (~520,000 points a day: Claude Code sums at ~480 bytes, Codex histograms at ~840 bytes, ~270 MB a day). |
-| Hardware metrics queue | `config.yaml` `otlp_http/host` `sending_queue` | 320 MiB of serialized data (`sizer: bytes`) | About 9.5 days at studio's rate (~420,000 points a day at ~84 bytes, ~35 MB a day). The exporter is in no pipeline, so never started and given no queue file, unless `macos.host-metrics` adds its fragment. |
+| Log events queue | `config.yaml` `otlp_http/logs` `sending_queue` | 768 MiB of serialized data (`sizer: bytes`) | About 9 days at the measured rate (~93,000 events a day at ~860 bytes each, ~80 MB a day). |
+| Metric points queue | `config.yaml` `otlp_http/metrics` `sending_queue` | 2 GiB of serialized data (`sizer: bytes`) | About 8 days at the measured rate (~520,000 points a day: Claude Code sums at ~480 bytes, Codex histograms at ~840 bytes, ~270 MB a day). |
+| Hardware metrics queue | `config.yaml` `otlp_http/host` `sending_queue` | 320 MiB of serialized data (`sizer: bytes`) | About 9.5 days at the measured rate (~420,000 points a day at ~84 bytes, ~35 MB a day). The exporter is in no pipeline, so never started and given no queue file, unless `macos.host-metrics` adds its fragment. |
 | Full queue | `config.yaml` | new data dropped, oldest kept | Counted in `otelcol_exporter_enqueue_failed_*`. A batch larger than the room left is dropped whole. |
 | Queue files | `config.yaml` `file_storage/queue` | one bbolt file per exporter in `$OTEL_AGENT_STATE/queue`, `max_size` 3 GiB each | A file holds about 1.3 times its queue's bytes: about 1 GiB (logs), 2.7 GiB (metrics) and 420 MiB (hardware) when every queue is full, 4.1 GiB in all. `max_size` is the backstop above the largest queue. |
 | Queue durability | `config.yaml` `file_storage/queue` | `fsync: true`, `recreate: true` | Every write is synced, so a power loss keeps what was accepted. A file that fails to open as corrupt is renamed to `<file>.<time>.backup` and replaced; `serve` keeps only the newest backup. |
@@ -98,26 +96,18 @@ so macOS asks for the Local Network grant once per release on each Mac.
 | Codex | `~/.codex/config.toml` `[otel]` | `exporter` and `metrics_exporter` = `otlp-http` to `127.0.0.1:4318/v1/{logs,metrics}`, `trace_exporter = "none"`, `log_user_prompt = false`, `[otel.tool_result] max_bytes = 0` | Setting `metrics_exporter` also replaces Codex's default export to Statsig. Tool output previews are cut to nothing at the source. |
 | OpenCode | `opencode.jsonc` `plugin` | `@devtheops/opencode-plugin-otel@1.5.1` with `endpoint`, `protocol: http/protobuf`, `metricsTemporality: cumulative`, `disabledTraces: [session, llm, tool]` | The 1.x line is the plugin for OpenCode V1. OpenCode installs it on server start. |
 
-The queue sizes come from studio's volume over a week (the collector's own
+The queue sizes come from a week of sample traffic (the collector's own
 `otelcol_exporter_sent_*` counters) and from the bytes `otelcol_exporter_queue_size`
 reported for representative Claude Code and Codex records queued with
 otelcol-contrib 0.165.0.
 
 ## External Dependencies
 
-- **Cluster gateway**: `k8s/monitoring/otel-gateway` in the infrastructure
-  repository, which is private (OTLP/HTTP behind the LAN ingress, one bearer token per source
-  host, Mimir and Loki exporters), plus the **Coding Agents** Grafana dashboard
-  (`k8s/monitoring/dashboards/coding-agents.yaml`).
-- **Per-host tokens**: Secrets `otel-gateway-token-studio`, `-mbp` and `-mini`
-  in namespace `monitoring`, key `token`. `enroll` also reads the internal
-  domain from `argocd/render-domains`, key `domain.internal`.
-- **Backends' age limits**: both accept a backlog up to 7 days old: Loki's
-  `reject_old_samples_max_age` is 168 h (the cluster's Loki config), and
-  Mimir's `out_of_order_time_window` is 168 h behind the tenant's newest sample
-  (`k8s/monitoring/mimir`). Anything older is refused there, by Loki as too old
-  and by Mimir as out of bounds. The queues hold about 8 to 9 days at studio's
-  rate, so this window, not the disk, bounds a lossless outage.
+- An OTLP/HTTP gateway that accepts the source's bearer token and forwards
+  its metrics and logs. The deployment runbook in the machine's overlay lists
+  source names, enrollment resources, dashboard and backend retention.
+- Before relying on a queue for outage recovery, check the backends' accepted
+  sample age against the queue capacity at the Mac's measured ingestion rate.
 - **The collector release**: `otelcol-contrib_<version>_darwin_{arm64,amd64}.tar.gz`
   from [opentelemetry-collector-releases](https://github.com/open-telemetry/opentelemetry-collector-releases),
   verified against the pinned SHA-256.
@@ -152,22 +142,18 @@ Each Mac needs the `agents.otel-agent` feature, which the `desktop` profile
 enables: its `~/.config/dotfiles/machine.toml` lists `desktop`, or enables the
 feature, and `dotfiles apply` has linked `~/.config/otel-agent/config.yaml`.
 
-Enroll each Mac once, after the cluster has its `otel-gateway-token-<host>`
-Secret. On a Mac with `kubectl` access:
+Run enrollment **on the Mac that will send the telemetry**. Obtain its
+assigned source name and Kubernetes context from the deployment runbook.
+This command installs the collector and writes the token and source name on
+the machine running it. Re-enrollment replaces its current identity.
 
 ```sh
-~/.dotfiles/bin/otel-agent enroll studio
-~/.dotfiles/bin/otel-agent enroll mbp
-~/.dotfiles/bin/otel-agent enroll mini --context <kube context>   # when the current context is another cluster
+~/.dotfiles/bin/otel-agent enroll "${SOURCE_NAME:?set the assigned source name}" --context "${KUBE_CONTEXT:?set the gateway context}"
 ```
 
-On a Mac without `kubectl`, pipe its token in from one that has it:
-
-```sh
-# from studio, for the mini
-kubectl -n monitoring get secret otel-gateway-token-mini -o jsonpath='{.data.token}' | base64 -d \
-  | ssh mini ~/.dotfiles/bin/otel-agent configure https://otel.<internal domain> mini
-```
+If that Mac cannot reach Kubernetes, run `otel-agent configure` **on the
+destination Mac** with its HTTPS gateway URL and assigned source name. Supply
+its token on standard input. See `docs/AGENT-TELEMETRY.md` in the context overlay for the SSH command.
 
 Then, at that Mac: allow `otelcol-contrib` when macOS asks about the local
 network, and check delivery:
@@ -189,7 +175,7 @@ python3 -m unittest tests.test_dotfiles.OtelAgent
 
 # validate the config with the pinned binary; dummy values stand in for serve's
 OTEL_AGENT_GATEWAY=https://gateway.example OTEL_AGENT_TOKEN=$(printf 'a%.0s' {1..48}) \
-OTEL_AGENT_HOST=studio OTEL_AGENT_QUEUE=$(mktemp -d) \
+OTEL_AGENT_HOST=example OTEL_AGENT_QUEUE=$(mktemp -d) \
   ~/.local/libexec/otelcol/<version>_<platform>/otelcol-contrib validate \
   --config=features/agents.otel-agent/home/.config/otel-agent/config.yaml
 ```
@@ -276,14 +262,12 @@ and reloads the collector on the new release.
 - *A `.backup` file in the queue directory.* A queue file was corrupt (usually
   a crash during a write) and was replaced; what it held is in the backup and
   is not sent. `serve` keeps only the newest one.
-- *A backlog older than 7 days is missing in Grafana.* The Mac's counters show
-  it as sent; Loki refused it as too old and Mimir as out of bounds, which the
-  gateway's export to them reports. A full queue drops new data and keeps the
-  oldest, so an outage longer than about 9 days also loses what arrived after
-  the queue filled, and once everything queued is older than 7 days (an outage
-  of about 16 days) none of the outage lands.
-- *`queue_size` stays high while on the LAN.* The gateway or the LAN is slow.
-  Check the gateway's alerts (`OtelGatewayDown`, `OtelGatewayExportFailing`).
+- *Older records are missing after an outage.* Check gateway export errors for
+  records outside the backends' accepted age and the collector's enqueue
+  failure counters for a full queue. A local send counter confirms delivery to
+  the gateway. The gateway's logs show whether each backend accepted the data.
+- *`queue_size` stays high on the LAN.* Check gateway availability and its
+  downstream export errors. The deployment runbook names the alerts.
 - *A harness shows no data.* It must be restarted after its config changed. A
   harness exporting to a port where nothing listens drops its data silently.
 

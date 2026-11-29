@@ -9,9 +9,8 @@
 #   git clone https://github.com/ashtonian/dotfiles.git ~/.dotfiles
 #   ~/.dotfiles/install.sh --profiles base,dev,desktop
 #
-# Profiles are the files in profiles/, applied in the order given. Without
-# --profiles (or DOTFILES_PROFILES), an existing machine manifest is kept, and
-# otherwise the installer asks.
+# Profiles are used only for a new manifest. A repeat install keeps all of
+# this machine's existing overlays, profiles and overrides.
 #
 
 set -euo pipefail
@@ -175,11 +174,15 @@ install_go() {
 }
 
 choose_profiles() {
-    [[ -z "$PROFILES" ]] || return 0
-    if [[ -f "$MACHINE_FILE" ]]; then
-        success "Keeping the profiles in $MACHINE_FILE"
+    if [[ -e "$MACHINE_FILE" || -L "$MACHINE_FILE" ]]; then
+        if [[ -n "$PROFILES" ]]; then
+            info "Profiles are for first install. Edit $MACHINE_FILE to change this machine."
+        fi
+        PROFILES=""
+        success "Keeping $MACHINE_FILE"
         return
     fi
+    [[ -z "$PROFILES" ]] || return 0
     local file
     echo ""
     info "Profiles in $DOTFILES_DIR/profiles (later ones override earlier ones):"
@@ -196,10 +199,7 @@ choose_profiles() {
 setup_features() {
     "$DOTFILES_DIR/sync.sh" build
     if [[ -n "$PROFILES" ]]; then
-        local force=()
-        [[ -f "$MACHINE_FILE" ]] && force=(--force)
-        # ${a[@]+...}: bash 3.2 rejects an empty array under set -u.
-        "$DOTFILES_BIN" init --repo "$DOTFILES_DIR" --profiles "$PROFILES" ${force[@]+"${force[@]}"}
+        "$DOTFILES_BIN" init --repo "$DOTFILES_DIR" --profiles "$PROFILES"
     fi
     # Without the LaunchAgents: the sync job runs at load and would take the
     # sync lock from the package steps below, then install unattended, which

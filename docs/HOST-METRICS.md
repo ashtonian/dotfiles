@@ -30,8 +30,7 @@ on what a Mac reports, never on its absence.
 | `macmon serve` | `macmon` | Power by rail in watts (`macmon_{cpu,gpu,ane,ram,gpu_ram,chip,sys,dcs,dc_in}_power_watts`), CPU and GPU temperature (`macmon_{cpu,gpu}_temp_celsius`), fan speed (`macmon_fan_speed_rpm`), memory pressure (`macmon_memory_pressure_level`: 0 normal, 1 warning, 2 critical; `_pressure_percent`), RAM and swap (`macmon_memory_{ram,swap}_{total,used}_bytes`), usage ratios and GPU frequency |
 | `host-metrics collect` | `mac-node` | `macos_thermal_pressure_level` (0 nominal, 1 moderate, 2 heavy, 3 trapping, 4 sleeping); the battery's `macos_battery_*`; each physical disk's SMART data as `smartctl_device_*` |
 
-Every series carries `host_name` (`studio`, `mbp`, `mini`, from the Mac's
-enrollment), which the gateway promotes from the `host.name` the collector
+Every series carries the Mac's enrolled `host_name`, which the gateway promotes from the `host.name` the collector
 stamps. `instance` is `127.0.0.1:<port>` on every Mac, so it identifies
 nothing; select by `host_name`.
 
@@ -121,9 +120,9 @@ Fixed in the code, each for the reason given:
 | No `thermal` collector | `bin/host-metrics node-exporter` | `--no-collector.thermal` | Its 50-odd raw sensor series add nothing macmon's CPU and GPU temperatures and the thermal pressure level do not already give. |
 | Series dropped | `conf.d/host-metrics.yaml` | `metric_relabel_configs` | `node_scrape_collector_duration_seconds`, multicast, collision and no-protocol counters; macmon keeps only the families in the table above (`macmon_all_power_watts` duplicates `chip`). |
 | `smartctl` arguments | `bin/host-metrics` `smart_device` | `--json --info --health --attributes --capabilities --tolerance=verypermissive --nocheck=standby --format=brief --log=error` | smartctl_exporter 0.15.0's (`readjson.go`), so the JSON, and every value computed from it, match what the exporter would read. |
-| Queue: 320 MiB of serialized data | `config.yaml` `otlp_http/host` | `queue_size` | About 290 points a minute at about 84 bytes each queued, 35 MB a day: about 9.5 days at studio's rate, past Mimir's one-week limit with room for more disks. |
+| Queue: 320 MiB of serialized data | `config.yaml` `otlp_http/host` | `queue_size` | About 290 points a minute at about 84 bytes each queued, 35 MB a day: about 9.5 days at the measured rate, past Mimir's one-week limit with room for more disks. |
 
-About 290 samples a minute per Mac reach Mimir, measured on studio with three
+About 290 samples a minute per Mac reach Mimir, measured on a Mac with three
 disks: 254 from `node_exporter` and the textfiles (70 network, 53 SMART, 48
 CPU, 36 disk I/O, the rest memory, load, filesystem and system info), 24 from
 macmon, and 5 scrape series per job. A disk adds 15 to 18 SMART series; a

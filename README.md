@@ -21,8 +21,10 @@ less install.sh profiles/*.toml
 ~/.dotfiles/install.sh --profiles base,dev,desktop
 ```
 
-Pick the [profiles](#profiles-and-machines) this machine runs; without
-`--profiles` the installer asks. Review the profiles' package features first:
+On first install, choose the [profiles](#profiles-and-machines) for this Mac
+with `--profiles` or at the prompt. On a repeat install, the existing
+`machine.toml` takes precedence over both `--profiles` and `DOTFILES_PROFILES`.
+Review the profiles' package features first.
 `desktop` is a broad personal app collection, including paid apps. The
 installer requests sudo, offers passwordless sudo, installs Go, builds the
 `dotfiles` engine, writes `~/.config/dotfiles/machine.toml`, applies the
@@ -53,7 +55,10 @@ accepting; it is optional. Open a new terminal after installation.
 - **Browsers.** In Safari > Settings > Extensions, enable the installed extensions
   you use and review their website access. Follow the [passkey setup](docs/PASSKEYS.md)
   for password-manager prompts. In Brave, open Settings > Sync
-  and join your existing sync chain using another device.
+  and join your existing sync chain using another device. For StopTheMadness Pro,
+  the App Store package supplies the Mac app. Enable its extension separately
+  in each browser. [Chromium setup](https://underpassapp.com/StopTheMadness/Pro/Docs/Enable/Chrome/Enable.html)
+  · [Firefox setup](https://underpassapp.com/StopTheMadness/Pro/Docs/Enable/Firefox/Enable.html)
 - **Apps and permissions.** Open Slack to sign in and MeetingBar to select
   calendars. Approve requested access for the features you use in
   System Settings > Privacy & Security. If you use the Dracula theme in Beyond Compare, import the
@@ -157,10 +162,10 @@ read or save a symlinked preference file); it installs a managed copy instead.
 | Missing packages | brew bundle install `--no-upgrade` | Every sync; under the LaunchAgent, casks that install as root and App Store apps wait for a terminal, named in a `WARN` line |
 | Claude Code | Anthropic's native installer, when `~/.local/bin/claude` is missing; Claude Code then updates itself | Every sync, on machines with `agents.claude` |
 
-Sync publishes edits to files the repository already tracks. A new file is
-never published until you commit it yourself. A repository with a Git index
-lock, or with a tracked edit newer than `SYNC_QUIET_MINUTES`, is left alone
-until a later run, so half-finished work is not committed.
+Sync publishes unstaged edits to already committed files after the quiet
+window. It skips a repository with staged work (including intent-to-add), an
+active Git index lock, or a tracked edit newer than `SYNC_QUIET_MINUTES`.
+Commit new files yourself when they are ready.
 
 Once the checkout uses the feature engine (it has `features/`), each sync runs
 `dotfiles apply` in the same run as the merge, so a pull that moves tracked
@@ -257,9 +262,16 @@ describes: every capability is a feature under `features/<id>/`, profiles under
 Sync builds the binary into `~/.local/bin/dotfiles` and runs `dotfiles apply`
 after every merge.
 
+On a new machine without a manifest, use `dotfiles init --profiles base,dev,desktop`.
+If this machine belongs to an overlay, clone it first and include its
+`--overlays` and `--profiles` selections in that same initialization.
+
+On an existing machine, edit `~/.config/dotfiles/machine.toml`, run
+`dotfiles check`, and review `dotfiles apply --dry-run` before applying.
+Reserve `dotfiles init --force` for deliberately replacing the whole manifest,
+including its overlays and local feature, setting and preference overrides.
+
 ```sh
-dotfiles init --profiles base,dev,desktop   # write this machine's manifest (once)
-dotfiles init --overlays personal --profiles base,dev,desktop,personal --force   # the same, in an overlay's context
 dotfiles status            # each checkout's commit, then every feature, enabled or not, and which layer decided
 dotfiles apply --dry-run   # what apply would change
 dotfiles apply             # converge this machine
@@ -881,16 +893,11 @@ current Go before the migration reaches it; see
 
 ### After install on a new machine
 
-1. **GPG signing** — create `~/.gitconfig.local` (see `features/git/gitconfig.local.example`):
-
-   ```ini
-   [commit]
-       gpgsign = true
-   [user]
-       signingkey = YOUR_GPG_KEY_ID
-   [gpg]
-       program = /opt/homebrew/bin/gpg
-   ```
+1. **Git signing and GitHub authentication.** Follow
+   [Git identity and signing](docs/OPERATIONS.md#git-identity-and-signing)
+   to check the effective name, verified email, signing key and GPG program
+   in each synced repository. The public config supplies the name. The
+   context overlay or local Git config supplies the email.
 
 2. **Machine-specific packages** — create `Brewfile.local` in `~/.dotfiles/` (gitignored; sync installs it after the generated Brewfile):
 
@@ -909,13 +916,7 @@ current Go before the migration reaches it; see
 
 6. **Agent shells and other root-owned files**: `dotfiles apply --sudo` (see [Agent shells](#agent-shells)
    and [Local Network allow-lists](#local-network-allow-lists)); `dotfiles doctor` and the shell
-   notice say when it is needed again, and `dotfiles doctor` when a restart is
-
-Also log in to gh with the scopes and storage in
-[Git identity and signing](docs/OPERATIONS.md#git-identity-and-signing), and register the signing
-public key and its email with GitHub. The shared Git config contains this repo
-owner's personal identity; set intentional overrides for another user or work
-repository.
+   notice say when it is needed again. Check `dotfiles doctor` after a restart.
 
 ### How multi-machine sync works
 
