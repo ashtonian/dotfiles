@@ -12,7 +12,7 @@ updates servers by hand on each Mac. It installs:
 | `~/.local/bin/muxy` | Runs the `muxy` command line tool inside the installed Muxy app (`~/Applications/Muxy.app`, else `/Applications/Muxy.app`) |
 | `~/.local/bin/muxy-reconcile` | Brings `[[servers]]` in step with the server lists in `~/.config/muxy/servers.d/` |
 | LaunchAgent `com.ashtonian.muxy-reconcile` | Runs `muxy-reconcile` at load, when a list is added or removed, when `dotfiles apply` rewrites its generated files, and hourly |
-| Setting `muxy.reconcile` | `report` (the default): a run logs what it would change and writes nothing; `apply`: it makes the change ([Rollout](#rollout)) |
+| Setting `muxy.reconcile` | `apply` (the default): a run makes the change; `report`: it logs what it would change and writes nothing ([Rollout](#rollout)) |
 | Setting `muxy.exclude_servers` | Declared servers this Mac leaves out ([Per-machine changes](#per-machine-changes)) |
 | Homebrew `python` | Python 3.11 or later for `muxy-reconcile` (`tomllib`); macOS's `/usr/bin/python3` is 3.9 |
 | Casks `muxy`, `font-fira-code-nerd-font`, and [muxy.toml](../features/tool.muxy/muxy.toml) | The app in `/Applications`, its terminal font, and the Muxy settings every Mac shares, set key by key through `muxy config set` ([App settings](MACHINE-FEATURES.md#app-settings)) |
@@ -109,9 +109,9 @@ session on that server has ended unless someone confirms it. When the app and a 
 server are different versions, Muxy says "Restarting the server will end active terminal
 sessions" and waits for a person.
 
-Not yet observed on a live app: what an open tab of a server does when `muxy-reconcile`
-removes or renames that server's entry. So the default is `report`, which changes nothing,
-and each Mac moves to `apply` on its own, the Mac mini first ([Rollout](#rollout)).
+Observed on running apps: when `muxy-reconcile` adopts or renames a server's entry (its
+`name`, `group` and `ssh` change, its `id` stays), that server's open tabs and SSH sessions
+keep running. Not observed: what an open tab does when its entry is removed.
 
 ## Config
 
@@ -176,7 +176,7 @@ are read only as `dotfiles apply` generated them, or from a flag.
 
 | dotfiles setting | Type | Default | Description |
 | --- | --- | --- | --- |
-| `muxy.reconcile` | `report` or `apply` | `report` | What a run does with the change it computes ([Rollout](#rollout)); any other value fails `dotfiles check`. Exported as `MUXY_RECONCILE_MODE`; `--mode` overrides it for one run |
+| `muxy.reconcile` | `report` or `apply` | `apply` | What a run does with the change it computes ([Rollout](#rollout)); any other value fails `dotfiles check`. Exported as `MUXY_RECONCILE_MODE`; `--mode` overrides it for one run. Before `dotfiles apply` has generated it (no `env.sh`, or one from before the setting), a run reports: this Mac's `machine.toml` may say `report` |
 | `muxy.exclude_servers` | string | `""` | Declared servers this Mac leaves out, space-separated `<list>/<ssh>`. Exported as `MUXY_RECONCILE_EXCLUDE`; `--exclude-servers` overrides it for one run |
 
 | Variable | Type | Default | Description |
@@ -290,8 +290,8 @@ Setup, once per Mac, after `dotfiles apply` with the overlay listed in `machine.
 2. `ssh <alias> true` once for each alias in the list, accepting the host key, so it is in
    known_hosts under the name Muxy uses.
 3. `muxy-reconcile --mode report`: what it would change, checked by Muxy. The LaunchAgent
-   does the same until this Mac's `machine.toml` sets `muxy.reconcile` to `apply`
-   ([Rollout](#rollout)).
+   then makes that change, unless this Mac's `machine.toml` sets `muxy.reconcile` to
+   `report` ([Rollout](#rollout)).
 
 ### Replacing Muxy's own server copy
 
@@ -361,29 +361,22 @@ Muxy (tests needing it are skipped without `/Applications/Muxy.app`).
 
 | Value | A run |
 | --- | --- |
-| `report` (default) | Computes the change and checks it with Muxy's parser as `apply` does, then logs and prints each decision and the diff of `settings.toml` it would make. It writes nothing: not `settings.toml`, not `managed.json`, and sends no `muxy config reload` |
-| `apply` | Makes the change: writes `settings.toml` and `managed.json`, then `muxy config reload` |
+| `apply` (default) | Makes the change: writes `settings.toml` and `managed.json`, then `muxy config reload` |
+| `report` | Computes the change and checks it with Muxy's parser as `apply` does, then logs and prints each decision and the diff of `settings.toml` it would make. It writes nothing: not `settings.toml`, not `managed.json`, and sends no `muxy config reload` |
 
-Every Mac starts in `report`, so merging and syncing this feature changes no Muxy. Each Mac
-moves to `apply` in its own `machine.toml`, one at a time, once it has been watched:
-
-1. On each Mac, read what it would do: `muxy-reconcile --mode report`, or the newest
-   `diff:` lines in `~/Library/Logs/muxy-reconcile/muxy-reconcile.log`.
-2. The Mac mini first, since its terminals can be lost: `"muxy.reconcile" = "apply"` under
-   `[settings]` in its `machine.toml`, then `dotfiles apply`, which reruns the LaunchAgent.
-   Check its Muxy: the servers listed, and what an open tab of an adopted or renamed server
-   does.
-3. Each other Mac the same way, one at a time. The Mac Studio only after its planned server
-   restart ([Replacing Muxy's own server copy](#replacing-muxys-own-server-copy)).
-4. Once every Mac has been watched on `apply`, a later change makes `apply` the feature's
-   default and the `machine.toml` lines go.
+A Mac joining a context, or a change to `muxy-reconcile` that should be watched before it
+writes, starts in `report`: `"muxy.reconcile" = "report"` under `[settings]` in that Mac's
+`machine.toml`, then `dotfiles apply`, which reruns the LaunchAgent. Read what it would do
+with `muxy-reconcile --mode report`, or the newest `diff:` lines in
+`~/Library/Logs/muxy-reconcile/muxy-reconcile.log`. Remove the line and `dotfiles apply`
+again to let it write.
 
 A Muxy app reaching a server of an older version offers **Restart Server**, and that ends
-every terminal on the server. The Mac Studio's server runs from Muxy's own copy at 2.1.0,
-older than the 2.5.0 app on the other Macs. Until it is upgraded at its planned restart,
-every other Mac leaves it out, with `"muxy.exclude_servers" = "<list>/<its ssh>"` under
-`[settings]` in its `machine.toml` (the personal list's name and the Studio's alias there),
-before that Mac moves to `apply`. Remove the line once the Studio's server is the app's.
+every terminal on the server. A Mac whose server runs from Muxy's own older copy
+([Replacing Muxy's own server copy](#replacing-muxys-own-server-copy)) can be left out by
+the other Macs until its planned restart, with `"muxy.exclude_servers" = "<list>/<its
+ssh>"` under `[settings]` in their `machine.toml`. Remove the line once its server is the
+app's.
 
 ### Checking a server by hand
 
@@ -405,7 +398,7 @@ Troubleshooting:
 | `waiting ~/.local/bin/muxy: left alone while ~/.local/bin/.muxy exists` | Expected on a Mac with Muxy's own server copy | Nothing now; [Replacing Muxy's own server copy](#replacing-muxys-own-server-copy) at a planned server restart |
 | A server should not be listed on this Mac | `muxy-reconcile --mode report` | Add `<list>/<ssh>` to `muxy.exclude_servers` in `machine.toml` ([Per-machine changes](#per-machine-changes)), then `dotfiles apply` |
 | Exit 2 `muxy.exclude_servers names <list>/<ssh>, which no list ... declares` | `ls ~/.config/muxy/servers.d`, and the `ssh` of the server in that list | Fix the name: `<list>` is the file name without `.toml`, `<ssh>` the server's `ssh` value, not its name. Nothing was written |
-| `report: would change: ...; nothing written, as muxy.reconcile is report` | The `diff:` lines before it in the log | Expected until this Mac moves to `apply` ([Rollout](#rollout)). Nothing was changed |
+| `report: would change: ...; nothing written, as muxy.reconcile is report` | The `diff:` lines before it in the log | This Mac's `machine.toml` sets `muxy.reconcile` to `report`. Nothing was changed. Remove the line and `dotfiles apply` to let it write ([Rollout](#rollout)) |
 | Exit 2 `muxy.reconcile (MUXY_RECONCILE_MODE) is '<value>'` | `grep MUXY_RECONCILE_MODE ~/.config/dotfiles/generated/env.sh` | Set `report` or `apply` in `machine.toml`; `dotfiles check` names the line. Nothing was written |
 | Exit 2 `<lists> is missing, but <state> manages N entries` | `ls -la ~/.config/muxy/servers.d`: gone, or a link to a volume that is not mounted | `dotfiles apply` links the lists again, or mount the volume; nothing was written. To stop managing those entries for good, delete `managed.json`: they are then left as they are |
 | Exit 1 `reading the dotfiles settings with ...` | `bash -c 'source ~/.dotfiles/lib_sh/machine-setting.sh; machine_setting MUXY_RECONCILE_MODE'` | The checkout `muxy-reconcile` is linked from lacks `lib_sh/machine-setting.sh`, or `generated/env.sh` fails: run `dotfiles apply` |

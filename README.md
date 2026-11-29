@@ -863,9 +863,9 @@ every context it works in as remote servers. Each context's overlay names its Ma
 rewrites its generated files, and hourly,
 rewrites only the `[[servers]]` tables of Muxy's `settings.toml`: it leaves out the Mac
 it runs on, keeps the ids of entries that already reach the same Mac (Muxy ties tabs to
-them), keeps entries added by hand, and writes only what Muxy's own parser accepts. Until
-a Mac's `machine.toml` sets `muxy.reconcile` to `apply`, it only logs what it would change
-(the Mac mini moves first; [Rollout](docs/MUXY.md#rollout)).
+them), keeps entries added by hand, and writes only what Muxy's own parser accepts. A Mac
+whose `machine.toml` sets `muxy.reconcile` to `report` only logs what it would change
+([Rollout](docs/MUXY.md#rollout)).
 `~/.local/bin/muxy` runs the app's own `muxy`, which is also what Muxy on the other Macs
 starts over SSH. While Muxy's own server copy `~/.local/bin/.muxy` exists, apply leaves
 `~/.local/bin/muxy` alone (a running server may execute from it); the copy is retired by
