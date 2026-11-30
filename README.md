@@ -625,6 +625,7 @@ shares ([features/agents.claude/claude.toml](features/agents.claude/claude.toml)
 | `statusLine` | `bash ~/.claude/statusline-p10k.sh` | The linked status line |
 | `skipDangerousModePermissionPrompt` | `true` | The launchers start in bypass mode |
 | `agentPushNotifEnabled` | `true` | Push notifications for agent sessions |
+| `skillOverrides` | `name-only` for each claude.ai skill (`anthropic-skills:*`) | Their descriptions, about 4K tokens, would ride on every request; listed by name, they stay invocable |
 
 Hooks, `env`, permissions, plugins and MCP approvals stay each machine's own:
 they name what that machine runs (the agent dashboard, iTerm, telemetry). A
