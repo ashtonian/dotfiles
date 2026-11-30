@@ -19,3 +19,8 @@ statusLine = { type = "command", command = "bash ~/.claude/statusline-p10k.sh" }
 # The launchers start in bypass mode, so the confirmation prompt is noise.
 skipDangerousModePermissionPrompt = true
 agentPushNotifEnabled = true
+
+# The claude.ai skills ship long descriptions (about 10K characters, ~4K tokens)
+# that every request of every session carries, and agents here invoke them a few
+# times a month. name-only keeps each one listed and invocable by its name.
+skillOverrides = { "anthropic-skills:built-in-browser" = "name-only", "anthropic-skills:chrome-browser" = "name-only", "anthropic-skills:computer-use" = "name-only", "anthropic-skills:deep-research" = "name-only", "anthropic-skills:docs" = "name-only", "anthropic-skills:docx" = "name-only", "anthropic-skills:google-workspace" = "name-only", "anthropic-skills:import-memory" = "name-only", "anthropic-skills:morning" = "name-only", "anthropic-skills:pdf" = "name-only", "anthropic-skills:pptx" = "name-only", "anthropic-skills:setup-writing-style" = "name-only", "anthropic-skills:skill-creator" = "name-only", "anthropic-skills:xlsx" = "name-only" }
