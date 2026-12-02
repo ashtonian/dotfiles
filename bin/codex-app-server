@@ -7,9 +7,10 @@
 #   codex-app-server                 (run by the com.ashtonian.codex-remote-control LaunchAgent)
 #   codex-app-server --print-endpoint
 #
-# Serves Codex sessions with remote control on its own Unix socket. The
-# delegation policy reaches its sessions as it reaches every other: through
-# the managed SessionStart hook that bin/dotfiles-agents installs.
+# Serves Codex sessions on its own Unix socket, with remote control unless
+# setting codex.remote_control is false. The delegation policy reaches its
+# sessions as it reaches every other: through the managed SessionStart hook
+# that bin/dotfiles-agents installs.
 #
 # ONE-TIME SETUP (macOS privacy settings cannot be scripted):
 #   System Settings > Privacy & Security > Full Disk Access > "+" > Cmd+Shift+G >
@@ -25,8 +26,16 @@ case ${1:-} in
 	*) print -u2 'usage: codex-app-server [--print-endpoint]'; exit 64 ;;
 esac
 
+# Setting codex.remote_control: the shell's value, else the one apply generated,
+# which launchd does not load (lib_sh/machine-setting.sh).
+setting=$(/bin/bash -c '. "$1" 2>/dev/null || exit 0; machine_setting DOTFILES_CODEX_REMOTE_CONTROL' \
+	codex-app-server "${0:A:h}/../lib_sh/machine-setting.sh")
+remote_control=${DOTFILES_CODEX_REMOTE_CONTROL-$setting}
+
 # The default socket belongs to Codex's managed daemon, whose clients require
 # matching shared feature flags. Our remote sessions carry their own settings.
-args=(app-server --remote-control --listen "$endpoint")
+args=(app-server)
+[[ $remote_control == false ]] || args+=(--remote-control)
+args+=(--listen "$endpoint")
 
 exec ${0:A:h}/stable-exec codex "${args[@]}"

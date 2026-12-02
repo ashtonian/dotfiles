@@ -15,7 +15,7 @@ updates servers by hand on each Mac. It installs:
 | Setting `muxy.reconcile` | `apply` (the default): a run makes the change; `report`: it logs what it would change and writes nothing ([Rollout](#rollout)) |
 | Setting `muxy.exclude_servers` | Declared servers this Mac leaves out ([Per-machine changes](#per-machine-changes)) |
 | Homebrew `python` | Python 3.11 or later for `muxy-reconcile` (`tomllib`); macOS's `/usr/bin/python3` is 3.9 |
-| Casks `muxy`, `font-fira-code-nerd-font`, and [muxy.toml](../features/tool.muxy/muxy.toml) | The app in `/Applications`, its terminal font, and the Muxy settings every Mac shares, set key by key through `muxy config set` ([App settings](MACHINE-FEATURES.md#app-settings)) |
+| Casks `muxy-app/tap/muxy` (Muxy's own tap), `font-fira-code-nerd-font`, and [muxy.toml](../features/tool.muxy/muxy.toml) | The app in `/Applications`, its terminal font, and the Muxy settings every Mac shares, set key by key through `muxy config set` ([App settings](MACHINE-FEATURES.md#app-settings)) |
 
 This repository is public, so it names no hosts. Each context's
 [overlay](../README.md#overlays) provides its Macs: an `ssh_config` fragment with one
@@ -206,7 +206,7 @@ Fixed: Muxy's settings lock is waited for 10 s, another `muxy-reconcile` run 60 
 | `ProcessType`, `LowPriorityIO`, `Nice` | `Background`, true, 10 | It is never urgent |
 
 apply installs it once `/Applications/Muxy.app` and `/opt/homebrew/bin/python3` exist. The
-`muxy` cask installs the app there; a Muxy only in `~/Applications` gets the wrapper but not
+`muxy-app/tap/muxy` cask installs the app there; a Muxy only in `~/Applications` gets the wrapper but not
 the LaunchAgent.
 
 ### Growth bounds
@@ -225,7 +225,7 @@ reload` in `apply`.
 
 ## External Dependencies
 
-- Muxy in `~/Applications/Muxy.app` or `/Applications/Muxy.app` (Homebrew cask `muxy`), with
+- Muxy in `~/Applications/Muxy.app` or `/Applications/Muxy.app` (Homebrew cask `muxy-app/tap/muxy`), with
   `muxy config list --json` and `muxy config reload --json`; tested with 2.5.0. Without it the wrapper exits
   69, `muxy-reconcile` exits 69 when it has something to write, and the LaunchAgent waits.
 - Homebrew `python` (3.11 or later).
@@ -413,7 +413,7 @@ Troubleshooting:
 | Exit 2 naming a list | The file and key it names | Fix the overlay's list |
 | Exit 2 `not a muxy-reconcile state file`, or `... are not muxy-reconcile records` | `managed.json` | Delete it; entries are matched again by destination and machine. Each one matched is then recorded as adopted, so it is released, not removed, once no longer declared |
 | Exit 3 | Muxy saved during the run | Nothing to do; the next run retries |
-| Exit 69 | `ls -d ~/Applications/Muxy.app /Applications/Muxy.app` | `brew install --cask muxy` |
+| Exit 69 | `ls -d ~/Applications/Muxy.app /Applications/Muxy.app` | `brew install --cask muxy-app/tap/muxy` |
 | `needs Python 3.11 or later` | `which python3` in the job's PATH | `brew install python` |
 
 ## Security

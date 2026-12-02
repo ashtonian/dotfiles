@@ -61,9 +61,9 @@ A feature's `hooks/` holds the scripts its `[hooks]` and `[check]` tables name
 | Feature | Profiles | Platforms | Installs |
 | ------- | -------- | --------- | -------- |
 | `agents.agent-mcp` | dev | darwin, linux | `~/.config/agent-mcp`, `~/.local/bin/agent-mcp`, the credential helpers in `~/.claude/mcp` (`github-headers.sh`, `context7-headers.sh`, `grafana.sh`) |
-| `agents.claude` | dev | all | `~/.claude/rules/claude-code.md`, `~/.claude/statusline-p10k.sh`, `~/.local/bin/claude-subagent-economics`; zshrc fragment: `claudemore`, `claudemax`, `claudefleet`, `claudeclean`; requires `agents.delegation` and `agents.rules`; sync installs Claude Code natively where it is on |
+| `agents.claude` | dev | all | `~/.claude/rules/claude-code.md`, `~/.claude/statusline-p10k.sh`, `~/.local/bin/claude-subagent-economics`; zshrc fragment: `claudemore`, `claudemax`, `claudefleet`, `claudeclean`; setting `claude.remote_control`; requires `agents.delegation` and `agents.rules`; sync installs Claude Code natively where it is on |
 | `agents.claude.theme` | dev | all | copies `~/.claude/themes/dracula.json`; Claude Code setting `theme` |
-| `agents.codex` | dev | darwin | `~/.codex/AGENTS.md` (a link to `generated/AGENTS.md`); `agent_rules` fragment `codex-rules.md`; LaunchAgent `com.ashtonian.codex-remote-control` (with the codex cask); zshrc fragment: `gptmore`, `gptmax`; requires `agents.delegation` and `agents.rules` |
+| `agents.codex` | dev | darwin | `~/.codex/AGENTS.md` (a link to `generated/AGENTS.md`); `agent_rules` fragment `codex-rules.md`; LaunchAgent `com.ashtonian.codex-remote-control` (with the codex cask); setting `codex.remote_control`; zshrc fragment: `gptmore`, `gptmax`; requires `agents.delegation` and `agents.rules` |
 | `agents.claude.bash` | dev | darwin, linux | Root-owned `managed-settings.d/50-dotfiles.json` through `bin/dotfiles-agents` hooks (`sudo`): checked by every apply, installed by `dotfiles apply --sudo`, removed when off |
 | `agents.codex.bash` | dev | darwin, linux | Root-owned `/etc/codex/config.toml`, the same way |
 | `agents.rules` | dev (required) | all | `~/.claude/CLAUDE.md`; the first `agent_rules` fragment |
@@ -75,16 +75,18 @@ A feature's `hooks/` holds the scripts its `[hooks]` and `[check]` tables name
 | `backup.mackup.config` | desktop | darwin, linux | `~/.mackup.cfg` |
 | `browser.passkeys-off` | desktop | darwin | `~/.local/share/browser-extensions/passkeys-off` (copy), `~/.local/bin/passkeys-off` |
 | `brew.activity-trackers` | desktop | darwin | Brewfile: 1 brew, 1 cask, 2 vscode |
-| `brew.apps` | desktop, work | darwin | Brewfile: 26 cask |
-| `brew.base` | base | darwin, linux | Brewfile: 6 tap, 97 brew |
+| `brew.apps` | desktop | darwin | Brewfile: 26 cask |
+| `brew.base` | base | darwin, linux | Brewfile: 5 tap, 89 brew |
 | `brew.desktop` | desktop | darwin | Brewfile: 1 tap, 1 brew, 7 cask (personal) |
-| `brew.dev-apps` | dev | darwin | Brewfile: 10 cask |
+| `brew.dev-apps` | dev | darwin | Brewfile: 9 cask |
+| `brew.dev-apps.personal` | desktop | darwin | Brewfile: 1 cask (OrbStack: personal licence) |
 | `brew.go-tools` | dev | darwin, linux | Brewfile: 13 go |
+| `brew.homelab` | desktop | darwin, linux | Brewfile: 1 tap, 5 brew (the home cluster's tools) |
 | `brew.macos` | base | darwin | Brewfile: 2 brew |
-| `brew.mas` | desktop, work | darwin | Brewfile: 1 brew, 8 mas |
+| `brew.mas` | desktop | darwin | Brewfile: 1 brew, 8 mas |
 | `brew.mas.personal` | desktop | darwin | Brewfile: 3 mas |
 | `brew.vscode` | dev | darwin | Brewfile: 52 vscode |
-| `dotfiles.sync` | base | darwin | LaunchAgent `com.dotfiles.sync`; zshrc fragment: the [shell notice](docs/OPERATIONS.md#shell-notice) of the last apply's problems |
+| `dotfiles.sync` | base | darwin | LaunchAgent `com.dotfiles.sync`; zshrc fragment: the [shell notice](docs/OPERATIONS.md#shell-notice) of the last apply's problems; settings `sync.publish`, `sync.aux_repos` |
 | `dotfiles.update` | base | darwin | LaunchAgent `com.dotfiles.update` |
 | `git` | base | darwin, linux | `~/.config/git`; stubs `~/.gitconfig` (an existing one is kept) |
 | `git.keychain` | base | darwin | gitconfig fragment |
@@ -198,7 +200,7 @@ respect `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`.
 | [features/agents.repo-guard/bin/repo-guard](features/agents.repo-guard/bin/repo-guard) | The `PreToolUse` hook Claude Code and Codex run: deny commits, tags, pushes and GitHub writes to the repositories in `~/.config/repo-guard/protected.d/*.txt` (or `REPO_GUARD_LIST`) |
 | [features/agents.repo-guard/guard_test.sh](features/agents.repo-guard/guard_test.sh) | repo-guard's cases against throwaway clones, in both harnesses' input shapes; `GUARD_BASH` picks the bash |
 | [bin/stable-exec](bin/stable-exec) | Refresh a verified Homebrew copy under `~/.local/libexec/<tool>-stable`, then execute it |
-| [bin/codex-app-server](bin/codex-app-server) | Call `stable-exec codex app-server --remote-control` on its own socket; `--print-endpoint` prints it |
+| [bin/codex-app-server](bin/codex-app-server) | Call `stable-exec codex app-server` on its own socket, with `--remote-control` unless setting `codex.remote_control` is false; `--print-endpoint` prints it |
 | [bin/opencode-server](bin/opencode-server) | Load local password, then call `stable-exec opencode serve` |
 | [features/agents.agent-mcp/home/.local/bin/agent-mcp](features/agents.agent-mcp/home/.local/bin/agent-mcp) | Start an MCP server by name with its pinned binary and flags, per harness (Claude Code, Codex) |
 | [bin/otel-agent](bin/otel-agent) | Enroll this Mac with its own gateway token and install the pinned OpenTelemetry Collector (contrib); `serve` forwards agent telemetry, and any `conf.d` fragment's pipelines, to the cluster gateway through disk queues; `converge` (run by sync), `status`, `ping` |

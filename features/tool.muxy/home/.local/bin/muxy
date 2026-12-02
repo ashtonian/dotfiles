@@ -19,7 +19,7 @@ else
 fi
 tool=$app/Contents/MacOS/muxy
 if [ ! -x "$tool" ]; then
-    echo "muxy: $tool is missing; install Muxy (Homebrew cask muxy)" >&2
+    echo "muxy: $tool is missing; install Muxy (Homebrew cask muxy-app/tap/muxy)" >&2
     exit 69
 fi
 exec "$tool" "$@"
