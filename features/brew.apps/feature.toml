@@ -1,5 +1,5 @@
 id = "brew.apps"
-description = "Desktop applications for any machine someone sits at, the work machine included"
+description = "Desktop applications for the personal desks (desktop): utilities, browsers, collaboration and paid apps"
 category = "packages"
 platforms = ["darwin"]
 requires = ["brew.base"]

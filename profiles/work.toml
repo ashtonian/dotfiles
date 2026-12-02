@@ -1,8 +1,12 @@
-# The work machine: base and dev, plus what every machine someone sits at gets.
-# Personal features come only from desktop, which this machine does not use.
+# A client's own machine, after base and dev. It receives this repository and
+# publishes nothing to it, leaves the personal backups under ~/.sync alone, and
+# runs Claude Code and Codex without remote control, which the client's policy
+# can disallow. Its applications come from the client's overlay: brew.apps and
+# brew.mas are the personal desks' (desktop), with licences, accounts and App
+# Store purchases that are not the client's.
 
-[features]
-enable = [
-  "brew.apps",
-  "brew.mas",
-]
+[settings]
+"sync.publish" = false
+"sync.aux_repos" = false
+"claude.remote_control" = false
+"codex.remote_control" = false

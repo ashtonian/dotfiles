@@ -10,6 +10,8 @@ relocate the installer or rewrite LaunchAgent templates.
 | ---------- | ------ | --------- | ---------------- |
 | `DOTFILES_DIR` | Directory path | `~/.dotfiles` | Sync, updater, and the `dotfiles` engine's repository (`--repo`); sync resolves the physical path |
 | `SYNC_DIR` | Directory path | `~/.sync` | Sync's auxiliary repos |
+| `DOTFILES_SYNC_PUBLISH` | `true` or `false` | setting `sync.publish`: `true`; the `work` profile sets `false` | Sync commits and pushes this repository's tracked edits. `false` receives only: the checkout fast-forwards, and a local edit or commit fails the run until it is published from another machine or dropped |
+| `DOTFILES_SYNC_AUX_REPOS` | `true` or `false` | setting `sync.aux_repos`: `true`; the `work` profile sets `false` | Sync pulls and publishes the repositories under `SYNC_DIR`; `false` leaves them alone |
 | `DOTFILES_OVERLAY_DIR` | Directory path | `~/.dotfiles-overlays` | The engine's `--overlay-dir`: one overlay checkout per context, at `<dir>/<overlay>`. Sync asks the engine (`dotfiles overlays`) which to sync, so it never needs this itself |
 | `DOTFILES_BIN` | File path | `~/.local/bin/dotfiles` | The engine binary sync builds from the checkout (when `go.mod`, `go.sum`, `cmd/` or `internal/` is newer than it) and runs as `dotfiles apply`; `install.sh` and `bin/otel-agent` run the same path |
 | `DOTFILES_LAUNCHCTL` | File path | `/bin/launchctl` | The launchctl the engine runs to load and unload LaunchAgents; tests point it at a stand-in |
@@ -21,6 +23,8 @@ relocate the installer or rewrite LaunchAgent templates.
 | `SYNC_CONNECTIVITY_TIMEOUT` | Seconds | `15` | How long that HEAD request may take (connecting is capped at 5 s) before sync logs "No network connectivity" and skips the run |
 | `CLAUDE_CODE_INSTALLER_URL` | URL | `https://claude.ai/install.sh` | Anthropic's native Claude Code installer, which sync downloads and runs on a machine with `agents.claude` when `~/.local/bin/claude` is missing; set it in the `dotfiles.sync` template's `EnvironmentVariables` |
 | `CLAUDE_CODE_INSTALL_TIMEOUT` | Seconds | `900` | How long that installer may run before sync stops it, with everything it started, and fails the step; its own downloads have no timeout |
+| `DOTFILES_CLAUDE_REMOTE_CONTROL` | `true` or `false` | setting `claude.remote_control`: `true`; the `work` profile sets `false` | `claudemore` and `claudemax` start each session with `--remote-control` under its name; `false` starts them without it, for a Claude Code policy that disallows remote control |
+| `DOTFILES_CODEX_REMOTE_CONTROL` | `true` or `false` | setting `codex.remote_control`: `true`; the `work` profile sets `false` | `bin/codex-app-server` serves its sessions with `--remote-control`; `false` serves them on its local socket only. Read from the generated `env.sh`, which launchd does not load |
 | `UPDATE_LOCK_WAIT` | Whole seconds | `1800` | How long `dotfiles-update.sh` waits for a sync (or another update) in progress to release the sync lock, `logs/sync.flock`, before it fails without updating anything. `0` fails at once. A scheduled sync never waits: one that finds the lock held skips its run |
 | `XDG_STATE_HOME` | Directory path | `~/.local/state` | `dotfiles/applied.json` is what `dotfiles apply` installed, LaunchAgents included (`bin/disk-hygiene` reads their log paths from it), plus a copy of each enabled feature's `teardown` hook; `dotfiles/apply.lock` serialises runs; `dotfiles/attention` holds the problems the last apply reported, for the [shell notice](#shell-notice) |
 | `XDG_CONFIG_HOME` | Directory path | `~/.config` | Not followed: the engine, sync and the installer always use `~/.config` (the stubs and the shared git and ssh configs name it), with `~/.config/dotfiles/machine.toml` as this machine's manifest and `~/.config/dotfiles/generated/` for the generated outputs. `zshrc.zsh` loads its modules from its own directory. git reads `$XDG_CONFIG_HOME/git/config`, so `dotfiles doctor` reports a value other than `~/.config` |
@@ -397,7 +401,8 @@ There is no metrics endpoint for sync or updates.
 
 The service runs `bin/codex-app-server`, which starts codex `app-server
 --remote-control` on `$CODEX_HOME/dotfiles-app-server.sock` (`CODEX_HOME`
-defaults to `~/.codex`). Its sessions get the delegation policy from the
+defaults to `~/.codex`). With setting `codex.remote_control` false (the `work`
+profile) it leaves out `--remote-control` and serves the local socket only. Its sessions get the delegation policy from the
 managed `SessionStart` hook, like every other Codex session.
 `bin/codex-app-server --print-endpoint` prints the endpoint
 without starting the server. `gptmore` and `gptmax` use it to attach to the
@@ -621,6 +626,34 @@ copy its current files somewhere safe, then run
 `mackup --config-file=<config naming the source host> restore <app>`. Restored
 files come back as mode 0600, so re-apply the modes of anything executable,
 such as scripts under `~/Library/Scripts`.
+
+## Client machines
+
+A client's own machine lists the profiles `base, dev, work` and that client's
+overlay, nothing else. The `work` profile makes this repository receive-only,
+leaves `~/.sync` alone, runs Claude Code and Codex without remote control and
+enables no application feature. Before the first apply on such a machine:
+
+1. **Take the identity out of `~/.gitconfig`.** Remove `user.email`,
+   `user.signingkey` and `commit.gpgsign` there. The client overlay's git
+   feature sets them with `includeIf "hasconfig:remote.*.url:..."` for the
+   client's remotes only, so every other repository has no email and Git
+   refuses to commit in it (`user.useConfigOnly`).
+2. **Move `~/.sync` aside.** Sync no longer touches it, but its personal
+   backups stay on disk until moved. Remove `~/.mackup` and `~/.mackup.cfg`
+   when they link into it.
+3. **List the client's applications in its overlay.** An overlay feature's
+   `provides` takes `tap`, `brew`, `cask` and `mas` like any other. Leave out
+   the apps the client's IT installs: a cask over an app Homebrew did not
+   install fails on every sync.
+4. **Remove the activity trackers.** WakaTime and RescueTime report to
+   personal accounts. Uninstall the apps and editor extensions, and remove
+   `~/.wakatime*` with its queued heartbeats; dotfiles never uninstalls a
+   package.
+5. **Check, then apply.** Run `dotfiles check` and `dotfiles apply --dry-run`,
+   resolve each file in the way, then `dotfiles apply`. `sync.sh dotfiles`
+   then logs `publishes nothing from this machine (sync.publish is false);
+   receiving only`.
 
 ## Moving an existing machine to the feature engine
 

@@ -13,7 +13,6 @@ cask = [
   "font-fira-code-nerd-font",
   "goland",
   "lens",
-  "orbstack",
   "postico",
   "visual-studio-code",
 ]

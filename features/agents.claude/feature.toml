@@ -20,3 +20,11 @@ zshrc = "zshrc.zsh" # claudemore, claudemax, claudefleet, claudeclean
 [provides.prefs]
 # The settings.json keys every machine shares; the rest of the file is the machine's.
 claude = "claude.toml"
+
+# An organisation's Claude Code policy can disallow remote control, so a
+# client's machine (the work profile) turns it off.
+[settings."claude.remote_control"]
+type = "bool"
+default = true
+env = "DOTFILES_CLAUDE_REMOTE_CONTROL"
+doc = "claudemore and claudemax start each session with --remote-control under its name. False starts them without it"

@@ -549,7 +549,7 @@ The target catalog, grouped by category; each row is one toggle. Rollout step
 `agents.claude`, `agents.delegation`, `agents.repo-guard`, `agents.opencode`, `agents.otel-agent`, `agents.agent-mcp`,
 `backup.mackup.config`, and the packages `brew.base`, `brew.macos`,
 `brew.apps`, `brew.desktop`, `brew.activity-trackers`, `brew.mas`,
-`brew.mas.personal`, `brew.dev-apps`, `brew.vscode` and `brew.go-tools`.
+`brew.mas.personal`, `brew.dev-apps`, `brew.dev-apps.personal`, `brew.homelab`, `brew.vscode` and `brew.go-tools`.
 
 | Category | Features |
 | --- | --- |
@@ -1246,7 +1246,8 @@ and ID checked. Status: open.
 **D19. Which machines publish?**
 `sync.publish` can be off for pull-only machines.
 Recommendation: publish from personal machines; pull-only on the work PC.
-Status: open.
+Status: decided. The `dotfiles.sync` setting `sync.publish` (default true);
+the `work` profile sets it false, and `sync.aux_repos` false with it.
 
 **D21. The stale remote branch `update_2026`?**
 It holds 33 auto-sync commits that never reached `master`. Everything useful

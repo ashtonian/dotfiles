@@ -12,6 +12,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib_sh/brew-root.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/lib_sh/sync-lock.sh"
 # shellcheck source=lib_sh/private-names.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib_sh/private-names.sh"
+# shellcheck source=lib_sh/machine-setting.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib_sh/machine-setting.sh"
 
 DOTFILES_DIR=$(cd "${DOTFILES_DIR:-$HOME/.dotfiles}" && pwd -P)
 SYNC_DIR="${SYNC_DIR:-$HOME/.sync}"
@@ -309,27 +311,39 @@ signing_ready() {
     [[ -n "$name" && -n "$email" && -n "$key" ]] && command -v "$program" >/dev/null
 }
 
-# receive_only REPO_DIR BRANCH HAS_REMOTE [GATE]: sync a repository that cannot
-# sign. Receiving needs no identity, and a machine whose identity comes from an
-# overlay gets it only by receiving that overlay first: a fast-forward brings
-# it, and the apply after the merges installs it. Whatever needs a commit
-# (local edits, local commits, a branch that diverged) waits for the identity
-# and fails the run. GATE is sync_git_repo's.
+# publishes_dotfiles: this machine publishes the dotfiles checkout (setting
+# sync.publish). The shell's value wins, then the one apply generated.
+publishes_dotfiles() {
+    [[ "${DOTFILES_SYNC_PUBLISH-$(machine_setting DOTFILES_SYNC_PUBLISH)}" != false ]]
+}
+
+# syncs_aux_repos: this machine syncs the repositories under SYNC_DIR (setting
+# sync.aux_repos).
+syncs_aux_repos() {
+    [[ "${DOTFILES_SYNC_AUX_REPOS-$(machine_setting DOTFILES_SYNC_AUX_REPOS)}" != false ]]
+}
+
+# receive_only REPO_DIR BRANCH HAS_REMOTE GATE NEED: sync a repository that
+# publishes nothing from this machine, for want of NEED: a signing identity, or
+# sync.publish for the dotfiles checkout. Receiving needs no identity, and a
+# machine whose identity comes from an overlay gets it only by receiving that
+# overlay first: a fast-forward brings it, and the apply after the merges
+# installs it. Whatever needs a commit (local edits, local commits, a branch
+# that diverged) waits for NEED and fails the run. GATE is sync_git_repo's.
 receive_only() {
-    local repo_dir="$1" branch="$2" has_remote="$3" gate="${4:-}" result=0
-    log "WARN: ${repo_dir##*/} has no signing identity (Git user.name, user.email, user.signingkey and a working gpg.program); receiving only"
+    local repo_dir="$1" branch="$2" has_remote="$3" gate="$4" need="$5" result=0
     if [[ "$has_remote" == true ]]; then
         if [[ -n "$gate" ]] && ! "$gate" "$repo_dir" "origin/$branch"; then return "$SYNC_HELD_BACK"; fi
         if ! run_logged git merge --ff-only "origin/$branch"; then
-            log "ERROR: ${repo_dir##*/} cannot fast-forward to origin/$branch; merging needs a signing identity"
+            log "ERROR: ${repo_dir##*/} cannot fast-forward to origin/$branch; merging needs $need"
             result=1
         elif [[ -n "$(git rev-list --max-count=1 "origin/$branch..HEAD")" ]]; then
-            log "ERROR: ${repo_dir##*/} has local commits; publishing them needs a signing identity"
+            log "ERROR: ${repo_dir##*/} has local commits; publishing them needs $need"
             result=1
         fi
     fi
     if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
-        log "ERROR: ${repo_dir##*/} has local edits; committing them needs a signing identity"
+        log "ERROR: ${repo_dir##*/} has local edits; committing them needs $need"
         result=1
     fi
     return "$result"
@@ -541,8 +555,14 @@ sync_git_repo() (
         fi
         run_logged git fetch origin || return
     fi
+    if [[ "$repo_dir" == "$DOTFILES_DIR" ]] && ! publishes_dotfiles; then
+        log "INFO: ${repo_dir##*/} publishes nothing from this machine (sync.publish is false); receiving only"
+        receive_only "$repo_dir" "$branch" "$has_remote" "$gate" 'sync.publish on this machine'
+        return
+    fi
     if ! signing_ready; then
-        receive_only "$repo_dir" "$branch" "$has_remote" "$gate"
+        log "WARN: ${repo_dir##*/} has no signing identity (Git user.name, user.email, user.signingkey and a working gpg.program); receiving only"
+        receive_only "$repo_dir" "$branch" "$has_remote" "$gate" 'a signing identity'
         return
     fi
     changes=$(git status --porcelain --untracked-files=no) || return
@@ -587,6 +607,10 @@ sync_git_repo() (
 
 sync_auxiliary_repos() {
     local dir result=0
+    if ! syncs_aux_repos; then
+        log "INFO: Not syncing $SYNC_DIR: sync.aux_repos is false on this machine"
+        return 0
+    fi
     for dir in "$SYNC_DIR"/*/; do
         [[ -d "${dir}.git" || -f "${dir}.git" ]] || continue
         sync_git_repo "${dir%/}" true || result=1
@@ -813,7 +837,7 @@ run_mode() {
 }
 
 main() {
-    mkdir -p "$LOG_DIR" "$SYNC_DIR"
+    mkdir -p "$LOG_DIR"
     local status=0
     acquire_lock || status=$?
     [[ $status -ne 75 ]] || return 0

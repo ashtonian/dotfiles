@@ -10,7 +10,6 @@ tap = [
   "browsh-org/browsh",
   "hashicorp/tap",
   "moul/moul",
-  "siderolabs/tap",
 ]
 brew = [
   "ack",
@@ -25,7 +24,6 @@ brew = [
   "bash",
   "bat",
   "chroma",
-  "cilium-cli",
   "cmake",
   "gmp",
   "coreutils",
@@ -53,14 +51,11 @@ brew = [
   "go",
   "go-task",
   "golang-migrate",
-  "govc",
   "grep",
   "helm",
   "htop",
   "iperf",
-  "ipmitool",
   "jq",
-  "kubectl-cnpg",
   "kustomize",
   "lftp",
   "libpq",
@@ -106,7 +101,6 @@ brew = [
   "hashicorp/tap/packer",
   "hashicorp/tap/terraform",
   "moul/moul/docker-diff",
-  "siderolabs/tap/talosctl",
 ]
 
 [provides.brew_link]

@@ -7,6 +7,9 @@ enable = [
   "brew.activity-trackers",
   "brew.mas",
   "brew.mas.personal",
+  # OrbStack's personal licence, and the home cluster's command-line tools.
+  "brew.dev-apps.personal",
+  "brew.homelab",
   "backup.mackup.config",
   # Passkey prompts from sites, browsers and 1Password (docs/PASSKEYS.md).
   "browser.passkeys-off",

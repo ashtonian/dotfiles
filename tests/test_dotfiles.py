@@ -75,6 +75,10 @@ class Fixture(unittest.TestCase):
                         XDG_CONFIG_HOME=str(self.path / 'config'),
                         TMPDIR=str(self.path),
                         PYTHONDONTWRITEBYTECODE='1')
+        # This machine's settings stay out: a client's machine exports them false.
+        for name in ('DOTFILES_SYNC_PUBLISH', 'DOTFILES_SYNC_AUX_REPOS', 'DOTFILES_CLAUDE_REMOTE_CONTROL',
+                     'DOTFILES_CODEX_REMOTE_CONTROL'):
+            self.env.pop(name, None)
         # No test reaches the real sudo; one that needs root to be available stubs it again.
         self.cli('sudo', 'exit 1')
         # Nor the real launchd: a GUI domain kept as one file per loaded label,
@@ -943,8 +947,8 @@ class SyncOverlays(SignedRepo):
         self.assertEqual(self.engine_calls(), [])
 
 
-class SyncWithoutIdentity(SignedRepo):
-    """sync_git_repo on a repository that cannot sign: it receives, and publishes nothing."""
+class ReceivingRepo(SignedRepo):
+    """A signed repository with an origin that another clone publishes to."""
 
     def setUp(self):
         super().setUp()
@@ -965,6 +969,13 @@ class SyncWithoutIdentity(SignedRepo):
             subprocess.run(['git', '-C', str(self.other), *args], check=True, env=self.env)
         return subprocess.run(['git', '-C', str(self.other), 'rev-parse', 'HEAD'], env=self.env, check=True,
                               capture_output=True, text=True).stdout
+
+    def origin_head(self):
+        return self.git('ls-remote', 'origin', 'refs/heads/master').split()[0] + '\n'
+
+
+class SyncWithoutIdentity(ReceivingRepo):
+    """sync_git_repo on a repository that cannot sign: it receives, and publishes nothing."""
 
     def sync(self):
         return self.bash('sync_git_repo "$1"', str(self.repo))
@@ -999,6 +1010,78 @@ class SyncWithoutIdentity(SignedRepo):
         self.assertIn('cannot fast-forward', p.stdout)
         self.assertEqual(self.git('rev-parse', 'HEAD'), before)
         self.assertEqual(self.git('status', '--porcelain'), '')
+
+
+class SyncWithoutPublishing(ReceivingRepo):
+    """sync.publish = false: the dotfiles checkout receives, whatever identity it has."""
+
+    def setUp(self):
+        super().setUp()
+        self.env['DOTFILES_SYNC_PUBLISH'] = 'false'
+
+    def sync(self):
+        return self.bash('DOTFILES_DIR=$(cd "$1" && pwd -P); sync_git_repo "$DOTFILES_DIR"', str(self.repo))
+
+    def test_fast_forwards_with_an_identity(self):
+        upstream = self.upstream_commit('incoming')
+        p = self.sync()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('publishes nothing from this machine (sync.publish is false); receiving only', p.stdout)
+        self.assertNotIn('signing identity', p.stdout, 'the setting decides, not the identity')
+        self.assertEqual(self.git('rev-parse', 'HEAD'), upstream)
+
+    def test_local_edits_stay_and_fail_the_run(self):
+        upstream = self.upstream_commit('incoming')
+        self.edit('tracked')
+        p = self.sync()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('committing them needs sync.publish on this machine', p.stdout)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), upstream, 'nothing was committed')
+        self.assertEqual(self.git('status', '--porcelain', '--untracked-files=no'), ' M tracked\n')
+        self.assertEqual(self.origin_head(), upstream, 'nothing was pushed')
+
+    def test_the_value_apply_generated_counts(self):
+        del self.env['DOTFILES_SYNC_PUBLISH']
+        generated = Path(self.env['HOME']) / '.config/dotfiles/generated'
+        generated.mkdir(parents=True)
+        (generated / 'env.sh').write_text("export DOTFILES_SYNC_PUBLISH='false'\n")
+        self.edit('tracked')
+        p = self.sync()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('needs sync.publish on this machine', p.stdout)
+
+    def test_other_repositories_still_publish(self):
+        self.edit('tracked')
+        p = self.bash('sync_git_repo "$1"', str(self.repo))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn('receiving only', p.stdout)
+        self.assertEqual(self.origin_head(), self.git('rev-parse', 'HEAD'), 'an auxiliary repository published')
+
+
+class AuxiliaryRepos(Fixture):
+    """sync_auxiliary_repos over SYNC_DIR, and sync.aux_repos leaving it alone."""
+
+    def setUp(self):
+        super().setUp()
+        (self.path / 'logs').mkdir()
+        (Path(self.env['SYNC_DIR']) / 'backup/.git').mkdir(parents=True)
+        self.env['HOME'] = str(self.path / 'home')  # no generated env.sh
+
+    def sync(self, **env):
+        self.env.update(env)
+        return self.bash('sync_git_repo() { echo "synced ${1##*/}"; }; sync_auxiliary_repos')
+
+    def test_every_repository_syncs_by_default(self):
+        p = self.sync()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('synced backup', p.stdout)
+
+    def test_the_setting_leaves_them_alone(self):
+        p = self.sync(DOTFILES_SYNC_AUX_REPOS='false')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn('synced', p.stdout)
+        self.assertIn('Not syncing', p.stdout)
+        self.assertIn('sync.aux_repos is false on this machine', p.stdout)
 
 
 class PrivateNames(SignedRepo):
@@ -1882,7 +1965,15 @@ else:
         brewfile = self.converge('base,dev,desktop,server')
         self.assertIn('cask "', brewfile)
         self.assertIn('vscode "', brewfile)
-        self.assertIn('cask "muxy" # tool.muxy', brewfile)
+        self.assertIn('tap "muxy-app/tap" # tool.muxy', brewfile)
+        self.assertIn('cask "muxy-app/tap/muxy", trusted: true # tool.muxy', brewfile)
+        for desk in ('cask "orbstack" # brew.dev-apps.personal', 'brew "kubectl-cnpg" # brew.homelab',
+                     'cask "slack" # brew.apps', 'mas "Okta Verify"'):
+            self.assertIn(desk, brewfile)
+        env = (self.home / '.config/dotfiles/generated/env.sh').read_text()
+        for setting in ('DOTFILES_SYNC_PUBLISH', 'DOTFILES_SYNC_AUX_REPOS', 'DOTFILES_CLAUDE_REMOTE_CONTROL',
+                        'DOTFILES_CODEX_REMOTE_CONTROL'):
+            self.assertIn(f"{setting}='true'", env, 'a personal desk publishes')
         shared = tomllib.loads((FEATURES / 'tool.muxy/muxy.toml').read_text())
         self.assertEqual(json.loads(self.muxy_settings.read_text()), shared | {'appearance.layout': 'project_focused'},
                          'the shared Muxy settings are set, and the rest of Muxy is left alone')
@@ -2094,12 +2185,15 @@ else:
 
     def test_the_work_machine_gets_dev_apps_and_nothing_personal(self):
         brewfile = self.converge('base,dev,work')
-        self.assertIn('cask "orbstack"', brewfile)
-        self.assertIn('cask "slack"', brewfile, 'applications for any desk reach the work machine')
-        for general in ('mas "Okta Verify"', 'mas "Monosnap"'):
-            self.assertIn(general, brewfile)
-        for personal in ('cask "spotify"', 'cask "steam"', 'mas "Day One"', 'wakatime', 'rescuetime'):
-            self.assertNotIn(personal, brewfile)
+        self.assertIn('cask "visual-studio-code"', brewfile)
+        for personal in ('cask "orbstack"', 'talosctl', 'cask "slack"', 'cask "1password"', 'mas "Okta Verify"',
+                         'mas "StopTheMadness Pro"', 'cask "spotify"', 'cask "steam"', 'mas "Day One"',
+                         'wakatime', 'rescuetime'):
+            self.assertNotIn(personal, brewfile, 'its applications come from the client overlay')
+        env = (self.home / '.config/dotfiles/generated/env.sh').read_text()
+        for setting in ('DOTFILES_SYNC_PUBLISH', 'DOTFILES_SYNC_AUX_REPOS', 'DOTFILES_CLAUDE_REMOTE_CONTROL',
+                        'DOTFILES_CODEX_REMOTE_CONTROL'):
+            self.assertIn(f"{setting}='false'", env)
         for home_cluster in ('.config/opencode/opencode.jsonc', '.config/otel-agent/config.yaml'):
             self.assertFalse((self.home / home_cluster).exists(), home_cluster)
         self.assertFalse((self.home / '.mackup.cfg').exists())
@@ -2911,6 +3005,14 @@ class ClaudeLaunchers(Fixture):
         _, _, env = self.launch('claudemore', CLAUDE_CONNECTORS='1')
         self.assertNotIn('ENABLE_CLAUDEAI_MCP_SERVERS', env)
 
+    def test_remote_control_follows_the_setting(self):
+        _, argv, _ = self.launch('claudemore', 'x')
+        self.assertEqual(argv[argv.index('--remote-control') + 1], argv[argv.index('--name') + 1],
+                         'on by default, under the session name')
+        _, argv, _ = self.launch('claudemore', 'x', DOTFILES_CLAUDE_REMOTE_CONTROL='false')
+        self.assertNotIn('--remote-control', argv)
+        self.assertEqual(argv[-1], 'x', 'arguments still pass through last')
+
 
 class CodexLaunchers(Fixture):
     """gptmore and gptmax from the agents.codex fragment, with a stub codex."""
@@ -2961,6 +3063,8 @@ class CodexAppServer(Fixture):
         self.home.mkdir()
         self.env.pop('CODEX_HOME', None)
         shutil.copy(ROOT / 'bin/codex-app-server', self.bin)
+        (self.path / 'lib_sh').mkdir()
+        shutil.copy(ROOT / 'lib_sh/machine-setting.sh', self.path / 'lib_sh')
         self.cli('stable-exec', f'for a in "$@"; do printf "%s\\0" "$a"; done > {self.path}/argv')
 
     def serve(self):
@@ -2991,6 +3095,18 @@ class CodexAppServer(Fixture):
                 _, argv = self.serve()
                 self.assertEqual(argv[argv.index('--listen') + 1], p.stdout.strip())
                 (self.path / 'argv').unlink()
+
+    def test_remote_control_follows_the_setting(self):
+        self.env['DOTFILES_CODEX_REMOTE_CONTROL'] = 'false'
+        _, argv = self.serve()
+        self.assertEqual(argv, ['codex', 'app-server', '--listen', f'unix://{self.home}/.codex/dotfiles-app-server.sock'])
+
+    def test_the_value_apply_generated_counts(self):
+        generated = self.home / '.config/dotfiles/generated'
+        generated.mkdir(parents=True)
+        (generated / 'env.sh').write_text("export DOTFILES_CODEX_REMOTE_CONTROL='false'\n")
+        _, argv = self.serve()
+        self.assertNotIn('--remote-control', argv, 'launchd loads no env.sh, so the script reads it')
 
 
 class Delegation(unittest.TestCase):

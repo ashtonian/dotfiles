@@ -8,3 +8,18 @@ zshrc = "zshrc.zsh" # the problems the last apply left, in every new terminal
 
 [[provides.launch_agent]]
 plist = "launchagents/com.dotfiles.sync.plist"
+
+# A client's machine (the work profile) turns both off: it receives this
+# repository and publishes nothing to it, whatever identity its Git config
+# holds, and never touches the personal backups under ~/.sync.
+[settings."sync.publish"]
+type = "bool"
+default = true
+env = "DOTFILES_SYNC_PUBLISH"
+doc = "Sync commits and pushes this repository's tracked edits. False receives only: the checkout fast-forwards, and a local edit or commit fails the run"
+
+[settings."sync.aux_repos"]
+type = "bool"
+default = true
+env = "DOTFILES_SYNC_AUX_REPOS"
+doc = "Sync pulls and publishes the Git repositories under ~/.sync (SYNC_DIR). False leaves them alone"

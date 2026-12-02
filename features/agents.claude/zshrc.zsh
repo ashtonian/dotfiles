@@ -77,11 +77,14 @@ print(mx)
   local -a reply
   _claude_drive_env /Volumes
   session_env+=("${reply[@]}")
+  # Setting claude.remote_control (env.sh); a machine whose policy disallows it turns it off.
+  local -a remote=(--remote-control "$name")
+  [[ ${DOTFILES_CLAUDE_REMOTE_CONTROL:-true} != false ]] || remote=()
 
   echo "Session: ${name}"
   env "${session_env[@]}" claude --model "$model" --effort xhigh \
     --dangerously-skip-permissions --permission-mode bypassPermissions \
-    --name "$name" --remote-control "$name" "$@"
+    --name "$name" "${remote[@]}" "$@"
   local rc=$?
   command rm -f "$resvdir/$name" 2>/dev/null
   return $rc

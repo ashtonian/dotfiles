@@ -1,0 +1,8 @@
+id = "brew.dev-apps.personal"
+description = "Development applications licensed for personal use only: OrbStack, which needs a paid plan for commercial use, so never on a client's machine"
+category = "packages"
+platforms = ["darwin"]
+requires = ["brew.base"]
+
+[provides]
+cask = ["orbstack"]

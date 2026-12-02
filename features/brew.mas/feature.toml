@@ -1,5 +1,5 @@
 id = "brew.mas"
-description = "Mac App Store applications for any desk, the work machine included; needs an App Store sign-in"
+description = "Mac App Store applications for the personal desks (desktop); needs an App Store sign-in"
 category = "packages"
 platforms = ["darwin"]
 
