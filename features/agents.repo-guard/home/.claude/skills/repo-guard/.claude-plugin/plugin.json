@@ -1,5 +1,5 @@
 {
   "name": "repo-guard",
-  "version": "0.1.0",
-  "description": "Blocks commits, tags, pushes and GitHub writes to repositories on the machine's protected lists"
+  "version": "0.2.0",
+  "description": "Requires one-use approval for writes to listed repositories"
 }
