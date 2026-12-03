@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # repo-guard matches shell writes to protected repositories in Claude Code and
 # Codex. UserPromptSubmit records explicit approvals. PreToolUse consumes one
-# approval for an identical retry on chat-enabled entries. Plain entries deny writes.
+# approval for an identical retry unless an overlay explicitly requires a hard deny.
 #
-# Each list entry is owner/name, optionally followed by chat. Blank lines and
+# Each list entry is owner/name, optionally followed by deny. Blank lines and
 # comments starting with # are skipped:
 #   REPO_GUARD_LIST set   that file alone (empty: nothing is protected)
 #   otherwise             every ~/.config/repo-guard/protected.d/*.txt, which
@@ -12,7 +12,7 @@
 #
 # Output: a deny decision as JSON on stdout, exit 0; both harnesses read the
 # same shape. Exit 2 blocks the call and shows stderr to the model: a list is
-# unreadable or has a line that is not owner/name, the hook input is not JSON,
+# unreadable or has a malformed entry, the hook input is not JSON,
 # or jq is missing.
 # Runs under macOS's bash 3.2 as well as current bash.
 set -uo pipefail
@@ -109,10 +109,10 @@ for list in "${lists[@]}"; do
     entry=${line%%#*}
     read -r repo mode extra <<<"${entry%$'\r'}"
     [[ -n $repo ]] || continue
-    [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && -z $extra && ( -z $mode || $mode == chat ) ]] ||
-      die "$list:$n: expected owner/name with an optional chat suffix"
+    [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && -z $extra && ( -z $mode || $mode == deny ) ]] ||
+      die "$list:$n: expected owner/name or owner/name deny"
     repos+=("$repo")
-    modes+=("${mode:-deny}")
+    modes+=("${mode:-approval}")
   done <"$list"
 done
 ((${#repos[@]})) || exit 0

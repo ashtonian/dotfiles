@@ -639,10 +639,11 @@ The dev profile installs repo-guard for Claude Code and Codex. Its
 writes involving a protected repository. Reads, clones, local builds and
 commands for other repositories pass through.
 
-An entry written as `owner/name` blocks agent writes. An overlay can opt a
-repository into one-use approvals by writing `owner/name chat`. If several
-entries match, a hard block takes precedence. For a chat-enabled repository,
-a blocked command gets a request ID. Review the command, the working
+A protected write against an `owner/name` entry returns a request ID.
+For repositories where a human operator must perform every write, use
+`owner/name deny`. This takes precedence across all matching lists.
+
+Review the command, the working
 directory and any referenced scripts or files. To authorize one retry,
 send a **new chat message** containing only `repo-guard approve <request-id>`
 in the same session. The `UserPromptSubmit` hook records that approval.

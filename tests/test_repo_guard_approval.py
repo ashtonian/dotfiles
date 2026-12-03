@@ -24,7 +24,7 @@ class RepoApproval(unittest.TestCase):
         self.env.pop('REPO_GUARD_LIST', None)
         lists = self.home / '.config/repo-guard/protected.d'
         lists.mkdir(parents=True)
-        (lists / 'test.txt').write_text('example-owner/protected-repo chat\n')
+        (lists / 'test.txt').write_text('example-owner/protected-repo\n')
         self.git('init', '-q', self.repo)
         self.git('-C', self.repo, 'remote', 'add', 'origin', 'https://github.com/example-owner/protected-repo.git')
 
@@ -114,7 +114,7 @@ class RepoApproval(unittest.TestCase):
         prompt = self.blocked(cmd)
         self.invoke('UserPromptSubmit', prompt=prompt)
         strict = self.home / '.config/repo-guard/protected.d/strict.txt'
-        strict.write_text('Example-Owner/Protected-Repo\n')
+        strict.write_text('Example-Owner/Protected-Repo deny\n')
         result = self.invoke('PreToolUse', command=cmd)
         self.assertEqual('deny', result['permissionDecision'])
         self.assertNotIn('repo-guard approve', result['permissionDecisionReason'])

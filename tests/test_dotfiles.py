@@ -3183,7 +3183,7 @@ class RepoGuard(Fixture):
         for binary in self.FEATURE.joinpath('bin').iterdir():
             (home / '.local/bin' / binary.name).symlink_to(binary)
         (home / '.config/repo-guard/protected.d').mkdir(parents=True)
-        (home / '.config/repo-guard/protected.d/a.txt').write_text('example-owner/protected-repo chat\n')
+        (home / '.config/repo-guard/protected.d/a.txt').write_text('example-owner/protected-repo\n')
         clone = self.path / 'clone'
         subprocess.run(['git', 'init', '-q', str(clone)], check=True)
         subprocess.run(['git', '-C', str(clone), 'remote', 'add', 'origin', 'git@github.com:example-owner/protected-repo.git'],

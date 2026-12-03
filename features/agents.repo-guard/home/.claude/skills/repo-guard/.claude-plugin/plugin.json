@@ -1,5 +1,5 @@
 {
   "name": "repo-guard",
   "version": "0.2.0",
-  "description": "Blocks protected writes and supports one-use approvals for opted-in repositories"
+  "description": "Requires one-use approval for writes to listed repositories"
 }

@@ -1,5 +1,5 @@
 id = "agents.repo-guard"
-description = "repo-guard: a PreToolUse hook for Claude Code and Codex that blocks protected writes and supports opt-in, one-use chat approvals (README: Repository guard)"
+description = "repo-guard: a PreToolUse hook for Claude Code and Codex that requires explicit, one-use approval for protected shell writes (README: Repository guard)"
 category = "agents"
 
 [provides]
