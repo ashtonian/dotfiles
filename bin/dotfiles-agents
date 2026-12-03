@@ -2,8 +2,7 @@
 #===============================================================================
 # dotfiles-agents - system configs that make Claude Code and Codex use bash,
 #                   keep Claude Code's attribution out of commits and PRs, give
-#                   every session the delegation policy, and run repo-guard in
-#                   every Codex session
+#                   every session the delegation policy
 #===============================================================================
 #
 # USAGE:
@@ -27,11 +26,8 @@
 # Its system config layer turns shell snapshots off and marks every command
 # shell with AGENT_SHELL; ~/.zshenv then hands the command to bash. Hooks in
 # this layer are managed: they run without a trust prompt and a user config
-# cannot turn them off. It registers repo-guard (~/.local/bin/repo-guard,
-# feature agents.repo-guard) for the shell tool; a home without the feature
-# passes. Codex treats a crashed hook as a non-blocking failure, so the
-# command turns any exit other than 0 or 2 into a block. Commit and PR
-# attribution has no local setting in Codex 0.171: the account's
+# cannot turn them off. Commit and PR attribution has no local setting in
+# Codex 0.171: the account's
 # commit_attribution_enabled decides it (README: Agent shells).
 # Both: a SessionStart hook prints the delegation policy
 # (~/.config/agent-delegation/policy.md, feature agents.delegation) into the
@@ -114,12 +110,6 @@ render_claude() {
 EOF
 }
 
-# The Codex hook command, run by the session's shell. Without the feature the
-# call passes; with it, an exit other than 0 (allow or deny) or 2 (block)
-# blocks, which Codex would otherwise let through.
-# shellcheck disable=SC2016 # the hook's shell expands it, not this script
-codex_guard='g="$HOME/.local/bin/repo-guard"; [ -e "$g" ] || [ -L "$g" ] || exit 0; /bin/bash "$g"; s=$?; case $s in 0|2) exit $s ;; esac; echo "repo-guard: exited $s; blocking the command" >&2; exit 2'
-
 render_codex() {
     cat <<EOF
 # $marker; edits here are replaced.
@@ -133,22 +123,6 @@ shell_snapshot = false
 [shell_environment_policy]
 # ~/.zshenv runs a command shell that carries this marker as bash.
 set = { AGENT_SHELL = "codex" }
-
-# repo-guard for the shell tool, which hooks see as Bash.
-[[hooks.PreToolUse]]
-matcher = "Bash"
-
-[[hooks.PreToolUse.hooks]]
-type = "command"
-command = '$codex_guard'
-timeout = 10
-
-[[hooks.UserPromptSubmit]]
-
-[[hooks.UserPromptSubmit.hooks]]
-type = "command"
-command = '$codex_guard'
-timeout = 10
 
 # The delegation policy, for every source: startup, resume, clear, compact, fork.
 [[hooks.SessionStart]]

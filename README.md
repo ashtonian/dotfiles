@@ -632,57 +632,6 @@ they name what that machine runs (the agent dashboard, iTerm, telemetry). A
 `[prefs]` entry in `machine.toml` gives one machine its own value, as
 `"claude:effortLevel" = "high"`.
 
-### Repository guard
-
-The dev profile installs repo-guard for Claude Code and Codex. Its
-`PreToolUse` hook checks shell commands for commits, tags, pushes and GitHub
-writes involving a protected repository. Reads, clones, local builds and
-commands for other repositories pass through.
-
-A protected write against an `owner/name` entry returns a request ID.
-For repositories where a human operator must perform every write, use
-`owner/name deny`. This takes precedence across all matching lists.
-
-Review the command, the working
-directory and any referenced scripts or files. To authorize one retry,
-send a **new chat message** containing only `repo-guard approve <request-id>`
-in the same session. The `UserPromptSubmit` hook records that approval.
-Changing the command, working directory, matched repositories or session
-requires a separate approval. Concurrent retries can consume a grant once.
-A retry still goes through the harness's other permission checks.
-Requests expire ten minutes after the first denial. After expiry, retry
-the intended command to get a fresh ID.
-
-| Harness | Registration | When the hook fails |
-| ------- | ------------ | ------------------- |
-| Claude Code | The plugin `~/.claude/skills/repo-guard/`, linked by the feature: a plugin folder there loads in every session as `repo-guard@skills-dir`, with no install step | `onFailure: "block"` blocks the call on a crash or after 10 s |
-| Codex | `PreToolUse` and `UserPromptSubmit` in `/etc/codex/config.toml`, installed by `dotfiles apply --sudo` (see [Agent shells](#agent-shells)). Hooks in the system layer are managed: they run without a trust prompt, and a user config cannot turn them off. Without the feature the hook passes | Codex lets a failed hook through, so the registered command turns any exit other than 0 or 2 into a block. A hook still running after 10 s is killed and the call goes ahead |
-
-This repository lists no protected repository. Each context's overlay links its
-own list to `~/.config/repo-guard/protected.d/<context>.txt` (see
-[Overlays](#overlays)): one entry per line, `#` comments and blank
-lines allowed, names compared in any case. The hook reads every `*.txt` there;
-with none, nothing is protected. `REPO_GUARD_LIST` names one file to read
-instead, for one session or a test; set to an empty value it protects nothing.
-
-| Path or setting | Effect |
-| --------------- | ------ |
-| `~/.config/repo-guard/protected.d/*.txt` | The protected repositories, one list per overlay |
-| `REPO_GUARD_LIST` | One file read instead of the directory; empty protects nothing |
-| `~/.cache/repo-guard/requests.sqlite3` | Machine-local approval cache, at most 256 short-lived pending or approved requests. It stores hashes and random IDs. Command text and chat messages stay out of the database. |
-| `features/agents.repo-guard/guard_test.sh` | The hook's cases against throwaway clones, each sent as Claude Code and as Codex shape their input (`GUARD_BASH=/bin/bash` runs them under bash 3.2) |
-
-The shell hook requires jq and uses Python 3 with SQLite for protected
-writes. If approval storage is unavailable, the hook blocks the write.
-It checks shell text conservatively and can flag a command that quotes a
-write. The hooks and cache share the local user's trust boundary. Code
-with unrestricted access to that account can change either. Keep GitHub
-connectors read-only on hosts that rely on shell enforcement.
-
-After updating the feature, run `dotfiles apply --sudo` to register the
-managed Codex prompt hook. Start a new session and check that both
-`PreToolUse` and `UserPromptSubmit` appear in the harness's hooks view.
-
 The short launchers in `lib_sh/claude.sh` (`c`, `ccont` for `claude --continue`,
 `cr`, `cf`, `co` and the rest) exist only in real terminal sessions, as do
 zoxide's `cd`, its `z`/`j` aliases and `AUTO_CD`. Agent and tool shells keep the
@@ -694,8 +643,8 @@ plain commands, so a model-written `cd build` cannot jump to another tree and
 Claude Code and Codex run model-written commands in bash, not zsh. Two
 root-owned system configs set that up, one per feature: `agents.claude.bash`
 and `agents.codex.bash`, which the dev profile enables. They stay owned by
-root on purpose: they turn attribution off and register repo-guard and the
-delegation hook, so an agent running as the user cannot rewrite them.
+root on purpose: they turn attribution off and register the delegation hook,
+so an agent running as the user cannot rewrite them.
 
 ```sh
 dotfiles apply --sudo   # install or update both files; sudo asks for your password
@@ -715,7 +664,7 @@ hand.
 | File | Effect |
 | ---- | ------ |
 | `/Library/Application Support/ClaudeCode/managed-settings.d/50-dotfiles.json` (`/etc/claude-code/...` on Linux) | Sets `CLAUDE_CODE_SHELL` to Homebrew bash, and `"attribution": false`, which hides Claude Code's commit trailer, PR line and session link (Claude Code 2.1.281 or later). Managed settings outrank user and project settings, a CLAUDE.md rule cannot override their attribution, and `env` merges per variable. Its `SessionStart` hook prints the delegation policy (see [Subagents and the delegation policy](#subagents-and-the-delegation-policy)); managed hooks run beside the user's own, and `disableAllHooks` outside managed settings cannot turn them off |
-| `/etc/codex/config.toml` | Codex's system config layer: turns shell snapshots off and sets `AGENT_SHELL` in every command shell. Codex always starts the passwd login shell (`zsh -lc <command>`), and `~/.zshenv` hands a marked command to bash. It also registers repo-guard as a managed `PreToolUse` hook (see [Repository guard](#repository-guard)) and the delegation policy's `SessionStart` hook |
+| `/etc/codex/config.toml` | Codex's system config layer: turns shell snapshots off and sets `AGENT_SHELL` in every command shell. Codex always starts the passwd login shell (`zsh -lc <command>`), and `~/.zshenv` hands a marked command to bash. It also registers the delegation policy's managed `SessionStart` hook |
 
 `dotfiles-agents` never overwrites a file it did not write (exit 73), and
 `~/.codex/config.toml` can still override any Codex key for one user (hooks
@@ -1074,9 +1023,8 @@ python3 -B -m unittest discover -s tests -v
 
 The suite uses temporary files and mock external commands. Git operation guards
 use temporary clones. `RealFeatures` builds the engine with the installed Go and
-applies the repository's own features to temporary homes. `RepoGuard` runs
-`features/agents.repo-guard/guard_test.sh` under the current bash and macOS's
-bash 3.2, and both harnesses' registered hook commands; it needs jq. Engine unit tests:
+applies the repository's own features to temporary homes. `DotfilesAgents` checks
+the system configs and delegation hooks against a temporary system root. Engine unit tests:
 `go test -race ./...`. Kernel-lock checks require macOS `lockf`; the agent
 dashboard checks require Node.js; OpenCode worker checks require Bun and the
 plugin dependencies OpenCode installs in `~/.config/opencode` (or a directory

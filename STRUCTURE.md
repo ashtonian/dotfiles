@@ -69,7 +69,6 @@ A feature's `hooks/` holds the scripts its `[hooks]` and `[check]` tables name
 | `agents.rules` | dev (required) | all | `~/.claude/CLAUDE.md`; the first `agent_rules` fragment |
 | `agents.delegation` | dev (required) | all | `~/.config/agent-delegation/policy.md`, `~/.claude/agents/{scout,reader}.md`, `~/.codex/agents/{scout,reader}.toml` |
 | `agents.gascity` | opt-in | darwin | [Gas City fleet](features/agents.gascity/README.md), its Homebrew dependencies, reviewer prompt, `fleet-slot-check` and `fleet-plan` |
-| `agents.repo-guard` | dev | all | `~/.local/bin/repo-guard`, `~/.claude/skills/repo-guard/` (its Claude Code plugin; the Codex registration is `bin/dotfiles-agents`'s; lists come from overlays) |
 | `agents.opencode` | desktop | all | `~/.config/opencode`; on macOS LaunchAgent `com.ashtonian.opencode` (after its local setup); its teardown hook removes that setup |
 | `agents.otel-agent` | desktop | darwin | `~/.config/otel-agent`; LaunchAgent `com.ashtonian.otel-agent` (after `otel-agent enroll`); its teardown hook removes the enrollment, collector and queue |
 | `backup.mackup.config` | desktop | darwin, linux | `~/.mackup.cfg` |
@@ -190,15 +189,13 @@ respect `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`.
 | -------- | ---------------- |
 | [bin/aws-profile](bin/aws-profile) | assume PROFILE REGION reads credential JSON on stdin; rename OLD NEW renames sections |
 | [bin/dotfiles-update.sh](bin/dotfiles-update.sh) | Weekly stages that each run and report on their own: Homebrew (update, upgrades retried item by item after a failed run, cleanup, advisory doctor), the Go pin on the canary, Zinit, full sync; all under the sync lock |
-| [bin/dotfiles-agents](bin/dotfiles-agents) | Install, check (`--json` for the `agents.*.bash` feature checks) or uninstall the Claude Code managed-settings drop-in (bash for agent commands, attribution off, the delegation policy at session start) and the Codex system config (bash for agent commands, repo-guard and the delegation policy as managed hooks) |
+| [bin/dotfiles-agents](bin/dotfiles-agents) | Install, check (`--json` for the `agents.*.bash` feature checks) or uninstall the Claude Code managed-settings drop-in (bash for agent commands, attribution off, the delegation policy at session start) and the Codex system config (bash for agent commands and the delegation policy as a managed hook) |
 | [features/agents.claude/bin/claude-subagent-economics](features/agents.claude/bin/claude-subagent-economics) | Price recent subagent runs from Claude Code transcripts and the break-even size of re-reading what they cited; `--days`, `--projects` |
 | [features/agents.claude/zshrc.zsh](features/agents.claude/zshrc.zsh) | `claudemore`, `claudemax`: named Remote Control sessions without claude.ai connectors (unless `CLAUDE_CONNECTORS=1`) and with drive-local scratch; `claudefleet` opens gitstead's `fleet`; `claudeclean` drops session files of exited sessions |
 | [features/agents.codex/zshrc.zsh](features/agents.codex/zshrc.zsh) | `gptmore`, `gptmax`: Codex sessions on the local app-server in the current directory, without ChatGPT apps unless `CODEX_CONNECTORS=1` |
 | [features/agents.codex/codex-rules.md](features/agents.codex/codex-rules.md) | Codex's own rules: the delegation policy, reading `.claude/rules` itself, the shared skills; joined after every agent's rules into `~/.codex/AGENTS.md` |
 | [features/agents.rules/home/.claude/CLAUDE.md](features/agents.rules/home/.claude/CLAUDE.md) | The rules every coding agent follows: Claude Code's `~/.claude/CLAUDE.md` and the start of Codex's `~/.codex/AGENTS.md` |
 | [features/agents.claude/home/.claude/rules/claude-code.md](features/agents.claude/home/.claude/rules/claude-code.md) | Claude Code's own rules, which Codex doesn't get |
-| [features/agents.repo-guard/bin/repo-guard](features/agents.repo-guard/bin/repo-guard) | The `PreToolUse` and `UserPromptSubmit` hooks for one-use approval of commits, tags, pushes and GitHub writes to the repositories in `~/.config/repo-guard/protected.d/*.txt` (or `REPO_GUARD_LIST`) |
-| [features/agents.repo-guard/guard_test.sh](features/agents.repo-guard/guard_test.sh) | repo-guard's cases against throwaway clones, in both harnesses' input shapes; `GUARD_BASH` picks the bash |
 | [bin/stable-exec](bin/stable-exec) | Refresh a verified Homebrew copy under `~/.local/libexec/<tool>-stable`, then execute it |
 | [bin/codex-app-server](bin/codex-app-server) | Call `stable-exec codex app-server` on its own socket, with `--remote-control` unless setting `codex.remote_control` is false; `--print-endpoint` prints it |
 | [bin/opencode-server](bin/opencode-server) | Load local password, then call `stable-exec opencode serve` |

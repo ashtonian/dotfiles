@@ -2004,15 +2004,12 @@ else:
         self.assertEqual(ssh_option('appended.invalid', 'controlmaster'), 'false',
                          'a host an installer appends to ~/.ssh/config wins over the defaults')
 
-    def test_a_dev_machine_gets_the_agent_launchers_subagents_and_guard(self):
+    def test_a_dev_machine_gets_the_agent_launchers_and_subagents(self):
         self.converge('base,dev')
         for rel in ('.claude/agents/scout.md', '.claude/agents/reader.md', '.codex/agents/scout.toml',
                     '.codex/agents/reader.toml', '.config/agent-delegation/policy.md', '.claude/statusline-p10k.sh',
-                    '.claude/skills/repo-guard/.claude-plugin/plugin.json', '.claude/skills/repo-guard/hooks/hooks.json',
-                    '.claude/mcp/github-headers.sh', '.local/bin/repo-guard', '.local/bin/claude-subagent-economics'):
+                    '.claude/mcp/github-headers.sh', '.local/bin/claude-subagent-economics'):
             self.assertTrue((self.home / rel).is_symlink(), rel)
-        self.assertFalse((self.home / '.claude/skills/repo-guard').is_symlink(), 'linked file by file')
-        self.assertFalse((self.home / '.config/repo-guard').exists(), 'the protected lists come from overlays')
         launchers = 'claudemore claudemax' + (' gptmore gptmax' if sys.platform == 'darwin' else '')
         p = subprocess.run(['/bin/zsh', '-fc', f'source {self.home}/.config/dotfiles/generated/zshrc.zsh; whence -w {launchers}'],
                            env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin'}, capture_output=True, text=True, timeout=20)
@@ -2806,11 +2803,7 @@ class DotfilesAgents(Fixture):
         codex = tomllib.loads(self.codex.read_text())
         self.assertIs(codex['features']['shell_snapshot'], False)
         self.assertEqual(codex['shell_environment_policy']['set'], {'AGENT_SHELL': 'codex'})
-        [group] = codex['hooks']['PreToolUse']
-        self.assertEqual(group['matcher'], 'Bash', 'the shell tool, as Codex names it for hooks')
-        [hook] = group['hooks']
-        self.assertEqual((hook['type'], hook['timeout']), ('command', 10))
-        self.assertIn('$HOME/.local/bin/repo-guard', hook['command'])
+        self.assertEqual(set(codex['hooks']), {'SessionStart'})
         self.assertEqual(stat.S_IMODE(self.codex.stat().st_mode), 0o644)
         [claude_start] = claude['hooks']['SessionStart']
         self.assertNotIn('matcher', claude_start, 'every source: startup, resume, clear, compact')
@@ -3128,101 +3121,6 @@ class Delegation(unittest.TestCase):
                 self.assertTrue(role['model'] and role['model_reasoning_effort'])
 
 
-class RepoGuard(Fixture):
-    """repo-guard: its own cases under current bash and macOS's bash 3.2, and the
-    command each harness registers for it reaching the same script."""
-
-    FEATURE = FEATURES / 'agents.repo-guard'
-
-    def setUp(self):
-        super().setUp()
-        if not shutil.which('jq'):
-            self.skipTest('jq required by the hook')
-
-    def test_guard_cases_pass(self):
-        for shell in dict.fromkeys(filter(None, [current_bash(), '/bin/bash' if Path('/bin/bash').exists() else None])):
-            with self.subTest(bash=shell):
-                p = subprocess.run([shell, str(self.FEATURE / 'guard_test.sh')], env=dict(os.environ, GUARD_BASH=shell),
-                                   capture_output=True, text=True, timeout=240)
-                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-                self.assertIn('fail=0', p.stdout)
-
-    def registrations(self):
-        """The hook command of the Claude Code plugin and of the Codex system config."""
-        claude = json.loads((self.FEATURE / 'home/.claude/skills/repo-guard/hooks/hooks.json').read_text())
-        [claude_group] = claude['hooks']['PreToolUse']
-        [claude_hook] = claude_group['hooks']
-        [prompt_group] = claude['hooks']['UserPromptSubmit']
-        self.assertNotIn('matcher', prompt_group)
-        self.assertEqual(prompt_group['hooks'], [claude_hook])
-        self.assertEqual((claude_group['matcher'], claude_hook['onFailure']), ('Bash', 'block'))
-        root = self.path / 'root'
-        p = subprocess.run(['/bin/bash', str(ROOT / 'bin/dotfiles-agents'), 'install'], cwd=self.path,
-                           env=dict(self.env, DOTFILES_SYSTEM_ROOT=str(root)), capture_output=True, text=True, timeout=20)
-        if p.returncode == 69:
-            self.skipTest('bash 4 or later required by dotfiles-agents')
-        self.assertEqual(p.returncode, 0, p.stderr)
-        hooks = tomllib.loads((root / 'etc/codex/config.toml').read_text())['hooks']
-        [codex_group] = hooks['PreToolUse']
-        [prompt_group] = hooks['UserPromptSubmit']
-        self.assertNotIn('matcher', prompt_group)
-        self.assertEqual(prompt_group['hooks'], codex_group['hooks'])
-        return {'claude': claude_hook['command'], 'codex': codex_group['hooks'][0]['command']}
-
-    def run_hook(self, command, home, cwd, shell='/bin/sh', payload=None):
-        if payload is None:
-            payload = {'hook_event_name': 'PreToolUse', 'tool_name': 'Bash', 'cwd': str(cwd),
-                       'session_id': 'sample', 'tool_input': {'command': 'git push origin main'}}
-        env = {'HOME': str(home), 'PATH': os.path.dirname(shutil.which('jq')) + ':/usr/bin:/bin'}
-        return subprocess.run([shell, '-c', command], input=json.dumps(payload), env=env, cwd=cwd,
-                              capture_output=True, text=True, timeout=30)
-
-    def test_both_harnesses_run_the_one_guard(self):
-        home = self.path / 'home'
-        (home / '.local/bin').mkdir(parents=True)
-        for binary in self.FEATURE.joinpath('bin').iterdir():
-            (home / '.local/bin' / binary.name).symlink_to(binary)
-        (home / '.config/repo-guard/protected.d').mkdir(parents=True)
-        (home / '.config/repo-guard/protected.d/a.txt').write_text('example-owner/protected-repo\n')
-        clone = self.path / 'clone'
-        subprocess.run(['git', 'init', '-q', str(clone)], check=True)
-        subprocess.run(['git', '-C', str(clone), 'remote', 'add', 'origin', 'git@github.com:example-owner/protected-repo.git'],
-                       check=True)
-        for harness, command in self.registrations().items():
-            # Codex runs a hook through the session's shell; Claude Code through its own.
-            for shell in ('/bin/sh', '/bin/zsh') if harness == 'codex' else ('/bin/sh',):
-                with self.subTest(harness=harness, shell=shell):
-                    p = self.run_hook(command, home, clone, shell)
-                    self.assertEqual(p.returncode, 0, p.stderr)
-                    result = json.loads(p.stdout)['hookSpecificOutput']
-                    self.assertEqual(result['permissionDecision'], 'deny')
-                    request = result['permissionDecisionReason'].split(': ')[-1]
-                    self.assertRegex(request, r'^repo-guard approve [a-f0-9]{32}$')
-                    prompt = {'hook_event_name': 'UserPromptSubmit', 'session_id': 'sample',
-                              'cwd': str(clone), 'prompt': request}
-                    approval = self.run_hook(command, home, clone, shell, prompt)
-                    self.assertEqual(approval.returncode, 0, approval.stderr)
-                    retry = self.run_hook(command, home, clone, shell)
-                    self.assertEqual((retry.returncode, retry.stdout), (0, ''), retry.stderr)
-
-    def test_codex_passes_without_the_feature_and_blocks_when_the_guard_breaks(self):
-        command = self.registrations()['codex']
-        clone = self.path / 'clone'
-        clone.mkdir()
-        p = self.run_hook(command, self.path / 'no-feature', clone)
-        self.assertEqual((p.returncode, p.stdout), (0, ''), p.stderr)
-        for name, guard in (('crashes', '#!/bin/sh\nexit 1\n'), ('is a dangling link', None)):
-            with self.subTest(name):
-                home = self.path / name.replace(' ', '-')
-                (home / '.local/bin').mkdir(parents=True)
-                link = home / '.local/bin/repo-guard'
-                if guard is None:
-                    link.symlink_to(self.path / 'missing')
-                else:
-                    link.write_text(guard)
-                p = self.run_hook(command, home, clone)
-                self.assertEqual(p.returncode, 2, 'Codex blocks only on exit 2')
-                self.assertIn('repo-guard: exited', p.stderr)
 
 
 class SubagentEconomics(Fixture):

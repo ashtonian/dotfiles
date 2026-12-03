@@ -1,5 +1,0 @@
-{
-  "name": "repo-guard",
-  "version": "0.2.0",
-  "description": "Requires one-use approval for writes to listed repositories"
-}
