@@ -634,24 +634,32 @@ they name what that machine runs (the agent dashboard, iTerm, telemetry). A
 
 ### Repository guard
 
-`agents.repo-guard` (dev profile) installs repo-guard, one `PreToolUse` hook
-script (`~/.local/bin/repo-guard`) that Claude Code and Codex both run before
-every shell command. Both name their shell tool `Bash` for hooks, send the same
-input and read the same deny decision. The hook denies a commit, a tag, a push
-or a GitHub write (`gh pr|issue|release|repo|... <verb>` other than view, list
-and the other read verbs; `gh api` with a non-GET method, fields, `--input`, or
-a GraphQL mutation) when the command names a protected repository or runs in,
-or points git at, a clone of one. Reading, cloning and local builds pass, and so
-does anything aimed at other repositories.
+The dev profile installs repo-guard for Claude Code and Codex. Its
+`PreToolUse` hook checks shell commands for commits, tags, pushes and GitHub
+writes involving a protected repository. Reads, clones, local builds and
+commands for other repositories pass through.
+
+An entry written as `owner/name` blocks agent writes. An overlay can opt a
+repository into one-use approvals by writing `owner/name chat`. If several
+entries match, a hard block takes precedence. For a chat-enabled repository,
+a blocked command gets a request ID. Review the command, the working
+directory and any referenced scripts or files. To authorize one retry,
+send a **new chat message** containing only `repo-guard approve <request-id>`
+in the same session. The `UserPromptSubmit` hook records that approval.
+Changing the command, working directory, matched repositories or session
+requires a separate approval. Concurrent retries can consume a grant once.
+A retry still goes through the harness's other permission checks.
+Requests expire ten minutes after the first denial. After expiry, retry
+the intended command to get a fresh ID.
 
 | Harness | Registration | When the hook fails |
 | ------- | ------------ | ------------------- |
 | Claude Code | The plugin `~/.claude/skills/repo-guard/`, linked by the feature: a plugin folder there loads in every session as `repo-guard@skills-dir`, with no install step | `onFailure: "block"` blocks the call on a crash or after 10 s |
-| Codex | `[[hooks.PreToolUse]]` in `/etc/codex/config.toml`, installed by `dotfiles apply --sudo` (see [Agent shells](#agent-shells)). Hooks in the system layer are managed: they run without a trust prompt, and a user config cannot turn them off. Without the feature the hook passes | Codex lets a failed hook through, so the registered command turns any exit other than 0 or 2 into a block. A hook still running after 10 s is killed and the call goes ahead |
+| Codex | `PreToolUse` and `UserPromptSubmit` in `/etc/codex/config.toml`, installed by `dotfiles apply --sudo` (see [Agent shells](#agent-shells)). Hooks in the system layer are managed: they run without a trust prompt, and a user config cannot turn them off. Without the feature the hook passes | Codex lets a failed hook through, so the registered command turns any exit other than 0 or 2 into a block. A hook still running after 10 s is killed and the call goes ahead |
 
 This repository lists no protected repository. Each context's overlay links its
 own list to `~/.config/repo-guard/protected.d/<context>.txt` (see
-[Overlays](#overlays)): one `owner/name` per line, `#` comments and blank
+[Overlays](#overlays)): one entry per line, `#` comments and blank
 lines allowed, names compared in any case. The hook reads every `*.txt` there;
 with none, nothing is protected. `REPO_GUARD_LIST` names one file to read
 instead, for one session or a test; set to an empty value it protects nothing.
@@ -660,18 +668,19 @@ instead, for one session or a test; set to an empty value it protects nothing.
 | --------------- | ------ |
 | `~/.config/repo-guard/protected.d/*.txt` | The protected repositories, one list per overlay |
 | `REPO_GUARD_LIST` | One file read instead of the directory; empty protects nothing |
+| `~/.cache/repo-guard/requests.sqlite3` | Machine-local approval cache, at most 256 short-lived pending or approved requests. It stores hashes and random IDs. Command text and chat messages stay out of the database. |
 | `features/agents.repo-guard/guard_test.sh` | The hook's cases against throwaway clones, each sent as Claude Code and as Codex shape their input (`GUARD_BASH=/bin/bash` runs them under bash 3.2) |
 
-The hook blocks the call with exit 2 if it cannot read a list, finds a line
-that is not `owner/name`, or has no `jq`. It errs toward denying: it reads the
-command's text, not its shell syntax, so `echo git push` in a protected clone
-is denied too. It sees the shell tool only. A GitHub MCP server with write
-tools would bypass it, so keep that server read-only; the ChatGPT GitHub app
-would too, which is one reason `gptmore` and `gptmax` leave the apps out. To
-make a change you were given permission for, run the command yourself, or
-start that Claude Code session with `REPO_GUARD_LIST=`. A Codex session
-attached to the app-server takes its hook environment from the server, so
-there the change is yours to run.
+The shell hook requires jq and uses Python 3 with SQLite for protected
+writes. If approval storage is unavailable, the hook blocks the write.
+It checks shell text conservatively and can flag a command that quotes a
+write. The hooks and cache share the local user's trust boundary. Code
+with unrestricted access to that account can change either. Keep GitHub
+connectors read-only on hosts that rely on shell enforcement.
+
+After updating the feature, run `dotfiles apply --sudo` to register the
+managed Codex prompt hook. Start a new session and check that both
+`PreToolUse` and `UserPromptSubmit` appear in the harness's hooks view.
 
 The short launchers in `lib_sh/claude.sh` (`c`, `ccont` for `claude --continue`,
 `cr`, `cf`, `co` and the rest) exist only in real terminal sessions, as do

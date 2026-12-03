@@ -3152,6 +3152,9 @@ class RepoGuard(Fixture):
         claude = json.loads((self.FEATURE / 'home/.claude/skills/repo-guard/hooks/hooks.json').read_text())
         [claude_group] = claude['hooks']['PreToolUse']
         [claude_hook] = claude_group['hooks']
+        [prompt_group] = claude['hooks']['UserPromptSubmit']
+        self.assertNotIn('matcher', prompt_group)
+        self.assertEqual(prompt_group['hooks'], [claude_hook])
         self.assertEqual((claude_group['matcher'], claude_hook['onFailure']), ('Bash', 'block'))
         root = self.path / 'root'
         p = subprocess.run(['/bin/bash', str(ROOT / 'bin/dotfiles-agents'), 'install'], cwd=self.path,
@@ -3159,12 +3162,17 @@ class RepoGuard(Fixture):
         if p.returncode == 69:
             self.skipTest('bash 4 or later required by dotfiles-agents')
         self.assertEqual(p.returncode, 0, p.stderr)
-        [codex_group] = tomllib.loads((root / 'etc/codex/config.toml').read_text())['hooks']['PreToolUse']
+        hooks = tomllib.loads((root / 'etc/codex/config.toml').read_text())['hooks']
+        [codex_group] = hooks['PreToolUse']
+        [prompt_group] = hooks['UserPromptSubmit']
+        self.assertNotIn('matcher', prompt_group)
+        self.assertEqual(prompt_group['hooks'], codex_group['hooks'])
         return {'claude': claude_hook['command'], 'codex': codex_group['hooks'][0]['command']}
 
-    def run_hook(self, command, home, cwd, shell='/bin/sh'):
-        payload = {'hook_event_name': 'PreToolUse', 'tool_name': 'Bash', 'cwd': str(cwd),
-                   'tool_input': {'command': 'git push origin main'}}
+    def run_hook(self, command, home, cwd, shell='/bin/sh', payload=None):
+        if payload is None:
+            payload = {'hook_event_name': 'PreToolUse', 'tool_name': 'Bash', 'cwd': str(cwd),
+                       'session_id': 'sample', 'tool_input': {'command': 'git push origin main'}}
         env = {'HOME': str(home), 'PATH': os.path.dirname(shutil.which('jq')) + ':/usr/bin:/bin'}
         return subprocess.run([shell, '-c', command], input=json.dumps(payload), env=env, cwd=cwd,
                               capture_output=True, text=True, timeout=30)
@@ -3172,9 +3180,10 @@ class RepoGuard(Fixture):
     def test_both_harnesses_run_the_one_guard(self):
         home = self.path / 'home'
         (home / '.local/bin').mkdir(parents=True)
-        (home / '.local/bin/repo-guard').symlink_to(self.FEATURE / 'bin/repo-guard')
+        for binary in self.FEATURE.joinpath('bin').iterdir():
+            (home / '.local/bin' / binary.name).symlink_to(binary)
         (home / '.config/repo-guard/protected.d').mkdir(parents=True)
-        (home / '.config/repo-guard/protected.d/a.txt').write_text('example-owner/protected-repo\n')
+        (home / '.config/repo-guard/protected.d/a.txt').write_text('example-owner/protected-repo chat\n')
         clone = self.path / 'clone'
         subprocess.run(['git', 'init', '-q', str(clone)], check=True)
         subprocess.run(['git', '-C', str(clone), 'remote', 'add', 'origin', 'git@github.com:example-owner/protected-repo.git'],
@@ -3185,7 +3194,16 @@ class RepoGuard(Fixture):
                 with self.subTest(harness=harness, shell=shell):
                     p = self.run_hook(command, home, clone, shell)
                     self.assertEqual(p.returncode, 0, p.stderr)
-                    self.assertEqual(json.loads(p.stdout)['hookSpecificOutput']['permissionDecision'], 'deny')
+                    result = json.loads(p.stdout)['hookSpecificOutput']
+                    self.assertEqual(result['permissionDecision'], 'deny')
+                    request = result['permissionDecisionReason'].split(': ')[-1]
+                    self.assertRegex(request, r'^repo-guard approve [a-f0-9]{32}$')
+                    prompt = {'hook_event_name': 'UserPromptSubmit', 'session_id': 'sample',
+                              'cwd': str(clone), 'prompt': request}
+                    approval = self.run_hook(command, home, clone, shell, prompt)
+                    self.assertEqual(approval.returncode, 0, approval.stderr)
+                    retry = self.run_hook(command, home, clone, shell)
+                    self.assertEqual((retry.returncode, retry.stdout), (0, ''), retry.stderr)
 
     def test_codex_passes_without_the_feature_and_blocks_when_the_guard_breaks(self):
         command = self.registrations()['codex']

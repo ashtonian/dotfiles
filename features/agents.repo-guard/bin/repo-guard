@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
-# repo-guard: a PreToolUse hook for the shell tool of Claude Code and Codex
-# (both name it Bash and send {cwd, tool_input: {command}}). It denies a
-# command that would change a protected repository (a commit, a tag, a push or
-# a GitHub write) when the command names the repository or runs in, or points
-# git at, a clone of it. Reading, cloning and local builds pass.
+# repo-guard matches shell writes to protected repositories in Claude Code and
+# Codex. UserPromptSubmit records explicit approvals. PreToolUse consumes one
+# approval for an identical retry on chat-enabled entries. Plain entries deny writes.
 #
-# Protected repositories are listed one owner/name per line; blank lines and
-# # comments are skipped:
+# Each list entry is owner/name, optionally followed by chat. Blank lines and
+# comments starting with # are skipped:
 #   REPO_GUARD_LIST set   that file alone (empty: nothing is protected)
 #   otherwise             every ~/.config/repo-guard/protected.d/*.txt, which
 #                         the context overlays link, one file each
@@ -38,6 +36,14 @@ fi
 
 command -v jq >/dev/null || die "jq is not installed; it reads the hook input (Homebrew: brew install jq)"
 input=$(cat)
+approval="$(dirname "$0")/repo-guard-approval"
+event=$(jq -r '.hook_event_name // empty' <<<"$input") || die "the hook input is not JSON"
+if [[ $event == UserPromptSubmit ]]; then
+  # Ordinary user messages never need the approval store.
+  [[ $input == *'repo-guard approve '* ]] || exit 0
+  python3 -I "$approval" user-prompt <<<"$input" || die "could not process the approval"
+  exit 0
+fi
 cwd=$(jq -r '.cwd // empty' <<<"$input") || die "the hook input is not JSON"
 command=$(jq -r '.tool_input.command // empty' <<<"$input") || die "the hook input is not JSON"
 [[ -n $command ]] || exit 0
@@ -94,16 +100,19 @@ writes || exit 0
 # Every list is read in full first, so a bad line fails the same way whichever
 # list holds it.
 repos=()
+modes=()
 for list in "${lists[@]}"; do
   [[ -r $list ]] || die "cannot read the protected list $list"
   n=0
   while IFS= read -r line || [[ -n $line ]]; do
     n=$((n + 1))
-    repo=${line%%#*}
-    repo=${repo//[[:space:]]/}
+    entry=${line%%#*}
+    read -r repo mode extra <<<"${entry%$'\r'}"
     [[ -n $repo ]] || continue
-    [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "$list:$n: '$line' is not owner/name"
+    [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && -z $extra && ( -z $mode || $mode == chat ) ]] ||
+      die "$list:$n: expected owner/name with an optional chat suffix"
     repos+=("$repo")
+    modes+=("${mode:-deny}")
   done <"$list"
 done
 ((${#repos[@]})) || exit 0
@@ -145,19 +154,22 @@ for dir in "${dirs[@]}"; do
   remotes+="$(git -C "$dir" remote -v 2>/dev/null)"$'\n'
 done
 
-deny() {
-  jq -n --arg repo "$1" '{hookSpecificOutput: {
-    hookEventName: "PreToolUse",
-    permissionDecision: "deny",
-    permissionDecisionReason: ("Changes to " + $repo + " need the user'"'"'s explicit permission for that change. Reading, scratch clones and local builds are fine; write findings where you were asked to work.")
-  }}'
-  exit 0
-}
-
-for repo in "${repos[@]}"; do
+matched=()
+for i in "${!repos[@]}"; do
+  repo=${repos[i]}
   # The whole name, as in owner/name, github.com:owner/name.git or repos/owner/name/pulls.
   repo_re="${start}${repo//./[.]}([.]git)?(\$|[^[:alnum:]_.-])"
-  [[ $command =~ $repo_re ]] && deny "$repo"
-  [[ $remotes =~ $repo_re ]] && deny "$repo"
+  if [[ $command =~ $repo_re || $remotes =~ $repo_re ]]; then
+    if [[ ${modes[i]} == deny ]]; then
+      jq -n --arg repo "$repo" '{hookSpecificOutput: {
+        hookEventName: "PreToolUse", permissionDecision: "deny",
+        permissionDecisionReason: ("The protected-list entry for " + $repo + " blocks agent writes. A human operator must make this change.")
+      }}' || die "could not return the deny decision"
+      exit 0
+    fi
+    matched+=("$repo")
+  fi
 done
+((${#matched[@]})) || exit 0
+python3 -I "$approval" check "${matched[@]}" <<<"$input" || die "could not check the approval; blocking the command"
 exit 0

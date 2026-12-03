@@ -143,6 +143,13 @@ type = "command"
 command = '$codex_guard'
 timeout = 10
 
+[[hooks.UserPromptSubmit]]
+
+[[hooks.UserPromptSubmit.hooks]]
+type = "command"
+command = '$codex_guard'
+timeout = 10
+
 # The delegation policy, for every source: startup, resume, clear, compact, fork.
 [[hooks.SessionStart]]
 
