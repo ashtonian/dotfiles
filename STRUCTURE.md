@@ -68,7 +68,7 @@ A feature's `hooks/` holds the scripts its `[hooks]` and `[check]` tables name
 | `agents.codex.bash` | dev | darwin, linux | Root-owned `/etc/codex/config.toml`, the same way |
 | `agents.rules` | dev (required) | all | `~/.claude/CLAUDE.md`; the first `agent_rules` fragment |
 | `agents.delegation` | dev (required) | all | `~/.config/agent-delegation/policy.md`, `~/.claude/agents/{scout,reader}.md`, `~/.codex/agents/{scout,reader}.toml` |
-| `agents.gascity` | opt-in | darwin | [Gas City fleet](features/agents.gascity/README.md), its Homebrew dependencies, reviewer prompt, `fleet-slot-check` and `fleet-plan` |
+| `agents.gascity` | opt-in | darwin | [Gas City fleet](features/agents.gascity/README.md), its Homebrew dependencies, reviewer and planning prompts, `fleet-slot-check` and `fleet-plan` |
 | `agents.opencode` | desktop | all | `~/.config/opencode`; on macOS LaunchAgent `com.ashtonian.opencode` (after its local setup); its teardown hook removes that setup |
 | `agents.otel-agent` | desktop | darwin | `~/.config/otel-agent`; LaunchAgent `com.ashtonian.otel-agent` (after `otel-agent enroll`); its teardown hook removes the enrollment, collector and queue |
 | `backup.mackup.config` | desktop | darwin, linux | `~/.mackup.cfg` |
