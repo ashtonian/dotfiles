@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Every 15 minutes, gitstead sync: fetch and fast-forward the tracked repos,
+  Every hour, gitstead sync: fetch and fast-forward the tracked repos,
   back up uncommitted work, keep workspaces and archives in shape. It runs
-  in the host gate lock's check lane: it never takes the heavy lane's
-  performance cores, so builds and tests never wait for it, and on a host
-  that gives checks its efficiency cores it runs there at background QoS.
-  It still queues behind benchmarks; launchd starts no second run while one waits.
+  in the host gate lock's heavy lane at default priority, so it takes its turn
+  beside builds and tests, and once admitted it finishes in a minute or two.
+  At background priority (ProcessType Background, LowPriorityIO, or the check
+  lane's QoS clamp on a host that gives checks its efficiency cores) a loaded
+  host starved its git I/O: runs stretched to an hour and backups of
+  uncommitted work hit their timeout. launchd starts no second run while one waits.
   The label is the one `gitstead install-agent` uses for its default
   schedule, so the two can't both run one.
   dotfiles apply installs it for the tool.gitstead feature, with $HOME replaced.
@@ -18,7 +20,7 @@
     <key>ProgramArguments</key>
     <array>
         <string>$HOME/.local/bin/gate-lock</string>
-        <string>run-check</string>
+        <string>run</string>
         <string>gitstead-sync</string>
         <string>--</string>
         <string>/opt/homebrew/bin/gitstead</string>
@@ -36,15 +38,9 @@
         <string>3600</string>
     </dict>
     <key>StartInterval</key>
-    <integer>900</integer>
+    <integer>3600</integer>
     <key>RunAtLoad</key>
     <true/>
-    <key>ProcessType</key>
-    <string>Background</string>
-    <key>LowPriorityIO</key>
-    <true/>
-    <key>Nice</key>
-    <integer>10</integer>
     <key>StandardOutPath</key>
     <string>$HOME/.local/share/gitstead/gitstead.log</string>
     <key>StandardErrorPath</key>

@@ -5,6 +5,9 @@
 sync:
   # Fast-forward a clone's current branch when it is clean; never merge.
   update: ff-only-clean
+  # Snapshotting a large worktree on an external disk beside running builds
+  # outlasts gitstead's 2m default; a backup cut off is a backup not taken.
+  backup_timeout: 10m
 workspace_defaults:
   # Full clones: an agent's copy shares no worktree state with the others.
   isolation: clone

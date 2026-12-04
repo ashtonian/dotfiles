@@ -1,5 +1,5 @@
 id = "tool.gitstead"
-description = "gitstead, its shared settings (a managed copy) and its scheduled sync every 15 minutes under the host gate lock"
+description = "gitstead, its shared settings (a managed copy) and its scheduled sync every hour under the host gate lock"
 category = "tools"
 platforms = ["darwin"]
 requires = ["brew.base"]

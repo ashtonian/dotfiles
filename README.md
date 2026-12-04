@@ -684,7 +684,7 @@ rollout file under `~/.codex/sessions/` records the state it ran with as
 The `claudefleet` function forwards its arguments to `gitstead fleet open fleet`,
 and `gitstead cd <query>` jumps to a repository. The `tool.gitstead` feature
 installs [gitstead](https://github.com/ashtonian/gitstead) and runs its sync every
-15 minutes under the host gate lock ([gitstead sync](docs/OPERATIONS.md#gitstead-sync)).
+hour under the host gate lock ([gitstead sync](docs/OPERATIONS.md#gitstead-sync)).
 It copies the settings every Mac shares to `~/.config/gitstead/config.yaml`:
 agent profiles, launchers, the update policy and the default workspace
 isolation. Its `launchers.muxy.sync_projects` keeps a Muxy project for every
