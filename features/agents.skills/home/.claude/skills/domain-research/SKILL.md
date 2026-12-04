@@ -7,18 +7,23 @@ disable-model-invocation: true
 
 # Domain research
 
-Write a durable research document that establishes a domain's concepts and the
-vocabulary each standard and system uses for them: where the terms agree,
-overlap, conflict, or have no counterpart. Architecture proposals,
-specifications and ADRs build on it. It is an analytical reference, not a
-tutorial, a product comparison or an implementation proposal, and it
-recommends no technology.
+Write a durable, standards-based comparative analysis of a domain across
+formal specifications, industry standards, academic literature, architectural
+patterns, open-source implementations and prominent commercial systems. It
+establishes the domain's concepts and a shared technical vocabulary, showing
+where each source's terms agree, overlap, conflict or have no counterpart, as
+the foundation for software architecture, domain modelling, interface design,
+interoperability, and later architecture proposals, specifications and ADRs.
+It is an analytical reference, not a tutorial, a product comparison or an
+implementation proposal, and it recommends no technology.
 
 ## Scope
 
 1. Take the domain and focus areas from the invocation's arguments or the
-   user's request. With no domain, ask for it, together with the focus areas
-   and the decision or design the document will inform, in one question.
+   user's request. Focus areas are optional: specific concepts or questions,
+   or none, which leaves the analysis open-ended across the whole domain.
+   With no domain, ask for it, together with any focus areas and the decision
+   or design the document will inform, in one question.
 2. Ask before researching only when the domain's name spans unrelated
    literatures that would produce different documents ("identity", "event",
    "workflow", "policy"). Otherwise choose the boundary yourself and record it
@@ -37,12 +42,16 @@ Map the source landscape before reading deeply, and keep the list as a
 coverage ledger: every candidate ends up analysed or listed as excluded, with
 the reason.
 
-- Standards bodies and specification authors relevant to the domain (for
-  example IETF, W3C, WHATWG, ISO/IEC JTC 1, IEC, ITU-T, IEEE, OASIS, Ecma,
-  NIST, the OpenJS, Linux and Cloud Native foundations, domain consortia).
-- Academic foundations: the originating papers and recent surveys.
+- Standards organizations, specification authors and the industry
+  participants behind them (for example IETF, W3C, WHATWG, ISO/IEC JTC 1,
+  IEC, ITU-T, IEEE, OASIS, Ecma, NIST, the OpenJS, Linux and Cloud Native
+  foundations, domain consortia).
+- Academic models and literature: the historical foundations and originating
+  papers as well as contemporary work and surveys.
+- Architectural patterns and the design documents that define them.
 - Influential open-source implementations and major commercial platforms.
-- Drafts, proposals and emerging approaches.
+- Drafts, proposals, emerging specifications and emerging architectural
+  approaches.
 
 Rank evidence by source:
 
@@ -97,6 +106,14 @@ Rank evidence by source:
 - **Implementations.** Documentation states intent; code and tests state
   behaviour. Where they disagree on a point the analysis relies on, read the
   code and cite the file at a tag or commit.
+- **Kind of statement.** Keep normative requirements apart from
+  conventions, implementation choices and architectural interpretations,
+  whichever source states them.
+- **Terminology status.** Classify every term the analysis uses as
+  standardized (name the defining document), implementation-specific,
+  overloaded (one name, several meanings), ambiguous (no settled meaning) or
+  informally adopted (common usage without a defining source), and record the
+  class in the ledger.
 - **Equivalence.** Compare definitions, not names. A shared name does not
   make two concepts equivalent and different names do not make them
   different. Decide equivalence from the defining properties, the instances
@@ -110,9 +127,11 @@ Rank evidence by source:
 State the conventions in a legend after the scope.
 
 - Cite every factual statement inline with the source and section.
-- Mark analysis explicitly as interpretation, with its reasoning, and mark
-  anything not confirmed against a primary source as unverified, with the
-  reason.
+- Mark analysis and inferred conceptual mappings explicitly as
+  interpretation, with the reasoning, and mark anything not confirmed against
+  a primary source as unverified, with the reason.
+- Give each term its terminology status from the ledger, in the terminology
+  tables or beside its definition.
 - Mapping matrices place concepts or dimensions in rows and standards or
   systems in columns. A cell holds the term the source uses, a relation
   symbol and a footnote reference:
@@ -124,11 +143,13 @@ State the conventions in a legend after the scope.
   - `ext` an implementation-specific extension
 - Every cell other than `≡` and `—` gets a footnote, and every equivalence
   cites both sides.
-- Keep table cells to a term, a symbol or a short label. Anything that needs
+- Use comparison matrices and terminology tables extensively. Keep table
+  cells to a term, a symbol or a short label. Anything that needs
   a sentence goes in a footnote or a list after the table. Split a wide matrix
   by dimension rather than run one with fifteen columns.
 - Use Mermaid or plain-text diagrams, schemas, pseudocode or representative
-  data structures where they make a distinction clearer than prose.
+  data structures where they materially improve understanding, and a
+  concrete example wherever an abstract definition is not enough.
 
 ### Structure
 
@@ -148,15 +169,16 @@ omit a section with nothing meaningful to say rather than pad it.
 3. **Comparative analysis.** Matrices mapping each standard's and system's
    terms, abstractions and responsibilities onto the dimensions: formal
    standards, protocol specifications, academic models, commercial
-   platforms, open-source implementations, emerging specifications. Show
+   platforms, open-source implementations, emerging specifications and
+   architectural approaches. Show
    partial equivalences, missing concepts, incompatible semantics and
    extensions. Never force an equivalence.
 4. **Semantic analysis.** Per major dimension: formal definitions, meaning
    and emphasis, scope and granularity, context-dependent readings,
    differences in abstraction level, overlapping but non-equivalent
    concepts, and the documented historical or architectural reasons for the
-   differences. Use concrete technical examples, and explain why each
-   difference matters, not only what it is.
+   differences. Use comparison tables and concrete technical examples, and
+   explain why each difference matters, not only what it is.
 5. **Adjacent domains.** Neighbouring specifications whose vocabulary
    overlaps: which layer or responsibility each addresses, whether its
    abstractions are complementary, equivalent or incompatible, the
@@ -164,10 +186,12 @@ omit a section with nothing meaningful to say rather than pad it.
    real systems.
 6. **Architectural and conceptual models.** The major paradigms compared by
    assumptions, abstractions and relationships, responsibility boundaries,
-   data model, operational semantics, expressiveness and limits, and
-   interoperability.
-7. **Cross-system distinctions.** The distinctions most likely to produce a
-   wrong abstraction, API contract, domain model or decision. A compact
+   representation and data models, operational semantics, expressiveness and
+   limitations, and interoperability implications.
+7. **Cross-system distinctions.** A consolidated view of the most important
+   distinctions the analysis found, with particular attention to the subtle
+   ones most likely to produce a wrong abstraction, API contract, domain model
+   or architectural decision. A compact
    table lists each pair of terms, their relation symbol and whether they are
    interchangeable (yes, no, conditional). A numbered entry per row gives each
    term's meaning, the difference, the conditions for interchange and the
@@ -181,18 +205,24 @@ omit a section with nothing meaningful to say rather than pad it.
    competing approaches, specifications in progress and gaps in the
    standards. Keep finalized standards, drafts, proposals, experiments and
    speculation distinct.
-10. **References.** Every source cited: organization or author, title,
-    identifier, version and date, relevant sections, URL, access date.
+10. **References.** A comprehensive bibliography of the authoritative
+    sources: organization or author, title, identifier, version and
+    publication date, relevant sections, direct URL, access date. Cite
+    primary sources throughout the body as well, above all for definitions,
+    normative requirements and significant semantic distinctions.
 
 ### Register
 
-Write for experienced engineers, architects and technical decision-makers:
-neutral, precise, analytical. Assume the reader knows the general field and
-skip introductory material. Preserve nuance over accessibility, and depth
-over brevity. No marketing language and no repetition. Acknowledge
-uncertainty where it exists. A domain too large for one document becomes a
-main document with linked companion documents per dimension, not a thinner
-one.
+Write a self-contained document for experienced software engineers, systems
+architects and technical decision-makers: neutral, precise, analytical and
+technically rigorous. Skip generic introductory material. Preserve nuance
+rather than simplify for accessibility. Put conceptual depth, semantic
+precision, breadth of research and architectural relevance ahead of brevity.
+No marketing language, superficial comparisons or repetition. Never
+fabricate a citation, definition, standard or equivalence, and acknowledge
+uncertainty and limitations explicitly. A domain too large for one document
+becomes a main document with linked companion documents per dimension, not a
+thinner one.
 
 ## Verify before delivering
 
