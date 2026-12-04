@@ -183,7 +183,7 @@ profiles enable without running an installer.
 | `com.dotfiles.sync` | `dotfiles.sync` (base) | Every 4 hours and at load | |
 | `com.dotfiles.update` | `dotfiles.update` (base) | Fridays 09:00, or at wake | |
 | `com.ashtonian.disk-hygiene` | `macos.disk-hygiene` (base) | Daily 04:15, or at wake | |
-| `com.ashtonian.gitstead` | `tool.gitstead` (dev) | Every 15 minutes and at load, through `gate-lock run` ([gitstead sync](#gitstead-sync)) | `/opt/homebrew/bin/gitstead`, `~/.local/bin/gate-lock` |
+| `com.ashtonian.gitstead` | `tool.gitstead` (dev) | Every 15 minutes and at load, through `gate-lock run-check` ([gitstead sync](#gitstead-sync)) | `/opt/homebrew/bin/gitstead`, `~/.local/bin/gate-lock` |
 | `com.ashtonian.go-cache-trim` | `tool.go-cache-trim` (base) | Hourly and at load | `/opt/homebrew/bin/go` |
 | `com.ashtonian.gpg-agent` | `tool.gpg-agent` (base) | Service, GUI login only | `/opt/homebrew/bin/gpgconf` |
 | `com.ashtonian.muxy-reconcile` | `tool.muxy` (desktop) | At load, when a server list is added or removed, when apply rewrites its generated files (`muxy.reconcile`, `muxy.exclude_servers`), and hourly | `/Applications/Muxy.app`, `/opt/homebrew/bin/python3` |
@@ -448,10 +448,15 @@ and so does the [telemetry collector](AGENT-TELEMETRY.md#operations).
 load: it fetches and fast-forwards the repositories gitstead tracks, backs up
 uncommitted work, and keeps workspaces and archives in shape (gitstead's
 [operations guide](https://github.com/ashtonian/gitstead/blob/master/docs/OPERATIONS.md)).
-The job runs it as `gate-lock run gitstead-sync -- gitstead sync --quiet` with
-`GATE_LOCK_WAIT=1`, so its fetches, repacks and maintenance queue behind
-benchmarks and full gates on the host lock, and launchd starts no second run
-while one waits. `GATE_LOCK_COMMAND_TIMEOUT=3600` ends a run that hangs past
+The job runs it as `gate-lock run-check gitstead-sync -- gitstead sync --quiet`
+with `GATE_LOCK_WAIT=1`. The check lane keeps it off the heavy lane: its fetches,
+repacks and maintenance never hold performance cores that builds and tests are
+waiting for, and on a host that gives checks its efficiency cores
+(`~/.host-gate.lock.efficiency-cores`) the run is clamped to background QoS there.
+A run takes about half a minute and two to three cores' worth of git work, which
+on a host with four performance cores held half the heavy lane every 15 minutes.
+It still queues behind benchmarks, and launchd starts no second run while one
+waits. `GATE_LOCK_COMMAND_TIMEOUT=3600` ends a run that hangs past
 gitstead's own per-repository timeouts (exit 124); the next interval starts a
 fresh one.
 

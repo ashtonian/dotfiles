@@ -189,6 +189,35 @@ Keep the approval account's write credential outside worker sessions. A bot or C
 
 For your morning inbox, apply a shared triage label such as `needs-plan-approval` to the source issue and save a GitHub search for open issues with that label in eligible repos. Put the plan permalink and requested decision at the top of each issue. After your decision, the dispatcher records the approval URL and removes the inbox label. Keep a second view for scope changes and reviews that need a human choice. Labels organize the inbox; only the verified owner decision releases work.
 
+## Break an approved plan into concurrent work
+
+A large approved plan needs splitting before several implementers can work it at once. Give one seat the planning role, its own read copy of the repository and the installed brief at `~/.config/gas-fleet/work-breakdown.md`. Link the brief once per stopped city:
+
+```sh
+ln -s "$HOME/.config/gas-fleet/work-breakdown.md" "$CITY/prompts/fleet-work-breakdown.md"
+```
+
+The planning seat's `agent.toml` selects it:
+
+```toml
+scope = "city"
+work_dir = "/work/slots/parser-plan"
+provider = "claude"
+option_defaults = { permission_mode = "auto-edit" }
+prompt_template = "prompts/fleet-work-breakdown.md"
+nudge = "Break the assigned owner-approved plan into concurrently claimable units. Return the breakdown and its graph plan to the dispatcher."
+```
+
+Assign it the approved plan at a full SHA, the approval comment, the target branch and the number of implementation seats. It commits a `breakdown.md` and a `breakdown.graph.json` beside the plan. Each unit has one owner and one PR, a declared write set, the handoffs it consumes and produces, its acceptance evidence and its validation lane. Units whose write sets overlap are never ready together. The planner holds no board credential. The dispatcher reads the breakdown, opens its PR and applies the graph in one atomic write:
+
+```sh
+bd -C "$BOARD" create --graph breakdown.graph.json --dry-run
+bd -C "$BOARD" create --graph breakdown.graph.json
+bd -C "$BOARD" ready
+```
+
+A graph never overwrites an existing issue. Before applying, check that no open bead already carries one of the graph's `external_ref` values. As handoffs land, give the planner the current board state; it proposes only new nodes and changed descriptions that reference existing bead IDs. A change to scope, acceptance or a product decision returns to the owner as a new plan approval. Count the planning seat in the host's session budget; it runs on demand and stays reserved while idle, like the reviewer.
+
 ## Feed the work board
 
 Use one intake writer per board. Link each source with a stable key and keep its revision separately. Import a second time by updating the existing bead. Reconcile closed items as well as open items. A partial page scan or API failure must leave the cursor unchanged; overlap scans on retry and periodically reconcile the full set. A newly discovered source starts in triage.
