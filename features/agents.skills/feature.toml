@@ -1,0 +1,10 @@
+id = "agents.skills"
+description = "Skills Claude Code and Codex both load, naming nothing private: domain-research"
+category = "agents"
+
+[provides]
+# One copy of each skill: Codex's entry links to Claude's folder.
+link = [
+  ".claude/skills/domain-research",
+  ".codex/skills/domain-research",
+]

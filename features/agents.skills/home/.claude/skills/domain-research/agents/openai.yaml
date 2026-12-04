@@ -1,0 +1,4 @@
+# Codex reads this beside SKILL.md. Explicit-only, like Claude Code's
+# disable-model-invocation: Codex never starts the skill on its own.
+policy:
+  allow_implicit_invocation: false
