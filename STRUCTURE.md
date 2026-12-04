@@ -224,7 +224,7 @@ respect `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`.
 | com.ashtonian.otel-agent | Always on while enrolled (`otel-agent enroll`); OTLP `127.0.0.1:4318`/`4317` | `~/Library/Logs/otel-agent/collector.{stdout,stderr}.log` |
 | com.ashtonian.node-exporter, com.ashtonian.macmon | Always on once installed and otel-agent is enrolled; HTTP `127.0.0.1:9100`/`9101` (settings `host_metrics.*`) | `~/Library/Logs/host-metrics/{node-exporter,macmon}.{log,err}` |
 | com.ashtonian.host-metrics | Every 60 seconds and at load, at low I/O priority | `~/Library/Logs/host-metrics/collect.{log,err}` |
-| com.ashtonian.gitstead | Every 15 minutes and at load, through `gate-lock run`, once gitstead and the gate lock are installed | `~/.local/share/gitstead/gitstead.log` |
+| com.ashtonian.gitstead | Every hour and at load, through `gate-lock run`, once gitstead and the gate lock are installed | `~/.local/share/gitstead/gitstead.log` |
 | com.ashtonian.go-cache-trim | Every hour and at load, when go is installed | `~/Library/Logs/go-cache-trim/trim.{log,err}` |
 | com.ashtonian.disk-hygiene | Daily at 04:15, or at wake after a missed run | `~/Library/Logs/disk-hygiene/disk-hygiene.{log,err}` |
 | com.ashtonian.gpg-agent | Always on in the GUI login, when gnupg is installed | `~/Library/Logs/gpg-agent/supervisor.log` |
