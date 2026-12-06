@@ -1,0 +1,9 @@
+{
+  "name": "com.underpassapp.stopthemadnesspro",
+  "description": "StopTheMadness Pro",
+  "path": "/Applications/StopTheMadness Pro.app/Contents/MacOS/StopTheMadness Firefox.app/Contents/MacOS/StopTheMadness Firefox",
+  "type": "stdio",
+  "allowed_extensions": [
+    "firefox.addon@underpassapp.com"
+  ]
+}

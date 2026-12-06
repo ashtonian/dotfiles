@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Manage the current user's Firefox policy for the XPI in the Mac App Store app."""
+
+import argparse
+import json
+import os
+import plistlib
+import subprocess
+import sys
+from pathlib import Path
+
+DOMAIN = "org.mozilla.firefox"
+APP = Path("/Applications/StopTheMadness Pro.app")
+FIREFOX = Path("/Applications/Firefox.app")
+XPI = APP / "Contents/MacOS/StopTheMadness Firefox.app/Contents/Resources/StopTheMadnessPro.xpi"
+EXTENSION = "firefox.addon@underpassapp.com"
+KEY = "ExtensionSettings__" + EXTENSION
+ENABLE = "EnterprisePoliciesEnabled"
+POLICY = {"installation_mode": "normal_installed", "install_url": XPI.as_uri()}
+STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "dotfiles/stopthemadness-firefox"
+
+
+def run(*command):
+    return subprocess.run(command, capture_output=True, check=True, timeout=8)
+
+
+def prefs():
+    # Only read this user's domain. Managed and system domains are checked separately.
+    path = Path.home() / "Library/Preferences" / (DOMAIN + ".plist")
+    if not path.exists():
+        return {}
+    return plistlib.loads(run("/usr/bin/defaults", "export", DOMAIN, "-").stdout)
+
+
+def externally_managed():
+    paths = [Path("/Library/Managed Preferences"), Path("/Library/Managed Preferences") / Path.home().name,
+             Path("/Library/Preferences"), Path.home() / "Library/Managed Preferences"]
+    if any((directory / (DOMAIN + ".plist")).exists() for directory in paths):
+        return True
+    if (FIREFOX / "Contents/Resources/distribution/policies.json").exists():
+        return True
+    enrollment = run("/usr/bin/env", "LC_ALL=C", "/usr/bin/profiles", "status", "-type", "enrollment").stdout
+    return b"MDM enrollment: No" not in enrollment
+
+
+def assess(current):
+    if not XPI.is_file() or not FIREFOX.is_dir():
+        return "pending", "Waiting for Firefox and the StopTheMadness Pro Mac app."
+    if externally_managed():
+        return "pending", "Firefox policy is administered elsewhere."
+    if current.get(ENABLE, True) is not True:
+        return "pending", "The current user has explicitly disabled Firefox enterprise policies."
+    # A nested dictionary or a wildcard can govern this add-on too. Distinct
+    # flattened add-on IDs compose with ours in Firefox's macOS policy parser.
+    overlaps = any(k.startswith((KEY + "__", "ExtensionSettings__*")) for k in current)
+    if "ExtensionSettings" in current or overlaps or (KEY in current and current[KEY] != POLICY):
+        return "pending", "An existing Firefox extension policy needs to be reconciled by its owner."
+    if current.get(KEY) == POLICY and current.get(ENABLE) is True:
+        return "ok", "Firefox has the bundled add-on installation policy."
+    return "drift", "Firefox needs the local signed add-on policy."
+
+
+def claim(key):
+    # One marker per key, created before its write so an interrupted install is reversible.
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (STATE / key).touch(mode=0o600, exist_ok=True)
+
+
+def apply(current):
+    state, detail = assess(current)
+    if state != "drift":
+        print(detail)
+        return
+    run("/usr/bin/codesign", "--verify", "--deep", "--strict",
+        "-R=anchor apple generic and identifier \"com.underpassapp.StopTheMadnessPro\" "
+        "and certificate leaf[field.1.2.840.113635.100.6.1.9] exists", str(APP))
+    if KEY not in current:
+        claim(KEY)
+        run("/usr/bin/defaults", "write", DOMAIN, KEY, "-dict", "installation_mode",
+            POLICY["installation_mode"], "install_url", POLICY["install_url"])
+    if ENABLE not in current:
+        claim(ENABLE)
+        run("/usr/bin/defaults", "write", DOMAIN, ENABLE, "-bool", "true")
+
+
+def teardown(current):
+    if not STATE.exists():
+        return
+    if externally_managed():
+        raise ValueError("Firefox is managed externally. Its owner must reconcile the previously installed keys.")
+    for key, expected in [(KEY, POLICY), (ENABLE, True)]:
+        mark = STATE / key
+        if not mark.exists():
+            continue
+        # Other Firefox policies may now depend on the enable flag. Keep it in that case.
+        other = any(k != ENABLE and not k.startswith(("NS", "Apple", "ASWebAuth")) for k in current)
+        if current.get(key) == expected and (key != ENABLE or not other):
+            run("/usr/bin/defaults", "delete", DOMAIN, key)
+            del current[key]
+        mark.unlink()
+    STATE.rmdir()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=["apply", "check", "teardown"])
+    command = parser.parse_args().command
+    try:
+        current = prefs()
+        if command == "apply":
+            apply(current)
+        elif command == "teardown":
+            teardown(current)
+        else:
+            state, detail = assess(current)
+            print(json.dumps({"state": state, "detail": detail}))
+    except (OSError, ValueError, subprocess.SubprocessError, plistlib.InvalidFileException) as exc:
+        print(f"Firefox StopTheMadness policy: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Install the App Store copy of StopTheMadness Pro in a local Chromium profile."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import subprocess
+import sys
+import time
+
+BROWSERS = {
+    'brave': ('Brave Browser', 'com.brave.Browser', 'BraveSoftware/Brave-Browser', 'brave://extensions/'),
+    'chrome': ('Google Chrome', 'com.google.Chrome', 'Google/Chrome', 'chrome://extensions/'),
+}
+APP = Path('/Applications/StopTheMadness Pro.app')
+EXTENSION = APP / 'Contents/MacOS/StopTheMadness Chrome.app/Contents/Resources/chromium'
+HOST = 'com.underpassapp.stopthemadnesspro'
+INSTALLED_VIA_CDP = 1 << 15  # Chromium removes DevTools test installations on restart.
+SUPPORT = Path.home() / 'Library/Application Support'
+INSTALL_UI = Path(__file__).resolve().parents[1] / 'share/stopthemadness/install.applescript'
+
+
+def json_file(path):
+    try:
+        return json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return {}
+
+
+def active_profile(root):
+    name = json_file(root / 'Local State').get('profile', {}).get('last_used') or 'Default'
+    if not isinstance(name, str) or name in ('.', '..') or Path(name).name != name:
+        raise ValueError('Invalid last-used browser profile in Local State.')
+    return root / name
+
+
+def unpacked_id(path):
+    digest = hashlib.sha256(str(path).encode('utf-8')).hexdigest()[:32]
+    return digest.translate(str.maketrans('0123456789abcdef', 'abcdefghijklmnop'))
+
+
+def installed(profile, extension_id):
+    entry = None
+    for filename in ('Preferences', 'Secure Preferences'):
+        settings = json_file(profile / filename).get('extensions', {}).get('settings', {})
+        entry = settings.get(extension_id, entry)
+    if entry is None:
+        return False
+    # Chromium's startup flag creates a command-line entry, which a regular
+    # restart does not activate. Only a user-installed unpacked entry persists.
+    if entry.get('location') != 4 or entry.get('creation_flags', 0) & INSTALLED_VIA_CDP:
+        return False
+    if entry.get('path') != str(EXTENSION):
+        raise ValueError('The extension ID already belongs to a different directory.')
+    if entry.get('disable_reasons') or entry.get('state') == 0:
+        raise ValueError('StopTheMadness Pro is installed but disabled. Check the reason on the extensions page.')
+    return True
+
+
+def command(*args, timeout=12):
+    proc = subprocess.run(args, capture_output=True, timeout=timeout)
+    if proc.returncode:
+        error = proc.stderr.decode(errors='replace').strip()
+        if args[0] == '/usr/bin/osascript' and '(-1743)' in error:
+            raise ValueError('Allow your terminal to control System Events in Privacy & Security > Automation.')
+        raise ValueError(error or f'{args[0]} exited {proc.returncode}')
+    return proc.stdout
+
+
+def require_desktop():
+    roots = plistlib.loads(command('/usr/sbin/ioreg', '-arc', 'IOResources'))
+    for root in roots:
+        for user in root.get('IOConsoleUsers', []):
+            if user.get('kCGSSessionUserIDKey') == os.getuid() and user.get('kCGSSessionOnConsoleKey'):
+                if user.get('CGSSessionScreenIsLocked'):
+                    raise ValueError('Unlock this Mac and run the command from your desktop terminal.')
+                return
+    raise ValueError('Run the command from the logged-in macOS desktop.')
+
+
+def setup(args):
+    browser, identifier, folder, url = BROWSERS[args.browser]
+    profile = active_profile(SUPPORT / folder)
+    extension_id = unpacked_id(EXTENSION)
+    if installed(profile, extension_id):
+        print(f'{browser} / {profile.name}: StopTheMadness Pro is installed and enabled.')
+        return 0
+    if args.check:
+        print(f'{browser} / {profile.name}: no enabled persistent installation.')
+        return 1
+
+    if not (EXTENSION / 'manifest.json').is_file():
+        raise ValueError('Install StopTheMadness Pro from the Mac App Store first.')
+    native = json_file(SUPPORT / 'Google/Chrome/NativeMessagingHosts' / (HOST + '.json'))
+    helper = EXTENSION.parents[1] / 'MacOS/StopTheMadness Chrome'
+    if (native.get('allowed_origins') != [f'chrome-extension://{extension_id}/']
+            or native.get('name') != HOST or native.get('type') != 'stdio'
+            or native.get('path') != str(helper)):
+        raise ValueError('Run dotfiles apply to install the matching native messaging host.')
+    command('/usr/bin/codesign', '--verify', '--deep', '--strict',
+            '-R=anchor apple generic and identifier "com.underpassapp.StopTheMadnessPro" '
+            'and certificate leaf[field.1.2.840.113635.100.6.1.9] exists', str(APP))
+    require_desktop()
+    trusted = command('/usr/bin/osascript', '-l', 'JavaScript', '-e',
+                      'ObjC.import("ApplicationServices"); $.AXIsProcessTrusted()').strip()
+    if trusted != b'true':
+        raise ValueError('Allow your terminal in System Settings > Privacy & Security > Accessibility, then rerun.')
+    if not INSTALL_UI.is_file():
+        raise ValueError('Missing installer UI script. Apply the browser.stopthemadness dotfiles feature.')
+    # Two folder choosers would compete for the same keyboard focus.
+    import fcntl
+    with INSTALL_UI.open('rb') as ui:
+        try:
+            fcntl.flock(ui.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError('Another StopTheMadness installer is using the desktop.') from None
+        print(f'Installing in {browser} / {profile.name}. Keep its extensions window in front.', flush=True)
+        command('/usr/bin/open', '-n', '-a', f'/Applications/{browser}.app', '--args',
+                f'--profile-directory={profile.name}', url)
+        command('/usr/bin/osascript', str(INSTALL_UI), identifier, timeout=90)
+    for _ in range(60):
+        if installed(profile, extension_id):
+            print(f'{browser} / {profile.name}: verified enabled persistent installation.')
+            return 0
+        time.sleep(0.25)
+    raise ValueError(f'{browser} did not record the installation in {profile.name}. Check its extensions page.')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('browser', choices=BROWSERS)
+    parser.add_argument('--check', action='store_true', help='read installed state without opening the browser')
+    try:
+        sys.exit(setup(parser.parse_args()))
+    except (OSError, ValueError, plistlib.InvalidFileException, subprocess.TimeoutExpired) as exc:
+        sys.exit(str(exc))

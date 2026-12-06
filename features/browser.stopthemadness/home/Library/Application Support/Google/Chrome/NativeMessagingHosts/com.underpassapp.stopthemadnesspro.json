@@ -1,0 +1,9 @@
+{
+  "name": "com.underpassapp.stopthemadnesspro",
+  "description": "StopTheMadness Pro",
+  "path": "/Applications/StopTheMadness Pro.app/Contents/MacOS/StopTheMadness Chrome.app/Contents/MacOS/StopTheMadness Chrome",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://paflpghjhdjaeapkeiophohkhagfcjih/"
+  ]
+}
