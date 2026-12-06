@@ -562,6 +562,13 @@ include. So an edit belongs in a source file. The next apply replaces anything
 written into `~/.codex/AGENTS.md`, and a hand-written file at that path stays
 in place, reported as in the way, until it is removed.
 
+An overlay's rules file is also where its context restricts a repository.
+Agents may read, clone and build a restricted repository; the rule names it
+and says which changes need the user's explicit permission each time, such as
+branches, commits, pushes, pull requests, issues, comments, releases and tags.
+Both harnesses load the file in every session on the machines of that context,
+and the repository's name stays in the overlay, out of this repository.
+
 Codex includes the whole global file in every session: a 49 KB `AGENTS.md`
 came through `codex debug prompt-input` intact on 0.172, and 0.174 reads it
 without a size limit. Its `project_doc_max_bytes` limit (32 KiB) applies to a
