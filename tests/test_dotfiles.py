@@ -2803,6 +2803,8 @@ class DotfilesAgents(Fixture):
         codex = tomllib.loads(self.codex.read_text())
         self.assertIs(codex['features']['shell_snapshot'], False)
         self.assertEqual(codex['shell_environment_policy']['set'], {'AGENT_SHELL': 'codex'})
+        self.assertEqual(codex['project_doc_fallback_filenames'], ['CLAUDE.md'],
+                         'a repository without an AGENTS.md gives Codex its CLAUDE.md')
         self.assertEqual(set(codex['hooks']), {'SessionStart'})
         self.assertEqual(stat.S_IMODE(self.codex.stat().st_mode), 0o644)
         [claude_start] = claude['hooks']['SessionStart']

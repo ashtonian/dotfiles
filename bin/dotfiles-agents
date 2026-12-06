@@ -2,7 +2,8 @@
 #===============================================================================
 # dotfiles-agents - system configs that make Claude Code and Codex use bash,
 #                   keep Claude Code's attribution out of commits and PRs, give
-#                   every session the delegation policy
+#                   every session the delegation policy, and give Codex a
+#                   repository's CLAUDE.md when it has no AGENTS.md
 #===============================================================================
 #
 # USAGE:
@@ -29,6 +30,9 @@
 # cannot turn them off. Commit and PR attribution has no local setting in
 # Codex 0.171: the account's
 # commit_attribution_enabled decides it (README: Agent shells).
+# Codex takes a repository's project instructions from AGENTS.md alone unless
+# project_doc_fallback_filenames names more; naming CLAUDE.md gives it the
+# project rules Claude Code loads (README: Agent rules).
 # Both: a SessionStart hook prints the delegation policy
 # (~/.config/agent-delegation/policy.md, feature agents.delegation) into the
 # context of every top-level session, however it starts: a launcher, a bare
@@ -114,6 +118,10 @@ render_codex() {
     cat <<EOF
 # $marker; edits here are replaced.
 # ~/.codex/config.toml can still override any key for one user.
+
+# A directory without an AGENTS.md gives Codex its CLAUDE.md as project
+# instructions, so both harnesses start from the same repository rules.
+project_doc_fallback_filenames = ["CLAUDE.md"]
 
 [features]
 # A snapshot re-runs the login shell after ~/.zshenv has handed the command
