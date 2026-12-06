@@ -12,6 +12,19 @@
 - Start from the workflow that fails for the user and what they observe. Reproduce it locally with the real source, configuration and dependencies, then explain the failure from logs, traces and profiles. A passing isolated regression, or a low-level change that merely correlates, does not show the workflow is fixed.
 - Prove the cause: a controlled baseline that fails and a fix that passes under matching inputs, then the affected workflow run again. Separate independent defects and instrumentation effects, such as a race build against a normal one, before naming a cause or claiming a fix.
 
+## Investigate before you recommend
+
+- **Start from why it exists.** Before proposing to remove, replace or upstream anything local (a custom image, fork, patch, wrapper, override, workaround), find the commit and reason that introduced it. A workaround for our own change (a dependency bump, a config choice) is fixed by revisiting that change, not by changing upstream.
+- **Check what already exists, cheapest first:** the option in the version we pin, the option in upstream's latest release, a maintained alternative project or image, and only then an upstream change. A patch that the pinned version's values, flags or environment already cover is a downstream fix.
+- **Trace the code path the running system uses.** Before saying an upstream change fixes us, name the module our deployed artifact actually loads and show the change is in it. Comments, READMEs and commit messages in our repositories are leads, not evidence; they can name the wrong upstream.
+- **Merged, released and deployed are different states.** For every upstream fix, state which it is: merged (commit), released (version and date), in our pin. Check the latest release before calling a fix pending.
+- **Read external state the day you cite it.** For every PR, issue or release you link, record its state, author, last activity and the maintainers' latest position. Never call something "ours" because we use it, or "open" because it once was.
+- **Run the cheap, decisive check first.** A signature verification, `git log`, values lookup or issue read that could overturn the conclusion comes before builds, test rigs or benchmarks.
+- **Rank by maintenance removed.** For each proposal, count what it deletes locally (builds, patches, files, policies) and what remains. When the same pattern recurs across components or charts, propose the change that covers all of it, or say why not.
+- **Every claim carries its evidence.** Each factual claim in a recommendation or report cites the command, file:line or link that established it, or is marked inferred. A trade-off presented as a blocker (provenance, compatibility, release cadence) is checked, not asserted.
+- **Review before anything leaves the machine.** A report, recommendation or upstream contribution gets a review pass against the code and current upstream state before it is published, filed or posted, ideally by a reviewer given the material rather than the author's reasoning. Opening or commenting on PRs and issues in a project I don't own, and agreeing to its contributor licence agreement, need my explicit approval each time.
+- **One subject per session.** When the work changes subject, start a fresh session with a written brief instead of carrying a compacted context into it.
+
 ## Check long-running work every 10 minutes, for up to an hour
 
 - **Anything that can run past a few minutes gets checked at least every 10 minutes** — gates, test and Linux-leg runs, benches, container rigs, image pulls, CI runs, deploys, lock queues, background commands and subagents. Never fire-and-forget, and never sit idle waiting for a completion notification.
