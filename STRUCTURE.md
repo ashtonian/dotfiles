@@ -74,6 +74,7 @@ A feature's `hooks/` holds the scripts its `[hooks]` and `[check]` tables name
 | `agents.otel-agent` | desktop | darwin | `~/.config/otel-agent`; LaunchAgent `com.ashtonian.otel-agent` (after `otel-agent enroll`); its teardown hook removes the enrollment, collector and queue |
 | `backup.mackup.config` | desktop | darwin, linux | `~/.mackup.cfg` |
 | `browser.passkeys-off` | desktop | darwin | `~/.local/share/browser-extensions/passkeys-off` (copy), `~/.local/bin/passkeys-off` |
+| `browser.stopthemadness` | opt-in | darwin | [StopTheMadness Pro](features/browser.stopthemadness/README.md) for Firefox (a user policy for the App Store app's signed add-on) and Brave and Chrome (native messaging hosts, `~/.local/bin/stopthemadness-setup`); requires `brew.mas` |
 | `brew.activity-trackers` | desktop | darwin | Brewfile: 1 brew, 1 cask, 2 vscode |
 | `brew.apps` | desktop | darwin | Brewfile: 26 cask |
 | `brew.base` | base | darwin, linux | Brewfile: 5 tap, 89 brew |
@@ -194,7 +195,7 @@ respect `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`.
 | [features/agents.claude/bin/claude-subagent-economics](features/agents.claude/bin/claude-subagent-economics) | Price recent subagent runs from Claude Code transcripts and the break-even size of re-reading what they cited; `--days`, `--projects` |
 | [features/agents.claude/zshrc.zsh](features/agents.claude/zshrc.zsh) | `claudemore`, `claudemax`: named Remote Control sessions without claude.ai connectors (unless `CLAUDE_CONNECTORS=1`) and with drive-local scratch; `claudefleet` opens gitstead's `fleet`; `claudeclean` drops session files of exited sessions |
 | [features/agents.codex/zshrc.zsh](features/agents.codex/zshrc.zsh) | `gptmore`, `gptmax`: Codex sessions on the local app-server in the current directory, without ChatGPT apps unless `CODEX_CONNECTORS=1` |
-| [features/agents.codex/codex-rules.md](features/agents.codex/codex-rules.md) | Codex's own rules: the delegation policy, reading `.claude/rules` itself, the shared skills; joined after every agent's rules into `~/.codex/AGENTS.md` |
+| [features/agents.codex/codex-rules.md](features/agents.codex/codex-rules.md) | Codex's own rules: the delegation policy, reading what Codex does not load (a shadowed CLAUDE.md, `@` imports, `.claude/rules`) itself, the shared skills; joined after every agent's rules into `~/.codex/AGENTS.md` |
 | [features/agents.rules/home/.claude/CLAUDE.md](features/agents.rules/home/.claude/CLAUDE.md) | The rules every coding agent follows: Claude Code's `~/.claude/CLAUDE.md` and the start of Codex's `~/.codex/AGENTS.md` |
 | [features/agents.claude/home/.claude/rules/claude-code.md](features/agents.claude/home/.claude/rules/claude-code.md) | Claude Code's own rules, which Codex doesn't get |
 | [bin/stable-exec](bin/stable-exec) | Refresh a verified Homebrew copy under `~/.local/libexec/<tool>-stable`, then execute it |
@@ -209,6 +210,8 @@ respect `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`.
 | [bin/check-private-names](bin/check-private-names) | Fail when a tracked line names something an overlay keeps private (its `denylist.txt`); sync runs the same check before publishing |
 | [features/macos.spotlight/home/.local/bin/spotlight-exclusions](features/macos.spotlight/home/.local/bin/spotlight-exclusions) | Add the folders in `~/.config/spotlight/exclusions` to Spotlight's Search Privacy list; `check` reports drift, `list`, `remove` |
 | [features/browser.passkeys-off/home/.local/bin/passkeys-off](features/browser.passkeys-off/home/.local/bin/passkeys-off) | Write the Firefox passkey prefs into every profile's `user.js`; `check` reports each Firefox and Chromium profile and the by-hand 1Password and Passwords settings |
+| [features/browser.stopthemadness/home/.local/bin/stopthemadness-setup](features/browser.stopthemadness/home/.local/bin/stopthemadness-setup) | `stopthemadness-setup brave` or `chrome` (`--check` to verify only): load the App Store app's bundled Chromium extension into the last-used profile through the browser's own installer, and verify it persisted |
+| [bin/stopthemadness-firefox](bin/stopthemadness-firefox) | `apply`, `check`, `teardown` hooks for `browser.stopthemadness`: the current user's Firefox policy that installs the App Store app's signed add-on |
 | [features/tool.muxy/home/.local/bin/muxy](features/tool.muxy/home/.local/bin/muxy) | Run the `muxy` inside the installed Muxy app (`DOTFILES_MUXY_APP`, else `~/Applications`, else `/Applications`); what Muxy on another Mac starts over SSH |
 | [features/tool.muxy/home/.local/bin/muxy-reconcile](features/tool.muxy/home/.local/bin/muxy-reconcile) | Bring Muxy's `[[servers]]` in step with `~/.config/muxy/servers.d/*.toml`, leaving out this Mac; logs the change and writes nothing while `muxy.reconcile` is `report` (`--mode` for one run) |
 | [bin/gpg-agent-supervisor](bin/gpg-agent-supervisor) | Start gpg-agent in the GUI login and replace any agent started elsewhere every `GPG_AGENT_SUPERVISOR_SECONDS` (10) |

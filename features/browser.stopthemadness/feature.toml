@@ -1,0 +1,19 @@
+id = "browser.stopthemadness"
+description = "Install the bundled StopTheMadness Pro Firefox extension and connect the Firefox and Chromium extensions to the Mac app"
+category = "browser"
+platforms = ["darwin"]
+requires = ["brew.mas"]
+
+[provides]
+link = [".local/bin/stopthemadness-setup", ".local/share/stopthemadness/install.applescript"]
+copy = [
+  "Library/Application Support/Google/Chrome/NativeMessagingHosts/com.underpassapp.stopthemadnesspro.json",
+  "Library/Application Support/Mozilla/NativeMessagingHosts/com.underpassapp.stopthemadnesspro.json",
+]
+
+[hooks]
+apply = "hooks/apply"
+teardown = "hooks/teardown"
+
+[check]
+script = "hooks/check"

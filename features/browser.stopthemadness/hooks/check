@@ -1,0 +1,2 @@
+#!/bin/sh
+exec "$DOTFILES_DIR/bin/stopthemadness-firefox" check

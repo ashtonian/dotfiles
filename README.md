@@ -562,10 +562,30 @@ include. So an edit belongs in a source file. The next apply replaces anything
 written into `~/.codex/AGENTS.md`, and a hand-written file at that path stays
 in place, reported as in the way, until it is removed.
 
-Codex 0.172 includes the whole global file in every session: a 49 KB
-`AGENTS.md` came through `codex debug prompt-input` intact. Its
-`project_doc_max_bytes` limit applies to a repository's own AGENTS.md files.
-On a Mac with the personal and client overlays the rendered file is 43 KB.
+An overlay's rules file is also where its context restricts a repository.
+Agents may read, clone and build a restricted repository; the rule names it
+and says which changes need the user's explicit permission each time, such as
+branches, commits, pushes, pull requests, issues, comments, releases and tags.
+Both harnesses load the file in every session on the machines of that context,
+and the repository's name stays in the overlay, out of this repository.
+
+Codex includes the whole global file in every session: a 49 KB `AGENTS.md`
+came through `codex debug prompt-input` intact on 0.172, and 0.174 reads it
+without a size limit. Its `project_doc_max_bytes` limit (32 KiB) applies to a
+repository's own instruction files; above it Codex prints a warning that counts
+the global file too, and loads it all.
+
+A repository's own rules reach the two harnesses differently. Claude Code
+loads each CLAUDE.md from the repository root down to the working directory,
+the files their `@path` lines import, and `.claude/rules/*.md`. Codex loads
+AGENTS.md from the same directories, and where a directory has none, its
+CLAUDE.md: `agents.codex.bash` sets `project_doc_fallback_filenames =
+["CLAUDE.md"]` in `/etc/codex/config.toml`. Codex takes one file per
+directory, so a CLAUDE.md beside an AGENTS.md is not loaded, and it neither
+follows `@path` imports nor reads `.claude/rules`. `codex-rules.md` tells it
+to read those itself. To see what a session gets, run
+`codex debug prompt-input` in the repository: project files follow the global
+rules after a `--- project-doc ---` line.
 
 ### Subagents and the delegation policy
 
@@ -664,7 +684,7 @@ hand.
 | File | Effect |
 | ---- | ------ |
 | `/Library/Application Support/ClaudeCode/managed-settings.d/50-dotfiles.json` (`/etc/claude-code/...` on Linux) | Sets `CLAUDE_CODE_SHELL` to Homebrew bash, and `"attribution": false`, which hides Claude Code's commit trailer, PR line and session link (Claude Code 2.1.281 or later). Managed settings outrank user and project settings, a CLAUDE.md rule cannot override their attribution, and `env` merges per variable. Its `SessionStart` hook prints the delegation policy (see [Subagents and the delegation policy](#subagents-and-the-delegation-policy)); managed hooks run beside the user's own, and `disableAllHooks` outside managed settings cannot turn them off |
-| `/etc/codex/config.toml` | Codex's system config layer: turns shell snapshots off and sets `AGENT_SHELL` in every command shell. Codex always starts the passwd login shell (`zsh -lc <command>`), and `~/.zshenv` hands a marked command to bash. It also registers the delegation policy's managed `SessionStart` hook |
+| `/etc/codex/config.toml` | Codex's system config layer: turns shell snapshots off and sets `AGENT_SHELL` in every command shell. Codex always starts the passwd login shell (`zsh -lc <command>`), and `~/.zshenv` hands a marked command to bash. It also registers the delegation policy's managed `SessionStart` hook, and sets `project_doc_fallback_filenames = ["CLAUDE.md"]` so a repository without an AGENTS.md gives Codex its CLAUDE.md (see Agent rules, above) |
 
 `dotfiles-agents` never overwrites a file it did not write (exit 73), and
 `~/.codex/config.toml` can still override any Codex key for one user (hooks
