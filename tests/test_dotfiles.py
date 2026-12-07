@@ -2016,6 +2016,15 @@ else:
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(p.stdout.count(': function'), len(launchers.split()), p.stdout)
 
+    def test_claude_code_and_codex_read_one_copy_of_each_shared_skill(self):
+        self.converge('base,dev')
+        claude = self.home / '.claude/skills/domain-research'
+        codex = self.home / '.codex/skills/domain-research'
+        self.assertTrue((claude / 'SKILL.md').is_symlink(), 'linked file by file')
+        self.assertTrue(codex.is_symlink(), 'one link to the folder')
+        self.assertTrue((codex / 'SKILL.md').samefile(claude / 'SKILL.md'))
+        self.assertTrue((codex / 'agents/openai.yaml').samefile(claude / 'agents/openai.yaml'))
+
     def test_a_host_profile_sets_its_values(self):
         self.converge('base,dev,desktop,studio')
         env = (self.home / '.config/dotfiles/generated/env.sh').read_text()

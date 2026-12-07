@@ -323,7 +323,7 @@ removed.
 | Profile | Enables |
 | ------- | ------- |
 | `base` | Shared environment and zsh, git, ssh, gh/atuin/htop/colorls/mise settings, command-line packages, Spotlight exclusions (macOS) |
-| `dev` | Development apps, VS Code extensions, Go tools, Claude Code and MCP configs, Claude Code's Dracula theme |
+| `dev` | Development apps, VS Code extensions, Go tools, Claude Code and MCP configs, the skills Claude Code and Codex share, Claude Code's Dracula theme |
 | `desktop` | Desktop and App Store apps (`brew.apps`, `brew.mas`), personal ones (`brew.desktop`: games, media, messaging, VPN; `brew.mas.personal`), OrbStack under its personal licence (`brew.dev-apps.personal`), the home cluster's command-line tools (`brew.homelab`), the RescueTime and WakaTime trackers, OpenCode and the agent telemetry collector (both reach the home cluster), the Mackup config, passkey prompts turned off (`browser.passkeys-off`), the Karabiner mouse mapping (`tool.karabiner`), Muxy with its shared settings (Dracula, FiraCode Nerd Font at 14), its command line tool and the other Macs as its remote servers |
 | `server` | Nothing yet; power, remote login and firewall settings arrive with `config.sh`'s migration |
 | `work` | A client's own machine, after `base` and `dev`: this repository is receive-only (`sync.publish`), `~/.sync` is left alone (`sync.aux_repos`) and Claude Code and Codex run without remote control (`claude.remote_control`, `codex.remote_control`). It installs no applications: the client's overlay lists them. See [Client machines](docs/OPERATIONS.md#client-machines) |
@@ -732,6 +732,32 @@ each finishes. Drive it from the terminal and a browser at once:
 
 Setup, configuration, the `delegate_*` tools, operations and security:
 [features/agents.opencode/README.md](features/agents.opencode/README.md).
+
+### Shared skills
+
+`agents.skills` (dev profile) installs the skills both Claude Code and Codex
+load that name nothing private. Each skill's files link into
+`~/.claude/skills/<name>/`; `~/.codex/skills/<name>` is a single link to that
+folder, so the two harnesses read one `SKILL.md`. Skills that name a context's
+repositories, such as `review`, live in that context's overlay instead.
+
+| Skill | Invoke | What it does |
+| ----- | ------ | ------------ |
+| `domain-research` | `/domain-research <domain> [focus areas]` in Claude Code, `$domain-research` in Codex | Researches a technical domain across standards, papers and implementations and writes a cited Markdown reference: concepts, the dimensions they vary along, term-by-term mapping matrices, semantic distinctions and open questions |
+
+`domain-research` runs only when invoked by name. Claude Code keeps its
+description out of the model's context (`disable-model-invocation: true`), so
+sessions that do not use it carry none of it; Codex never picks it on its own
+(`policy.allow_implicit_invocation: false` in `agents/openai.yaml`).
+The document goes where the current repository keeps research or design
+documents; the skill asks where to save it when there is no such place and
+never commits or publishes it unasked.
+
+If `/domain-research` is missing from Claude Code's `/` menu, check that
+`~/.claude/skills/domain-research/SKILL.md` exists and links into the dotfiles
+checkout (`dotfiles status` lists `agents.skills`), then start a new session.
+In Codex, check that `~/.codex/skills/domain-research` resolves to the same
+folder.
 
 ### Agent MCP servers
 

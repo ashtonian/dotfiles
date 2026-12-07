@@ -12,6 +12,8 @@ enable = [
   "agents.claude.bash",
   "agents.claude.theme",
   "agents.agent-mcp",
+  # Skills both harnesses load, such as domain-research.
+  "agents.skills",
   # The Codex app-server.
   "agents.codex",
   "agents.codex.bash",
