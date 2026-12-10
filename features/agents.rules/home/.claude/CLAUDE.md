@@ -177,7 +177,7 @@ Tested with `helm template` and on a kind cluster with the default, `sizeLimit: 
 - Never put personal reminders, asides, or working notes in documentation.
 - Full template: `~/.claude/references/doc-standards.md`
 - Plans and specs live in the repository they concern, in its established format and place; personal, site-specific or sensitive detail goes in the private repository where there is one. Publish to an external destination, such as a hosted page or doc, only when I ask.
-- Interim findings go in the plan or spec. A README changes once per unit of work, after its tests meet the acceptance criteria, in the same PR as the code.
+- **Docs change once, at the end of each unit of work.** Write the plan or spec once, before the work, and change it again only when the plan itself changes. Progress, interim findings and what is left go in the PR description, or the issue where the repository keeps status, edited as the work moves. READMEs, RFCs, ledgers, inventories and other committed docs change in one pass after the code meets its acceptance criteria and before it merges, in the same PR; don't edit them commit by commit while planning and implementing. Records a repository coordinates through, such as a claimed ledger row, stay current as its rules say.
 - A repository's agent rules and style guides (CLAUDE.md, AGENTS.md, `.claude/rules`) are canonical: follow them where they are, never copy their rules elsewhere, and change one only when I ask.
 
 ## Configuration
@@ -222,6 +222,13 @@ Tested with `helm template` and on a kind cluster with the default, `sizeLimit: 
 - Prefer CI for full validation; locally run what CI cannot plus focused checks. `gate-lock status` shows both lanes' holders, cores and queues.
 - Never copy, vendor, patch or run another copy of the lock, and never remove its files by hand. Lock changes land in the lock's own repository and reach every agent through its `install.sh`. A retained admission is recovered with `gate-lock recover <receipt>`; the lock's README covers operations.
 - The `gate-lock` skill covers the rest: deadlines and supervision, batching work while queued, exit statuses and recovery. Read it before gated work.
+
+## Working copies — one gitstead replica per agent
+
+- **Work only in your own copy.** A session in a gitstead workspace runs in a replica of its own, under its lease: `gitstead ws where` prints the workspace and your agent. Edit, build, commit and push there. Never clone, add a worktree or check out a branch beside it in the workspace's folder, and never change another replica.
+- **A second copy is a claim.** When the work needs another independent copy, such as a subagent that edits code or a parallel branch, `gitstead ws claim --label <what>` prints the path of a replica that starts fresh at the base on its own branch and is held until your session ends. Take its work in (`git fetch <path> <branch>`, then merge or cherry-pick, or push its branch), then run `gitstead ws release <path>`. In Claude Code, an Agent call with `isolation: "worktree"` claims one through the worktree hook; release it the same way once you have its work, since Claude Code doesn't when the subagent ends. Read-only subagents need no copy.
+- **At the ceiling, stop.** A claim past the workspace's `max_agents` fails and names what holds each replica. Release the claims you are done with, or tell me; never work around it with a clone.
+- **No replica, no edits in the workspace.** When `gitstead ws where` names a workspace but no agent, you are in its own folder with no replica and cannot claim one: tell me, and don't clone there. A replica with unfinished work that no session holds is its last agent's; leave it alone.
 
 ## macOS local network access
 
