@@ -3058,6 +3058,90 @@ class CodexLaunchers(Fixture):
         self.assertEqual(argv[:2], ['--remote', f'unix://{home}/dotfiles-app-server.sock'])
 
 
+class GitsteadRouting(Fixture):
+    """The agent launchers started in a gitstead workspace go through gitstead ws run (tool.gitstead)."""
+
+    def setUp(self):
+        super().setUp()
+        self.work = self.path / 'work/app'
+        self.work.mkdir(parents=True)
+        self.out = self.path / 'out'
+        self.out.mkdir()
+        self.cli('claude', f'printf "%s\\n" "$@" > {self.out}/claude')
+        self.cli('codex', f'printf "%s\\n" "$@" > {self.out}/codex')
+        # Each call's arguments, one a line, then a line of its own to end it.
+        self.cli('gitstead', f'printf "%s\\n" "$@" @@ >> {self.out}/gitstead\n'
+                             '[ "$1 $2" = "ws where" ] && exit "${WHERE_EXIT:-0}"\nexit 0')
+        self.env.update(HOME=str(self.path))
+        for name in ('GITSTEAD_RUN', 'GITSTEAD_WORKSPACE', 'GITSTEAD_AGENT', 'DOTFILES_GITSTEAD_ROUTE_AGENTS',
+                     'CODEX_HOME'):
+            self.env.pop(name, None)
+
+    def launch(self, launcher, *args, **env):
+        fragments = ''.join(f'source {FEATURES / feature / "zshrc.zsh"}; '
+                            for feature in ('tool.gitstead', 'agents.claude', 'agents.codex'))
+        p = subprocess.run(['/bin/zsh', '-fc', fragments + '"$@"', 'test', launcher, *args], cwd=self.work,
+                           env=dict(self.env, **env), capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        calls = self.out / 'gitstead'
+        lines = calls.read_text().splitlines() if calls.exists() else []
+        gitstead, call = [], []
+        for line in lines:
+            if line == '@@':
+                gitstead.append(call)
+                call = []
+                continue
+            call.append(line)
+        return gitstead
+
+    def started(self, agent):
+        file = self.out / agent
+        return file.read_text().splitlines() if file.exists() else None
+
+    def test_a_launch_in_a_workspace_runs_through_ws_run(self):
+        calls = self.launch('claudemore', 'two words', '--resume', 'x')
+        self.assertEqual(calls, [['ws', 'where'], ['ws', 'run', '--no-shell', '--command',
+                                                   "claudemore 'two words' --resume x"]])
+        self.assertIsNone(self.started('claude'), 'ws run starts the launcher in the replica, not here')
+        calls = self.launch('claudemax')
+        self.assertEqual(calls[-1], ['ws', 'run', '--no-shell', '--command', 'claudemax'])
+
+    def test_codex_launches_route_the_same_way(self):
+        calls = self.launch('gptmore', 'resume', '--last')
+        self.assertEqual(calls[-1], ['ws', 'run', '--no-shell', '--command', 'gptmore resume --last'])
+        self.assertIsNone(self.started('codex'))
+
+    def test_outside_a_workspace_the_launcher_starts_here(self):
+        calls = self.launch('claudemore', 'x', WHERE_EXIT='1')
+        self.assertEqual(calls, [['ws', 'where']])
+        argv = self.started('claude')
+        self.assertEqual(argv[-1], 'x')
+        self.assertNotIn('--settings', argv, 'worktree hooks only inside a run')
+
+    def test_the_setting_turns_routing_off(self):
+        calls = self.launch('claudemore', DOTFILES_GITSTEAD_ROUTE_AGENTS='false')
+        self.assertEqual(calls, [])
+        self.assertIsNotNone(self.started('claude'))
+
+    def test_inside_a_run_claude_claims_its_worktrees_from_gitstead(self):
+        calls = self.launch('claudemore', 'x', GITSTEAD_RUN='4242', GITSTEAD_WORKSPACE='app', GITSTEAD_AGENT='agent-2')
+        self.assertEqual(calls, [], "a run's agent command starts where it is")
+        argv = self.started('claude')
+        self.assertRegex(argv[argv.index('--name') + 1], r'^app-agent-2@.+-1$')
+        hooks = json.loads(argv[argv.index('--settings') + 1])['hooks']
+        self.assertEqual(hooks['WorktreeCreate'][0]['hooks'][0]['command'],
+                         'gitstead ws claim --hook claude-worktree-create')
+        self.assertEqual(hooks['WorktreeRemove'][0]['hooks'][0]['command'],
+                         'gitstead ws release --hook claude-worktree-remove')
+        self.assertEqual(argv[-1], 'x', 'arguments still pass through last')
+
+    def test_the_shell_a_run_leaves_routes_again(self):
+        # GITSTEAD_AGENT without GITSTEAD_RUN: the shell left after a run,
+        # whose lease is released; a new agent there takes it again.
+        calls = self.launch('claudemore', GITSTEAD_WORKSPACE='app', GITSTEAD_AGENT='agent-2')
+        self.assertEqual(calls[-1], ['ws', 'run', '--no-shell', '--command', 'claudemore'])
+
+
 class CodexAppServer(Fixture):
     """bin/codex-app-server, run beside a stub stable-exec that records its arguments."""
 

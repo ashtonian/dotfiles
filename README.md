@@ -522,6 +522,10 @@ leftover cask: `brew uninstall --cask claude-code`.
 | `claudemore [args...]` | `opus[1m]` | `xhigh` | Names the session, enables Remote Control, and skips Claude permission checks. Leaves out the claude.ai connectors (`ENABLE_CLAUDEAI_MCP_SERVERS=false`) unless the launch sets `CLAUDE_CONNECTORS=1`, and appends the delegation policy (`--append-system-prompt-file ~/.config/agent-delegation/policy.md`). Started on a drive under `/Volumes`, the session keeps its scratch and its commands' caches on that drive (`CLAUDE_CODE_TMPDIR`, `DOTFILES_CACHE_HOME`; docs/OPERATIONS.md) |
 | `claudemax [args...]` | `fable[1m]` | `xhigh` | Same behavior with the Fable alias |
 
+Started in a gitstead workspace's folder or one of its replicas, each launcher
+starts through `gitstead ws run` instead, so the session gets a replica of its
+own ([Agent workspaces](#agent-workspaces-and-fleets-gitstead)).
+
 The model and effort defaults are listed above. The launchers forward additional
 arguments. Both GPT launchers require the local Codex app
 server to be running on its dedicated Unix socket: the
@@ -718,6 +722,20 @@ keeps them; gitstead merges the files into one config. Fleet
 sessions run `claudemore` or `claudemax`, which leave the claude.ai connectors
 out of every launch, so gitstead's agent profiles need no
 `ENABLE_CLAUDEAI_MCP_SERVERS` of their own.
+
+Every agent works in a replica of its own. A launcher (`claudemore`,
+`claudemax`, `gptmore`, `gptmax`) started in a workspace's folder, as a Muxy
+project's terminal is, runs through `gitstead ws run`, which claims the first
+free replica with no unfinished work, or makes the next one, up to the shared
+`workspace_defaults.max_agents: 12`; past that it refuses and names what holds
+each replica. Started in a replica, it runs there under that replica's lease,
+and is refused while another session runs in it. Inside a run, `claudemore`
+and `claudemax` pass Claude Code `WorktreeCreate` and `WorktreeRemove` hooks
+(`--settings`), so a subagent's `isolation: "worktree"` and `--worktree` get a
+replica claimed from gitstead, counted against the same ceiling and released
+when the session ends or by `gitstead ws release <path>`. Codex has no such
+hooks; its agents claim one with `gitstead ws claim` by rule. Setting
+`gitstead.route_agents = false` starts the launchers where they are.
 
 ### Coordinator (OpenCode)
 
