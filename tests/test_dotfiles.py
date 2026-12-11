@@ -375,7 +375,7 @@ exit 0""")
         sync.write_text('#!/bin/sh\nprintf "sync.sh %s\\n" "$*" >> "$DOTFILES_TEST_AUDIT"\n')
         sync.chmod(0o755)
         self.cli('brew', 'printf "brew %s\\n" "$*" >> "$DOTFILES_TEST_AUDIT"\nexit 1')
-        for tool in ('git', 'zsh'):
+        for tool in ('git', 'zsh', 'uv'):
             self.cli(tool, f'printf "{tool} %s\\n" "$*" >> "$DOTFILES_TEST_AUDIT"')
         self.env.update(HOME=str(home), DOTFILES_TEST_AUDIT=str(audit), XDG_DATA_HOME=str(home / '.local/share'))
         self.env.pop('DOTFILES_MISE_CANARY', None)  # not the canary: the Go stage has nothing to do
@@ -383,9 +383,37 @@ exit 0""")
                            env=self.env, capture_output=True, text=True, timeout=60, start_new_session=True)
         self.assertEqual(p.returncode, 1, p.stderr)
         steps = audit.read_text()
+        self.assertIn('uv tool upgrade --all', steps)
         self.assertIn('zsh -ic zinit update --all --quiet', steps)
         self.assertIn('sync.sh sync', steps)
         self.assertIn('failed stages: brew\n', p.stderr)
+
+    def update_uv(self, **env):
+        """`dotfiles-update.sh --quiet --uv`, returning the run and its log."""
+        p = subprocess.run(['/bin/bash', str(ROOT / 'bin/dotfiles-update.sh'), '--quiet', '--uv'],
+                           env=dict(self.env, **env), capture_output=True, text=True, timeout=60,
+                           start_new_session=True)
+        log = (self.path / 'logs/update.log').read_text()
+        return p, log
+
+    def test_uv_stage_upgrades_every_tool_and_fails_when_uv_does(self):
+        audit = self.path / 'uv-audit'
+        self.env['DOTFILES_TEST_AUDIT'] = str(audit)
+        self.cli('uv', 'printf "%s\\n" "$*" >> "$DOTFILES_TEST_AUDIT"\nexit "${DOTFILES_TEST_UV_EXIT:-0}"')
+        p, log = self.update_uv()
+        self.assertEqual(p.returncode, 0, p.stderr + log)
+        self.assertEqual(p.stdout, '')
+        self.assertEqual(audit.read_text(), 'tool upgrade --all\n')
+        self.assertIn('uv tools update complete', log)
+        p, log = self.update_uv(DOTFILES_TEST_UV_EXIT='2')
+        self.assertEqual(p.returncode, 1)
+        self.assertIn('uv tool upgrade --all failed', p.stderr)
+
+    def test_uv_stage_without_uv_has_nothing_to_do(self):
+        # No uv anywhere on PATH, as on a machine whose features never installed it.
+        p, log = self.update_uv(PATH=os.pathsep.join([str(self.bin), '/usr/bin', '/bin']))
+        self.assertEqual(p.returncode, 0, p.stderr + log)
+        self.assertIn('uv is not installed, so there are no uv tools to update', log)
 
     def test_atuin_keeps_history_keys_after_fzf_loads(self):
         fzf = shutil.which('fzf')

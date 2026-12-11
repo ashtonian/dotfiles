@@ -4,8 +4,9 @@
 #===============================================================================
 #
 # DESCRIPTION:
-#   Updates Homebrew packages, the Go pin (on the canary machine) and Zinit
-#   plugins, then syncs dotfiles, which installs what mise's configuration names.
+#   Updates Homebrew packages, uv tools, the Go pin (on the canary machine) and
+#   Zinit plugins, then syncs dotfiles, which installs what mise's configuration
+#   names.
 #   Each stage runs whatever the others did and reports its own result; the run
 #   fails when any stage failed. Upgrades that need root are left for a
 #   terminal, with a warning, when the run cannot ask for a password.
@@ -19,6 +20,7 @@
 #
 # OPTIONS:
 #   --brew      Update Homebrew only
+#   --uv        Upgrade uv tools only
 #   --go        Move the Go pin to its minor's newest patch only (mise.canary)
 #   --zinit     Update Zinit plugins only
 #   --sync      Sync dotfiles only
@@ -193,6 +195,23 @@ update_brew() {
     log "Homebrew update complete"
 }
 
+# uv installs each tool (uv tool install) into an environment of its own that
+# neither Homebrew nor mise upgrades. Each moves to its newest release within
+# the version constraints it was installed with.
+update_uv_tools() {
+    log "=== Updating uv tools ==="
+    if ! command -v uv >/dev/null; then
+        log "uv is not installed, so there are no uv tools to update"
+        return 0
+    fi
+    log "Running uv tool upgrade --all..."
+    if ! run_command uv tool upgrade --all; then
+        log_error "uv tool upgrade --all failed; see $LOG_FILE"
+        return 1
+    fi
+    log "uv tools update complete"
+}
+
 # The Go release every machine builds with is pinned in the tracked mise
 # config. On the canary machine (setting mise.canary), move the pin to the
 # newest patch of its minor: install it, check that it runs, and commit the one
@@ -324,6 +343,7 @@ update_all() {
     # Each stage runs whatever the others did; the run fails if any did.
     local failed=()
     without_sync_lock update_brew || failed+=(brew)
+    without_sync_lock update_uv_tools || failed+=(uv)
     without_sync_lock update_go_pin || failed+=(go)
     without_sync_lock update_zinit || failed+=(zinit)
     sync_dotfiles || failed+=(sync)
@@ -376,6 +396,7 @@ main() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --brew)     action="brew"; shift ;;
+            --uv)       action="uv"; shift ;;
             --go)       action="go"; shift ;;
             --zinit)    action="zinit"; shift ;;
             --sync)     action="sync"; shift ;;
@@ -392,6 +413,7 @@ main() {
     # descriptor, except sync, which runs inside it.
     case "$action" in
         brew)   without_sync_lock update_brew ;;
+        uv)     without_sync_lock update_uv_tools ;;
         go)     without_sync_lock update_go_pin ;;
         zinit)  without_sync_lock update_zinit ;;
         sync)   sync_dotfiles ;;
