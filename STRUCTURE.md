@@ -77,7 +77,7 @@ A feature's `hooks/` holds the scripts its `[hooks]` and `[check]` tables name
 | `browser.stopthemadness` | opt-in | darwin | [StopTheMadness Pro](features/browser.stopthemadness/README.md) for Firefox (a user policy for the App Store app's signed add-on) and Brave and Chrome (native messaging hosts, `~/.local/bin/stopthemadness-setup`); requires `brew.mas` |
 | `brew.activity-trackers` | desktop | darwin | Brewfile: 1 brew, 1 cask, 2 vscode |
 | `brew.apps` | desktop | darwin | Brewfile: 26 cask |
-| `brew.base` | base | darwin, linux | Brewfile: 5 tap, 89 brew |
+| `brew.base` | base | darwin, linux | Brewfile: 5 tap, 90 brew |
 | `brew.desktop` | desktop | darwin | Brewfile: 1 tap, 1 brew, 7 cask (personal) |
 | `brew.dev-apps` | dev | darwin | Brewfile: 9 cask |
 | `brew.dev-apps.personal` | desktop | darwin | Brewfile: 1 cask (OrbStack: personal licence) |

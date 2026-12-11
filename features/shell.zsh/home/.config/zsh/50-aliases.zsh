@@ -63,6 +63,9 @@ if [[ "${ZSH_REAL_SESSION:-0}" == 1 ]] && command -v zoxide &>/dev/null; then
     alias zi='cdi'   # interactive picker
     alias j='cd'     # autojump muscle memory
     alias ji='cdi'
+    # cd and cdi are the canonical commands; without this, zsh-you-should-use
+    # answers every `cd` with "You should use: j".
+    YSU_IGNORED_ALIASES+=(z zi j ji)
 fi
 
 #=============================================================================

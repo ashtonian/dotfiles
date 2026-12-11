@@ -86,6 +86,7 @@ brew = [
   "ssh-copy-id",
   "swagger-codegen",
   "telnet",
+  "terraform-docs",
   "tlrc",
   "tmux",
   "vcpkg",
