@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -695,6 +696,138 @@ esac''')
         time.sleep(0.5)
         self.assertNotEqual(subprocess.run(['kill', '-0', str(pid)], capture_output=True).returncode, 0,
                             'what the installer started is stopped with it')
+
+    def github_mcp_home(self, name):
+        """A home for sync_github_mcp, with the agent-mcp launcher it registers,
+        and a function returning the agent CLI calls made from it."""
+        home = self.path / name
+        (home / '.local/bin').mkdir(parents=True)
+        launcher = home / '.local/bin/agent-mcp'
+        launcher.write_text('#!/bin/sh\n')
+        launcher.chmod(0o755)
+        audit = self.path / f'{name}-audit'
+        self.env.update(HOME=str(home), HOMEBREW_PREFIX=str(self.path / 'no-homebrew'),
+                        DOTFILES_TEST_AUDIT=str(audit))
+        self.env.pop('CLAUDE_CONFIG_DIR', None)
+        return home, lambda: audit.read_text().splitlines() if audit.exists() else []
+
+    def agent_cli(self, home, name, code=''):
+        """A stand-in agent CLI that records its arguments. It goes in HOME's
+        ~/.local/bin, which sync_github_mcp puts ahead of Homebrew's, so no test
+        reaches a real claude or codex."""
+        file = home / '.local/bin' / name
+        file.write_text(f'#!/bin/sh\nprintf "{name} %s\\n" "$*" >> "$DOTFILES_TEST_AUDIT"\n{code}\n')
+        file.chmod(0o755)
+
+    def test_github_mcp_is_registered_only_with_the_clients_missing_it(self):
+        for case in ('missing', 'managed', 'custom'):
+            with self.subTest(case):
+                home, calls = self.github_mcp_home(case)
+                launcher = str(home / '.local/bin/agent-mcp')
+                servers = {
+                    'missing': [],
+                    'managed': [{'name': 'github', 'transport': {'command': launcher, 'args': ['github']}}],
+                    'custom': [{'name': 'github', 'transport': {'command': '/elsewhere/mcp', 'args': []}}],
+                }[case]
+                self.agent_cli(home, 'claude')
+                self.agent_cli(home, 'codex', f'''case "$*" in "mcp list --json") printf '%s' '{json.dumps(servers)}' ;; esac''')
+                p = self.bash('sync_github_mcp')
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                server = json.dumps({'type': 'http', 'url': 'https://api.githubcopilot.com/mcp/',
+                                     'headers': {'X-MCP-Readonly': 'true'},
+                                     'headersHelper': str(home / '.claude/mcp/github-headers.sh')},
+                                    separators=(',', ':'))
+                expected = [f'claude mcp add-json --scope user github {server}', 'codex mcp list --json']
+                if case == 'missing':
+                    expected.append(f'codex mcp add github -- {launcher} github')
+                self.assertEqual(calls(), expected)
+                if case == 'custom':
+                    self.assertIn('keeping the existing Codex user MCP server named github', p.stdout)
+
+    def test_a_hung_agent_cli_is_stopped_at_its_deadline(self):
+        home, calls = self.github_mcp_home('hung')
+        child = self.path / 'child.pid'
+        self.agent_cli(home, 'claude')
+        # Like a launch stuck in the loader while Homebrew replaces the binary.
+        self.agent_cli(home, 'codex', f'sleep 300 & echo $! > {child}; wait')
+        self.env['SYNC_AGENT_CLI_TIMEOUT'] = '2'
+        p = self.bash('sync_github_mcp')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('codex mcp list did not answer within 2s and was stopped', p.stderr)
+        self.assertEqual(calls()[1], 'codex mcp list --json')
+        self.assertTrue(calls()[0].startswith('claude mcp add-json'), 'claude registers before codex hangs')
+        pid = int(child.read_text())
+        self.addCleanup(lambda: subprocess.run(['kill', str(pid)], capture_output=True))
+        time.sleep(0.5)
+        self.assertNotEqual(subprocess.run(['kill', '-0', str(pid)], capture_output=True).returncode, 0,
+                            'what the CLI started is stopped with it')
+
+    def hanging_curl(self):
+        """A curl that never returns, so a sync hangs at its first step, the
+        connectivity check; the file it returns gets the pid of its child."""
+        child = self.path / 'child.pid'
+        self.cli('curl', f'sleep 300 & echo $! > {child}; wait')
+        return child
+
+    def assert_stopped(self, child):
+        pid = int(child.read_text())
+        self.addCleanup(lambda: subprocess.run(['kill', str(pid)], capture_output=True))
+        # A supervisor stopped by a signal stops its group at its next poll, within a second.
+        for _ in range(50):
+            if subprocess.run(['kill', '-0', str(pid)], capture_output=True).returncode != 0:
+                break
+            time.sleep(0.1)
+        self.assertNotEqual(subprocess.run(['kill', '-0', str(pid)], capture_output=True).returncode, 0,
+                            'what the step started is stopped with it')
+
+    def assert_stopped_and_unlocked(self, child):
+        self.assert_stopped(child)
+        q = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'check'], env=self.env,
+                           capture_output=True, text=True, timeout=30)
+        self.assertIn('lock is available', q.stdout)
+
+    def test_a_build_that_hangs_is_stopped_at_its_deadline(self):
+        child = self.path / 'child.pid'
+        # Like Go waiting on a macOS privacy prompt that nobody sees under launchd.
+        self.cli('go', f'sleep 300 & echo $! > {child}; wait')
+        engine = self.path / 'engine/dotfiles'
+        self.env.update(DOTFILES_BIN=str(engine), SYNC_BUILD_TIMEOUT='2')
+        p = self.bash('build_engine')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('go build did not finish within 2s and was stopped', p.stdout)
+        self.assertIn(f'Building {engine} failed', p.stdout)
+        self.assertFalse(Path(f'{engine}.tmp').exists())
+        self.assert_stopped(child)
+
+    def test_a_run_that_hangs_is_stopped_at_its_deadline_and_frees_the_lock(self):
+        child = self.hanging_curl()
+        p = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'sync'], env=dict(self.env, SYNC_RUN_TIMEOUT='2'),
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 124, p.stdout + p.stderr)
+        self.assertIn('the run did not finish within 2s and was stopped with everything it started', p.stdout)
+        self.assert_stopped_and_unlocked(child)
+
+    def test_stopping_a_run_stops_what_it_started(self):
+        child = self.hanging_curl()
+        p = subprocess.Popen(['/bin/bash', str(ROOT / 'sync.sh'), 'sync'], env=self.env,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(lambda: p.poll() is None and p.kill())
+        for _ in range(200):
+            if child.exists() and child.read_text().strip():
+                break
+            time.sleep(0.1)
+        # launchd stops a job by signalling its process group, as Ctrl-C does a terminal's.
+        os.killpg(p.pid, signal.SIGTERM)
+        p.wait(timeout=30)
+        self.assert_stopped_and_unlocked(child)
+
+    def test_a_malformed_deadline_is_refused(self):
+        for name in ('SYNC_RUN_TIMEOUT', 'SYNC_AGENT_CLI_TIMEOUT', 'SYNC_BUILD_TIMEOUT', 'CLAUDE_CODE_INSTALL_TIMEOUT'):
+            with self.subTest(name):
+                p = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'check'], env=dict(self.env, **{name: '2h'}),
+                                   capture_output=True, text=True, timeout=30)
+                self.assertEqual(p.returncode, 1)
+                self.assertIn(f"{name} must be a whole number of seconds, at least 1, not '2h'", p.stdout)
 
     def test_sync_converges_the_telemetry_collector_and_reports_failure(self):
         audit = self.path / 'otel-audit'
