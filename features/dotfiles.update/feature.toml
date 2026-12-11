@@ -1,5 +1,5 @@
 id = "dotfiles.update"
-description = "Fridays 09:00: Homebrew upgrades, the Go pin on the canary, Zinit, then a sync (bin/dotfiles-update.sh)"
+description = "Fridays 09:00: Homebrew upgrades, uv tools, the Go pin on the canary, Zinit, then a sync (bin/dotfiles-update.sh)"
 category = "dotfiles"
 platforms = ["darwin"]
 

@@ -822,9 +822,11 @@ Start with `git -C ~/.dotfiles status` and `logs/sync.log`. Preserve Git state f
 
 - **`The Go pin moves on the canary machine only`.** Expected everywhere but the canary (`mise.canary`). On the canary, the update log names why a newer patch was left: the checkout is off its tracking branch, `conf.d/dotfiles.toml` has uncommitted edits, or the release would not install or run. Fix that and run `dotfiles-update.sh --go`.
 
-- **`Full update finished; failed stages: ...`.** Every stage (Homebrew, the Go pin, Zinit, sync) runs whatever the others did; the run exits 1 when any failed, and `logs/update.log` has each one's `ERROR:` lines. Within Homebrew, update, the formula and cask upgrades, and cleanup each run regardless. Rerun one stage with `dotfiles-update.sh --brew`, `--go`, `--zinit` or `--sync`.
+- **`Full update finished; failed stages: ...`.** Every stage (Homebrew, uv tools, the Go pin, Zinit, sync) runs whatever the others did; the run exits 1 when any failed, and `logs/update.log` has each one's `ERROR:` lines. Within Homebrew, update, the formula and cask upgrades, and cleanup each run regardless. Rerun one stage with `dotfiles-update.sh --brew`, `--uv`, `--go`, `--zinit` or `--sync`.
 
 - **`brew upgrade --formula failed for <name>`.** When one run of `brew upgrade` fails, each item still outdated is retried alone, so the others upgrade. The item's own output is above the line: `Your Xcode (...) is too outdated` means a formula that builds from source needs a newer Xcode or Command Line Tools (update Xcode from the App Store, or `sudo rm -rf /Library/Developer/CommandLineTools && sudo xcode-select --install`); anything else is the item's own error.
+
+- **`uv tool upgrade --all failed`.** The update upgrades every tool installed with `uv tool install` (`uv tool list`) within the version constraints it was installed with. The failing tool's own error is above the line in `logs/update.log`; run `uv tool upgrade <tool>` from a terminal to see it again. A tool whose environment lost its Python (a uv-managed or Homebrew interpreter that was removed) needs `uv tool install --reinstall <tool>`.
 
 - **`WARN: Left <casks> for a terminal: upgrading them needs root`.** Run unattended, upgrades run with `HOMEBREW_NO_SUDO`; an item that fails on it or on a permission error (an app installed root-owned) waits. Run the command the line names from a terminal. Not a failure.
 
