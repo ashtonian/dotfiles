@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Keeps codex current (bin/codex-update): every 5 minutes and at load. At most
+  hourly it checks Homebrew's API for a newer codex cask and upgrades it under
+  the sync lock; every run restarts the com.ashtonian.codex-remote-control
+  app-server onto the installed release once no thread on it is active, or
+  CODEX_UPDATE_FORCE_HOURS (24) after the install regardless. A run with
+  nothing to do writes nothing. PATH starts with Homebrew for brew and python3.
+  dotfiles apply installs it for the agents.codex feature, with $HOME replaced.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.ashtonian.codex-update</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>$HOME/.dotfiles/bin/codex-update</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>StartInterval</key>
+    <integer>300</integer>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>LowPriorityIO</key>
+    <true/>
+    <key>Nice</key>
+    <integer>10</integer>
+    <key>StandardOutPath</key>
+    <string>$HOME/Library/Logs/CodexHomebrew/update.log</string>
+    <key>StandardErrorPath</key>
+    <string>$HOME/Library/Logs/CodexHomebrew/update.err</string>
+</dict>
+</plist>

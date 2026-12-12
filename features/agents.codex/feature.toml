@@ -1,5 +1,5 @@
 id = "agents.codex"
-description = "Codex: ~/.codex/AGENTS.md rendered from every agent's rules and its own, the local app-server, with remote control unless codex.remote_control is false (bin/codex-app-server), and the gptmore and gptmax launchers that connect to it"
+description = "Codex: ~/.codex/AGENTS.md rendered from every agent's rules and its own, the local app-server, with remote control unless codex.remote_control is false (bin/codex-app-server), the gptmore and gptmax launchers that connect to it, and the updater that keeps the codex cask and that server on the latest release (bin/codex-update)"
 category = "agents"
 platforms = ["darwin"]
 # Its sessions get the delegation policy from the managed SessionStart hook
@@ -15,6 +15,11 @@ link_generated = { ".codex/AGENTS.md" = "AGENTS.md" }
 [[provides.launch_agent]]
 plist = "launchagents/com.ashtonian.codex-remote-control.plist"
 # The codex cask (brew.dev-apps).
+when_exists = ["/opt/homebrew/bin/codex"]
+
+# Upgrades the cask hourly and restarts the app-server above onto it.
+[[provides.launch_agent]]
+plist = "launchagents/com.ashtonian.codex-update.plist"
 when_exists = ["/opt/homebrew/bin/codex"]
 
 # A client's machine (the work profile) turns it off, as claude.remote_control.

@@ -16,7 +16,8 @@
 #   System Settings > Privacy & Security > Full Disk Access > "+" > Cmd+Shift+G >
 #   ~/.local/libexec/codex-stable/bin/codex   (run this script once first so it exists)
 #
-# Why a fixed path: see bin/stable-exec.
+# Why a fixed path: see bin/stable-exec. bin/codex-update restarts the service
+# onto each new codex release (LaunchAgent com.ashtonian.codex-update).
 set -euo pipefail
 
 endpoint="unix://${CODEX_HOME:-$HOME/.codex}/dotfiles-app-server.sock"

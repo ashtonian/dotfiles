@@ -70,6 +70,14 @@ relocate the installer or rewrite LaunchAgent templates.
 | `ENABLE_CLAUDEAI_MCP_SERVERS` | `false` or unset | `false` in every session `claudemore`/`claudemax` start without `CLAUDE_CONNECTORS=1` | Claude Code fetches no claude.ai connectors. A running session keeps what it started with |
 | `CODEX_CONNECTORS` | `1` or unset | unset | `gptmore`/`gptmax`: `1` keeps the ChatGPT apps (connectors) for that launch. Otherwise the launcher passes `--disable apps`, which the app-server applies to that session |
 | `CODEX_HOME` | Directory path | `~/.codex` | Codex's config and state directory. `bin/codex-app-server` and the GPT launchers use its `dotfiles-app-server.sock`; a custom value must match in the service and client environments |
+| `CODEX_UPDATE_CHECK_SECONDS` | Whole seconds | `3600` | `bin/codex-update`: how often it reads the codex cask's version from Homebrew's API; a failed read or upgrade waits this long too |
+| `CODEX_UPDATE_FORCE_HOURS` | Hours, 0 or more, decimals allowed | `24` | `bin/codex-update`: how long after a codex release is installed the app-server restart waits for its threads to go idle; after it, the restart cuts active turns. `0` restarts at once |
+| `CODEX_UPDATE_RESTART_WAIT` | Whole seconds | `120` | `bin/codex-update`: how long the restarted app-server has to answer on the installed release before the run fails |
+| `CODEX_UPDATE_TIMEOUT` | Whole seconds, at least 1 | `30` | `bin/codex-update`: the API request, each request to the app-server with its answer, `launchctl kickstart` and `codex-app-server --print-endpoint` |
+| `CODEX_UPDATE_VERIFY_TIMEOUT` | Whole seconds, at least 1 | `600` | `bin/codex-update`: `bin/unquarantine`'s check of a flagged release |
+| `CODEX_UPDATE_BREW_TIMEOUT` | Whole seconds, at least 1 | `1800` | `bin/codex-update`: `brew update`, and then the cask upgrade, each |
+| `CODEX_UPDATE_API_URL` | URL | `https://formulae.brew.sh/api/cask/codex.json` | `bin/codex-update`: the cask document it reads `version` from |
+| `CODEX_UPDATE_STAMP` | File path | `$XDG_STATE_HOME/codex-update/checked` (`~/.local/state/…` when unset, as under the LaunchAgent and in shells) | `bin/codex-update`: its mtime records the last check; one file |
 | `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` | `1` | `1` in interactive zsh (feature `agents.claude`'s fragment) | Turns on Claude Code's agent teams for sessions started from a terminal |
 | `DOTFILES_ENV_PATH` | PATH value | set by `env.sh` | The PATH `env.sh` last composed. A nested shell whose PATH still ends with it keeps PATH unchanged, so directories a command put first stay first; do not set it by hand |
 | `DOTFILES_SYSTEM_ROOT` | Directory path | empty (`/`) | Prefix for every path `bin/dotfiles-agents` and `bin/dotfiles-local-network` read and write, so the `agents.*.bash` and `macos.local-network` checks and hooks run against it too; for testing and packaging |
@@ -191,6 +199,7 @@ profiles enable without running an installer.
 | `com.ashtonian.gpg-agent` | `tool.gpg-agent` (base) | Service, GUI login only | `/opt/homebrew/bin/gpgconf` |
 | `com.ashtonian.muxy-reconcile` | `tool.muxy` (desktop) | At load, when a server list is added or removed, when apply rewrites its generated files (`muxy.reconcile`, `muxy.exclude_servers`), and hourly | `/Applications/Muxy.app`, `/opt/homebrew/bin/python3` |
 | `com.ashtonian.codex-remote-control` | `agents.codex` (dev) | Service | `/opt/homebrew/bin/codex` |
+| `com.ashtonian.codex-update` | `agents.codex` (dev) | Every 5 minutes and at load ([Codex service](#codex-service)) | `/opt/homebrew/bin/codex` |
 | `com.ashtonian.opencode` | `agents.opencode` (desktop) | Service | opencode, and its `server-password` ([setup](../features/agents.opencode/README.md)) |
 | `com.ashtonian.otel-agent` | `agents.otel-agent` (desktop) | Service, while enrolled | `otel-agent enroll`'s endpoint, token and host |
 | `com.ashtonian.node-exporter` | `macos.host-metrics` (an overlay profile) | Service ([host metrics](HOST-METRICS.md)) | `/opt/homebrew/bin/node_exporter`, `otel-agent enroll`'s host |
@@ -234,7 +243,7 @@ macOS asks once for some of these jobs; answer on the Mac's screen:
 | ----- | --------------- |
 | `com.dotfiles.sync`, `com.dotfiles.update`, `com.ashtonian.disk-hygiene` | Allow `bash` to access files on a removable volume (Go caches on a drive, the drives' `tmp` and `cache/xdg`) |
 | `com.ashtonian.gitstead` | Allow `bash` (the gate lock) and `gitstead` to access files on a removable volume, where the Studio and the mini keep their repositories |
-| `com.ashtonian.codex-remote-control` | Full Disk Access for `~/.local/libexec/codex-stable/bin/codex` ([Codex service](#codex-service)) |
+| `com.ashtonian.codex-remote-control` | Full Disk Access for `~/.local/libexec/codex-stable/bin/codex` ([Codex service](#codex-service)). No Gatekeeper dialog: `bin/unquarantine` checks the notarization itself and clears the quarantine flag ([Quarantine](#quarantine)) |
 | `com.ashtonian.opencode` | Full Disk Access for `~/.local/libexec/opencode-stable/bin/opencode` |
 | `com.ashtonian.otel-agent` | Allow `otelcol-contrib` to find devices on the local network, once per release |
 
@@ -420,12 +429,79 @@ settings, preserving the per-launch `CODEX_CONNECTORS` choice.
 
 The stable launcher copies the installed Homebrew release into
 `~/.local/libexec/codex-stable/`, verifies its signature, and executes the fixed
-path. It refreshes the copy when the service next starts. Grant Full Disk Access
-to `~/.local/libexec/codex-stable/bin/codex` in System Settings → Privacy &
-Security when protected directories or external volumes require it. Check the
-grant again if the binary or its signing identity changes.
+path. It refreshes the copy when the service starts on a release the copy does
+not match. Grant Full Disk Access to `~/.local/libexec/codex-stable/bin/codex`
+in System Settings → Privacy & Security when protected directories or external
+volumes require it. Releases from the same team keep matching the grant.
+
+#### Quarantine
+
+Homebrew flags every file of a cask as downloaded from the Internet (the
+`com.apple.quarantine` attribute). The first launch of a flagged program by a
+launchd job opens a Gatekeeper dialog on the Mac, and every launch of that
+release, a terminal's `codex` included, waits until someone answers it. Two
+launchd jobs run codex: this service and `bin/disk-hygiene`'s daily
+`codex delete`. `bin/unquarantine` makes the check Gatekeeper makes and then
+removes the flag: every Mach-O file of the release must carry a Developer ID
+Application signature with a notarization ticket, from OpenAI's team
+(`2DC432GLL2`, the one team the script lists for codex). It clears exactly the
+files and directories it found flagged before the check, never through a link,
+and a release that fails keeps every flag. A command-line program cannot carry a stapled ticket, so the check
+goes online (about 2 seconds for a codex release).
+
+- `bin/codex-update` runs it on the installed cask release every run, before it
+  considers a restart, so a release installed by any path is cleared within 5
+  minutes (offline, once the network is back). A release that fails
+  is logged as an error each run and the service is never restarted onto it.
+- `stable-exec` runs it on its copy before it swaps the copy in, covering a
+  service start inside that window. A release that fails is not copied or run
+  (exit 77; the service's stderr names the file). Offline, a start inside the
+  window fails the same way until the network is back, when launchd's next
+  restart passes; codex has nothing to serve offline anyway.
+
+Homebrew re-flags a release it reinstalls; the next run clears it again.
+
+#### Updates
+
+The `com.ashtonian.codex-update` LaunchAgent runs `bin/codex-update` every 5
+minutes and at load:
+
+1. **Upgrade.** At most every `CODEX_UPDATE_CHECK_SECONDS` (an hour) it reads
+   the codex cask's version from Homebrew's API, a ~4 KB document. When it is
+   newer than the installed release, it runs `brew update --quiet` and
+   `brew upgrade --cask codex` while holding the sync lock, so no sync or
+   weekly update runs Homebrew or `dotfiles apply` beside it; a run that finds
+   the lock held leaves the upgrade to the next run, five minutes later. The
+   cask follows OpenAI's releases by a few hours (Homebrew's automatic bump).
+2. **Release check.** It runs `bin/unquarantine` on the installed release
+   ([Quarantine](#quarantine)); a release with nothing flagged costs one
+   directory scan.
+3. **Restart.** It asks the app-server on its socket which version it serves
+   and which loaded threads are active: running a turn, or waiting on an
+   approval or the user's input. When it serves another release than the
+   installed cask, it restarts the service (`launchctl kickstart -k`) once no
+   thread is active. Restarting cuts any active turn; attached clients
+   reconnect on their own, and idle sessions lose nothing. While threads stay
+   active it waits, checking every run, until `CODEX_UPDATE_FORCE_HOURS` (24)
+   after the cask release was installed, then restarts anyway. It then waits up
+   to `CODEX_UPDATE_RESTART_WAIT` (120 s) for the installed release to answer.
+
+The restart follows whatever installed codex: this agent, the weekly update,
+Codex's own update prompt (`brew upgrade --cask codex`) or a hand upgrade. A
+run with nothing to do logs nothing; each action, deferral or problem is one
+line in `~/Library/Logs/CodexHomebrew/update.log`, which `bin/disk-hygiene`
+caps with the other LaunchAgent logs. Exit status: 0 nothing to do, done or
+deferred, or the server not answering; 1 brew, launchctl or
+`codex-app-server --print-endpoint` failed, the installed release failed the
+check, or the restarted server did not come back on it; 2 a bad setting; 69
+codex is not the Homebrew cask. A server that answers but whose thread states cannot be read
+(`reading the app-server state` in the log) is not restarted until they can.
 
 ```sh
+~/.dotfiles/bin/codex-update --status             # installed and served versions, active threads; changes nothing
+tail -20 ~/Library/Logs/CodexHomebrew/update.log
+launchctl kickstart "gui/$(id -u)/com.ashtonian.codex-update"  # one run now
+
 launchctl print "gui/$(id -u)/com.ashtonian.codex-remote-control"
 tail -50 ~/Library/Logs/CodexHomebrew/remote-control.stderr.log
 
@@ -992,6 +1068,8 @@ Run `dotfiles doctor`; it changes nothing and lists each problem with its path.
 | `/agents` lists no `scout` or `reader` | `~/.claude/agents/scout.md` and `reader.md` must link into `features/agents.delegation/home/`. Run `dotfiles doctor`, then `dotfiles apply`; a running session picks new subagent files up only after a restart. |
 | Codex's `spawn_agent` offers no `scout` or `reader` role | `~/.codex/agents/scout.toml` and `reader.toml` must link into `features/agents.delegation/home/`. A malformed role file is skipped with a startup warning (`Ignoring malformed agent role definition`); `codex debug prompt-input hi \| grep -o -E '(scout\|reader): \{'` prints one line per role that loaded. |
 | A launched session still shows `mcp__claude_ai_*` tools | It was started with `CLAUDE_CONNECTORS=1`, by plain `claude`, or before this launcher. Check with `ps -E -o command= -p <pid> \| tr ' ' '\n' \| grep ENABLE_CLAUDEAI`; restart it with `claudemore`. |
+| `gptmore` sessions run an older codex than `codex --version` | Run `~/.dotfiles/bin/codex-update --status`. `serving` behind `installed` with `active_threads` above 0: the restart waits for idle threads, up to 24 hours after the install (`forced_restart_after`); `tail ~/Library/Logs/CodexHomebrew/update.log` shows `deferring the app-server restart`. With no active threads, check that `launchctl print "gui/$(id -u)/com.ashtonian.codex-update"` shows the job (else `dotfiles doctor` says why it waits) and read `update.log` and `update.err` for the failing step. `serving: null`: the server is not answering; see the next row. |
+| `codex` (or the Codex service) hangs at launch right after a codex upgrade | A Gatekeeper dialog ("codex" was downloaded from the Internet) is open on the Mac, and every launch of that release waits behind it: `log show --last 1h --predicate 'process == "syspolicyd" AND eventMessage CONTAINS "Prompt shown"'` names it. Answer it on the Mac; the queued launches then go ahead. Then find why the release was still flagged: `find /opt/homebrew/Caskroom/codex -type f -xattrname com.apple.quarantine \| head` lists flagged files, and `grep -E 'release check\|unquarantine' ~/Library/Logs/CodexHomebrew/update.log` shows whether `codex-update` refused the release (a file not notarized by OpenAI's team; left flagged on purpose) or has not run since the install (`launchctl print "gui/$(id -u)/com.ashtonian.codex-update"`). A service copy from before this check can still be flagged: if `find ~/.local/libexec/codex-stable -xattrname com.apple.quarantine \| head` prints anything, `launchctl kickstart -k "gui/$(id -u)/com.ashtonian.codex-remote-control"` replaces the copy (interrupts its sessions). |
 | A `gptmore` session still has ChatGPT app tools | It was started with `CODEX_CONNECTORS=1`, by plain `codex`, or before this launcher. `ps -o command= -p <pid>` of the client shows `--disable apps` when the launcher left them out; restart it with `gptmore`. |
 | `Background server has incompatible feature settings` / `This session requires apps to be disabled` | Check the client's `--remote` argument: `gptmore` and `gptmax` use the dedicated endpoint printed by `~/.dotfiles/bin/codex-app-server --print-endpoint`. A client using `unix://` is checking Codex's shared daemon settings. Run `dotfiles apply`, restart the Codex service when its sessions are idle, and open a new shell to load the updated launchers. |
 | `dotfiles apply` reports `a file is in the way` for `~/.codex/AGENTS.md` | A hand-written Codex instructions file predates `agents.codex` rendering it. Every rule in it belongs in a source (README: Agent rules): every agent's in `features/agents.rules/home/.claude/CLAUDE.md`, Codex's own in `features/agents.codex/codex-rules.md`, a context's in its overlay's rules file. Move each one there, delete the file and apply. Then `codex debug prompt-input hi \| grep -c 'agents.codex'` prints 1 |
