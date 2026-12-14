@@ -328,12 +328,14 @@ removed.
 | `server` | Nothing yet; power, remote login and firewall settings arrive with `config.sh`'s migration |
 | `work` | A client's own machine, after `base` and `dev`: this repository is receive-only (`sync.publish`), `~/.sync` is left alone (`sync.aux_repos`) and Claude Code and Codex run without remote control (`claude.remote_control`, `codex.remote_control`). It installs no applications: the client's overlay lists them. See [Client machines](docs/OPERATIONS.md#client-machines) |
 | `studio` | Host facts only: Playwright's browsers and the agent dashboard's data on the E2TB volume |
+| `workspace` | A Coder workspace, on its own: zsh, git and gh settings, htop, and Claude Code's rules, settings, delegation policy, MCP launcher, skills and managed-settings drop-in. No packages, schedulers or publishing: the workspace image provides the tools |
 
 | Machine | Profiles | Overlays |
 | ------- | -------- | -------- |
 | studio | `base, dev, desktop, studio` | `personal` and the clients worked from it |
 | Mac mini | `base, dev, desktop, server` | `personal` and the clients worked from it |
 | A client's machine | `base, dev, work` | that client's only |
+| A Coder workspace | `workspace` | `personal` |
 
 Override one feature, setting or app setting for one machine in `machine.toml`:
 
