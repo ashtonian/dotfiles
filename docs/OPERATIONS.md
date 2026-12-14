@@ -22,15 +22,17 @@ relocate the installer or rewrite LaunchAgent templates.
 | `SYNC_CONNECTIVITY_URL` | URL | `https://github.com` | Sync's reachability check, a HEAD request before any network step; set it in the `dotfiles.sync` template's `EnvironmentVariables` to probe another host |
 | `SYNC_CONNECTIVITY_TIMEOUT` | Seconds | `15` | How long that HEAD request may take (connecting is capped at 5 s) before sync logs "No network connectivity" and skips the run |
 | `CLAUDE_CODE_INSTALLER_URL` | URL | `https://claude.ai/install.sh` | Anthropic's native Claude Code installer, which sync downloads and runs on a machine with `agents.claude` when `~/.local/bin/claude` is missing; set it in the `dotfiles.sync` template's `EnvironmentVariables` |
-| `CLAUDE_CODE_INSTALL_TIMEOUT` | Whole seconds | `900` | How long that installer may run before sync stops it, with everything it started, and fails the step; its own downloads have no timeout |
-| `SYNC_RUN_TIMEOUT` | Whole seconds | `7200` | How long one sync run may take before sync stops it, with everything it started, and releases the sync lock; the next run starts over. launchd starts no second sync while one is running, so without this bound a run that never returned would stop every later sync. Keep it below the job's 4-hour interval |
+| `CLAUDE_CODE_INSTALL_TIMEOUT` | Whole seconds | `900` | How long that installer may run before sync stops it, with everything it started, and fails the step; its own downloads have no timeout. Like every sync and update deadline, it bounds a run outside a terminal's foreground (launchd's); a run in the foreground of a terminal has none ([Deadlines](#deadlines)) |
+| `SYNC_RUN_TIMEOUT` | Whole seconds | `7200` | How long one sync run outside a terminal's foreground may take before sync stops it, with everything it started, and releases the sync lock; the next run starts over. launchd starts no second sync while one is running, so without this bound a run that never returned would stop every later sync. Keep it below the job's 4-hour interval |
 | `SYNC_AGENT_CLI_TIMEOUT` | Whole seconds | `60` | How long each `claude` or `codex` call in the `github-mcp` step may take before sync stops it and fails the step; the rest of the run carries on |
-| `SYNC_BUILD_TIMEOUT` | Whole seconds | `600` | How long one `go build` of the engine (the installed `dotfiles`, or the check build of an incoming dotfiles commit) may take before sync stops it and fails the step. A build that sits at 0% CPU until then is usually waiting on a macOS privacy prompt ([Sync never finishes](#locks-and-connectivity)) |
+| `SYNC_BUILD_TIMEOUT` | Whole seconds | `600` | How long one `go build` of the engine (the installed `dotfiles`, or the check build of an incoming dotfiles commit) may take before sync stops it and fails the step. A build that sits at 0% CPU until then is waiting on a module download, or on a macOS privacy prompt for Go caches the environment put on an external drive ([Sync never finishes](#locks-and-connectivity)) |
 | `DOTFILES_CLAUDE_REMOTE_CONTROL` | `true` or `false` | setting `claude.remote_control`: `true`; the `work` profile sets `false` | `claudemore` and `claudemax` start each session with `--remote-control` under its name; `false` starts them without it, for a Claude Code policy that disallows remote control |
 | `DOTFILES_GITSTEAD_ROUTE_AGENTS` | `true` or `false` | setting `gitstead.route_agents`: `true` | `claudemore`, `claudemax`, `gptmore` and `gptmax` started in a gitstead workspace's folder or replica start through `gitstead ws run`, in a replica of their own under its lease; `false` starts them where they are |
 | `GITSTEAD_RUN` | The run's pid | set by `gitstead ws run` for the agent command it starts, not for the shell it leaves after | The launchers start inside a run as they are, and `claudemore`/`claudemax` then add the worktree hooks that claim subagents' replicas from gitstead; without it, in a workspace, they route through `ws run` |
 | `DOTFILES_CODEX_REMOTE_CONTROL` | `true` or `false` | setting `codex.remote_control`: `true`; the `work` profile sets `false` | `bin/codex-app-server` serves its sessions with `--remote-control`; `false` serves them on its local socket only. Read from the generated `env.sh`, which launchd does not load |
 | `UPDATE_LOCK_WAIT` | Whole seconds | `1800` | How long `dotfiles-update.sh` waits for a sync (or another update) in progress to release the sync lock, `logs/sync.flock`, before it fails without updating anything. `0` fails at once. A scheduled sync never waits: one that finds the lock held skips its run |
+| `UPDATE_RUN_TIMEOUT` | Whole seconds | `14400` | How long one `dotfiles-update.sh` run outside a terminal's foreground may take, its own sync included, before it stops the run with everything it started and releases the sync lock. Without it, a stage that never returned would hold the lock, and stop every scheduled sync, until someone ended it |
+| `GOCACHE`, `GOMODCACHE`, `GOTMPDIR`, `MISE_CACHE_DIR`, `UV_CACHE_DIR` | Directory paths | unset in a sync or update run: a directory of the run's own, `$TMPDIR/dotfiles-run-caches.<lock>.XXXXXX` | Where the Go, mise and uv that sync and update start cache. A run makes the directory once it holds the sync lock, passes it to the sync an update starts (`DOTFILES_RUN_CACHES`), and removes it as its work ends; the next run under the same lock removes one a KILL left. So no run reads caches `go env -w` or `bin/disk-hygiene` put on an external drive, which launchd's jobs cannot read until someone allows it on the screen ([Run caches](#run-caches)). A value set in the environment is kept |
 | `XDG_STATE_HOME` | Directory path | `~/.local/state` | `dotfiles/applied.json` is what `dotfiles apply` installed, LaunchAgents included (`bin/disk-hygiene` reads their log paths from it), plus a copy of each enabled feature's `teardown` hook; `dotfiles/apply.lock` serialises runs; `dotfiles/attention` holds the problems the last apply reported, for the [shell notice](#shell-notice) |
 | `XDG_CONFIG_HOME` | Directory path | `~/.config` | Not followed: the engine, sync and the installer always use `~/.config` (the stubs and the shared git and ssh configs name it), with `~/.config/dotfiles/machine.toml` as this machine's manifest and `~/.config/dotfiles/generated/` for the generated outputs. `zshrc.zsh` loads its modules from its own directory. git reads `$XDG_CONFIG_HOME/git/config`, so `dotfiles doctor` reports a value other than `~/.config` |
 | `DOTFILES` | Directory path | `~/.dotfiles` | Zsh's shell-library source directory |
@@ -234,7 +236,8 @@ macOS asks once for some of these jobs; answer on the Mac's screen:
 
 | Agent | Prompt or grant |
 | ----- | --------------- |
-| `com.dotfiles.sync`, `com.dotfiles.update`, `com.ashtonian.disk-hygiene` | Allow `bash` to access files on a removable volume (Go caches on a drive, the drives' `tmp` and `cache/xdg`) |
+| `com.dotfiles.sync`, `com.dotfiles.update` | Nothing for their own steps, which cache on the internal disk ([Run caches](#run-caches)). Where `go env` puts Go's caches on a drive, Homebrew's install of a Brewfile `go` entry asks whether `go` may access files on a removable volume |
+| `com.ashtonian.disk-hygiene` | Allow `bash` to access files on a removable volume (the drives' `tmp` and `cache/xdg`) |
 | `com.ashtonian.gitstead` | Allow `bash` (the gate lock) and `gitstead` to access files on a removable volume, where the Studio and the mini keep their repositories |
 | `com.ashtonian.codex-remote-control` | Full Disk Access for `~/.local/libexec/codex-stable/bin/codex` ([Codex service](#codex-service)) |
 | `com.ashtonian.opencode` | Full Disk Access for `~/.local/libexec/opencode-stable/bin/opencode` |
@@ -400,6 +403,64 @@ when one fails. The sync and update logs (`logs/sync.log`, `logs/update.log`)
 rotate above 1 MiB and keep three archives each (`lib_sh/rotate-log.sh`).
 LaunchAgent stdout and stderr logs are capped daily by `bin/disk-hygiene`.
 There is no metrics endpoint for sync or updates.
+
+### Deadlines
+
+A sync or update run outside a terminal's foreground, as launchd starts them,
+runs under deadlines (`lib_sh/deadline.sh`): the whole sync run
+(`SYNC_RUN_TIMEOUT`, 2 hours), the whole update run with its sync
+(`UPDATE_RUN_TIMEOUT`, 4 hours), and the sync steps known to hang
+(`SYNC_BUILD_TIMEOUT`, `SYNC_AGENT_CLI_TIMEOUT`, `CLAUDE_CODE_INSTALL_TIMEOUT`).
+Each runs in a process group of its own, which the deadline stops: TERM, then
+KILL 10 seconds later to that group and to every group started under it, so a
+deadline nested in another one never outlives it. launchd starts no second run
+of a job while one is running, so a run that never returned would stop every
+later run of its job, and hold the sync lock against the other, without a line
+in the log.
+
+The script's main shell supervises the run itself. launchd stops a job by
+signalling that process alone, and never stops the run's group, which is not
+the job's; on TERM, HUP or INT the main shell stops the run the same way and
+exits 143 (130 for INT), and only then releases the lock.
+
+A run in the foreground of a terminal has no deadlines and stays there. In a
+process group of its own it would be in the background, which the terminal
+stops the moment it reads, so sudo could never ask for the password a cask or
+App Store install needs. Ctrl-C stops it. A run started with `&` is not in the
+foreground and keeps its deadlines. The same test decides whether Homebrew may
+ask for root ([brew-root.sh](../lib_sh/brew-root.sh)).
+
+### Run caches
+
+Each sync and update run gives the Go, mise and uv it starts caches of its own
+(`lib_sh/run-caches.sh`). Once it holds the sync lock, a run exports
+`GOCACHE`, `GOMODCACHE`, `GOTMPDIR`, `MISE_CACHE_DIR` and `UV_CACHE_DIR` under
+`$TMPDIR/dotfiles-run-caches.<lock>.XXXXXX`, named by `DOTFILES_RUN_CACHES`,
+where `<lock>` is the device and inode of the checkout's `logs` directory. The
+run's work removes that directory as it ends, also when a deadline or a TERM
+stops it. The sync an update starts uses the update's. A run killed outright
+leaves its directory, and the next run under the same lock removes it before
+making its own, so at most one is left per checkout. A cache the environment
+already names is kept.
+
+`go env -w` can put Go's caches on an external drive, and `bin/disk-hygiene`
+moves mise's and uv's there behind a link. macOS lets a program launchd started
+read such a drive only once someone has allowed it on the Mac's screen: until
+then Go waits on the prompt at 0% CPU, and a command like `ls` is refused. A
+scheduled sync that built the engine with those caches waited for an answer
+that nobody watching the machine gave, until its deadline stopped it.
+
+The run's caches start empty. An engine build then takes a few seconds and
+downloads the engine's few modules from `GOPROXY`, so building the engine
+needs the network, from a terminal too; offline, build it from the checkout
+with your own caches: `go build -o ~/.local/bin/dotfiles ./cmd/dotfiles`. mise
+downloads the Go release it installs, as it would on a cache miss anyway; uv
+fetches index metadata and the wheels of the tools that changed. Homebrew runs commands with only its own variables, so
+the `go install` it runs for a Brewfile's `go` entries (feature
+`brew.go-tools`) still uses `go env`'s caches: on a machine whose Go caches are
+on a drive, a sync that installs a missing Go tool can wait on the prompt for
+`go`. Allow it once on the screen, or install the tool from a terminal with
+`brew bundle install --file ~/.config/dotfiles/generated/Brewfile`.
 
 ### Codex service
 
@@ -718,13 +779,13 @@ zsh -lic 'echo shell ok'
 The first `dotfiles apply` takes over the sync and update agents' plists and
 reloads any that differ from the templates ([LaunchAgents](#launchagents)):
 plists from before the rollout run `bash -l`, whose `path_helper` puts Apple's
-bash 3.2 and git ahead of Homebrew's. Where Go's caches are on an external volume (`go env GOCACHE`),
-the first run asks whether `bash` may access files on a removable volume: the
-job runs Homebrew's bash, and macOS holds it responsible for every step. Allow
-it on the machine's screen (System Settings > Privacy & Security > Files and
-Folders lists it afterwards). Until someone answers, the job waits in its first
-Go command. macOS ties the grant to that build of bash, so a `brew upgrade bash`
-can ask again.
+bash 3.2 and git ahead of Homebrew's. Sync and update cache Go, mise and uv on
+the internal disk ([Run caches](#run-caches)), so caches `go env` keeps on an
+external volume ask nothing of them; `com.ashtonian.disk-hygiene`, which cleans
+the drives, asks once whether `bash` may access files on a removable volume.
+Allow it on the machine's screen (System Settings > Privacy & Security > Files
+and Folders lists it afterwards). macOS ties the grant to that build of bash, so
+a `brew upgrade bash` can ask again.
 
 ## Sync failures
 
@@ -734,15 +795,19 @@ Start with `git -C ~/.dotfiles status` and `logs/sync.log`. Preserve Git state f
 
 - **Another sync or update is already running.** The sync lock, `logs/sync.flock`, is held by a sync or by the weekly update, which holds it for its whole run so no sync runs while packages upgrade; the scheduled sync skips its run and the next one proceeds. Run `sync.sh check` to test it. `logs/sync.flock` normally persists after exit. Removing it does not release a live lock and can allow overlap. If it persists across runs, `lsof ~/.dotfiles/logs/sync.flock` names the holder: a run in progress is `sync.sh` or `dotfiles-update.sh` under launchd; anything else (such as `op daemon`) is a leftover from before the scripts stopped handing the lock to their steps, so end it and the next run proceeds.
 
-- **`Another sync or update still held .../sync.flock after ...s; nothing was updated`.** The update waited `UPDATE_LOCK_WAIT` seconds (30 minutes) for the lock and gave up before any stage ran. `lsof ~/.dotfiles/logs/sync.flock` names the holder; a sync that runs this long is usually stuck on a network or signing step, so check `logs/sync.log`. A sync holds the lock for at most `SYNC_RUN_TIMEOUT` (2 hours), so a `sync.sh` holder older than that predates the bound: `ps -o lstart,command -p <pid>` shows when it started, and ending its stuck child lets it finish. Rerun with `launchctl kickstart gui/$(id -u)/com.dotfiles.update` once it is free.
+- **`Another sync or update still held .../sync.flock after ...s; nothing was updated`.** The update waited `UPDATE_LOCK_WAIT` seconds (30 minutes) for the lock and gave up before any stage ran. `lsof ~/.dotfiles/logs/sync.flock` names the holder; a sync that runs this long is usually stuck on a network or signing step, so check `logs/sync.log`. A sync outside a terminal's foreground holds the lock for at most `SYNC_RUN_TIMEOUT` (2 hours), and an update for at most `UPDATE_RUN_TIMEOUT` (4 hours), so a launchd holder older than that predates the bound: `ps -o lstart,command -p <pid>` shows when it started, and ending its stuck child lets it finish. Rerun with `launchctl kickstart gui/$(id -u)/com.dotfiles.update` once it is free.
 
-- **`the run did not finish within ...s and was stopped with everything it started; the next sync starts over`.** A step ran past `SYNC_RUN_TIMEOUT`, and sync stopped it so the lock and the 4-hourly job come back. The lines above it in `logs/sync.log` show which step. The next scheduled run starts over. A run that needs longer, such as a first install of many large casks, can be finished from a terminal: `SYNC_RUN_TIMEOUT=14400 ~/.dotfiles/sync.sh sync`.
+- **`the run did not finish within ...s and was stopped with everything it started; the next sync starts over`.** A step ran past `SYNC_RUN_TIMEOUT`, and sync stopped it so the lock and the 4-hourly job come back. The lines above it in `logs/sync.log` show which step. The next scheduled run starts over. A run that needs longer, such as a first install of many large casks, can be finished from a terminal, where a run has no deadline: `~/.dotfiles/sync.sh sync`.
 
-- **`SYNC_RUN_TIMEOUT must be a whole number of seconds, at least 1, not '...'`** (or `SYNC_AGENT_CLI_TIMEOUT`, `CLAUDE_CODE_INSTALL_TIMEOUT`). Sync refuses to run with a deadline it cannot enforce. Fix the value in the `dotfiles.sync` template's `EnvironmentVariables` or in the environment of the command.
+- **`SYNC_RUN_TIMEOUT must be a whole number of seconds, at least 1, not '...'`** (or `SYNC_AGENT_CLI_TIMEOUT`, `SYNC_BUILD_TIMEOUT`, `CLAUDE_CODE_INSTALL_TIMEOUT`, or `UPDATE_RUN_TIMEOUT` from `dotfiles-update.sh`). The script refuses to run with a deadline it cannot enforce. Fix the value in the `dotfiles.sync` or `dotfiles.update` template's `EnvironmentVariables` or in the environment of the command.
+
+- **`Cannot make this run's tool caches under ...`.** The run could not create its cache directory in `TMPDIR` ([Run caches](#run-caches)), usually because the disk is full: `df -h "$TMPDIR"`. Nothing ran; the next run retries. `ls -ld "$TMPDIR"/dotfiles-run-caches.*` lists the directories runs left; each run removes them before making its own.
 
 - **`No network connectivity (... did not answer within ...s), skipping sync`.** The HEAD request to `SYNC_CONNECTIVITY_URL` failed. Check `curl -sfI https://github.com` from a terminal; if it answers only slowly, raise `SYNC_CONNECTIVITY_TIMEOUT` in the `dotfiles.sync` template. The next run retries.
 
-- **Sync never finishes; `ps` shows a Go command at 0% CPU under it** (or `go build did not finish within ...s and was stopped; if it sat at 0% CPU, ...`, once `SYNC_BUILD_TIMEOUT` stops it). macOS is waiting for an answer to "bash would like to access files on a removable volume" because Go's caches are on an external drive. Answer it on the machine's screen, or allow `bash` under System Settings > Privacy & Security > Files and Folders. `log show --last 1h --predicate 'subsystem == "com.apple.TCC"' | grep AUTHREQ_PROMPTING` names the binary it is waiting on; after a `brew upgrade bash` it is the new build. A prompt holds every later removable-volume check behind it until someone answers, whichever binary asked, so a sync can stall on another tool's prompt (an agent runtime, `python3`).
+- **Sync never finishes; `ps` shows a Go command at 0% CPU under it** (or `go build did not finish within ...s and was stopped; at 0% CPU it waits on ...`, once `SYNC_BUILD_TIMEOUT` stops it). `log show --last 1h --predicate 'subsystem == "com.apple.TCC"' | grep AUTHREQ_PROMPTING` names any program macOS is asking about. Sync's own builds cache on the internal disk ([Run caches](#run-caches)), so a prompt for `go` comes from a cache the job's environment names on a drive (`GOCACHE` or `GOMODCACHE` in the template's `EnvironmentVariables`), or from Homebrew installing a Brewfile `go` entry with `go env`'s caches. Answer it on the machine's screen. A prompt holds every later removable-volume check behind it until someone answers, whichever program asked, so a sync can stall on another tool's prompt (an agent runtime, `python3`). Without a prompt, the build is waiting on a module download: check `curl -sfI https://proxy.golang.org` from the machine.
+
+- **`The update did not finish within ...s and was stopped with everything it started, which frees the sync lock`.** A stage of `dotfiles-update.sh` ran past `UPDATE_RUN_TIMEOUT` (4 hours). The last `=== ... ===` line in `logs/update.log` names the stage; the lines after it show where it stopped. Run the update from a terminal, where it has no deadline and sudo can ask for a password: `~/.dotfiles/bin/dotfiles-update.sh`.
 
 ### Git and signing
 
