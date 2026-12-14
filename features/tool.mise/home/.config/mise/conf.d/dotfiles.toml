@@ -24,4 +24,4 @@ node = "lts"
 # as CI's setup-go installs it. The weekly dotfiles-update.sh on the canary
 # machine (setting mise.canary) moves it to the newest patch of its minor; a
 # new minor is a deliberate edit.
-go = "1.27.4"
+go = "1.27.5"

@@ -36,6 +36,18 @@ GENERATED_DIR="$HOME/.config/dotfiles/generated"
 CLAUDE_CODE_INSTALLER_URL="${CLAUDE_CODE_INSTALLER_URL:-https://claude.ai/install.sh}"
 # The installer's own downloads have no timeout; this bounds the whole install.
 CLAUDE_CODE_INSTALL_TIMEOUT="${CLAUDE_CODE_INSTALL_TIMEOUT:-900}"
+# The bound on a whole run. launchd starts no second instance of the job while
+# one is running, so a run that never returned would stop every later sync, and
+# hold the lock against the weekly update, without a line in the log.
+SYNC_RUN_TIMEOUT="${SYNC_RUN_TIMEOUT:-7200}"
+# The bound on one call to an agent CLI (claude, codex). Homebrew and the CLIs'
+# own updaters replace these binaries outside the sync lock, and a launch that
+# lands mid-replacement can hang before the program starts.
+SYNC_AGENT_CLI_TIMEOUT="${SYNC_AGENT_CLI_TIMEOUT:-60}"
+# The bound on one build of the engine. Where Go's caches are on an external
+# volume, macOS can hold the build until someone answers a privacy prompt on
+# the machine's screen, which nobody sees under launchd.
+SYNC_BUILD_TIMEOUT="${SYNC_BUILD_TIMEOUT:-600}"
 
 log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" | tee -a "$LOG_FILE"; }
 run_logged() { "$@" 2>&1 | tee -a "$LOG_FILE"; }
@@ -157,7 +169,9 @@ sync_mise_tools() {
 
 # run_with_deadline SECONDS COMMAND...: run COMMAND in its own process group
 # and, if it is still running after SECONDS, stop the group (so whatever it
-# started stops too) and return 124.
+# started stops too) and return 124. A signal that ends this shell stops the
+# group as well: Ctrl-C and launchd's stop reach only this shell's group, and a
+# deadline nested in another one ends when the outer one stops it.
 run_with_deadline() (
     local deadline=$((SECONDS + $1)) pid
     shift
@@ -167,16 +181,41 @@ run_with_deadline() (
     set -m
     "$@" </dev/null 2>&3 3>&- &
     pid=$!
+    trap 'stop_group "$pid"; exit 130' INT
+    trap 'stop_group "$pid"; exit 143' TERM HUP
     while kill -0 "$pid" 2>/dev/null; do
         if ((SECONDS >= deadline)); then
-            kill -TERM -- "-$pid" 2>/dev/null
-            wait "$pid" 2>/dev/null
+            stop_group "$pid"
             return 124
         fi
         sleep 1
     done
     wait "$pid"
 )
+
+# stop_group PGID: stop the process group PGID leads, run_with_deadline's job:
+# TERM, then KILL whatever is still there 10 seconds later.
+stop_group() {
+    local pgid=$1 waited=0
+    # The group may be gone already, and the job's own status is not ours.
+    kill -TERM -- "-$pgid" 2>/dev/null || true
+    while kill -0 -- "-$pgid" 2>/dev/null && ((waited < 10)); do
+        sleep 1
+        waited=$((waited + 1))
+    done
+    kill -KILL -- "-$pgid" 2>/dev/null || true
+    wait "$pgid" 2>/dev/null || true
+}
+
+# require_seconds NAME: the variable NAME holds a whole number of seconds, at
+# least 1, as run_with_deadline needs.
+require_seconds() {
+    local name=$1
+    if [[ ! "${!name}" =~ ^[1-9][0-9]*$ ]]; then
+        log "ERROR: $name must be a whole number of seconds, at least 1, not '${!name}'"
+        return 1
+    fi
+}
 
 # sync_claude_code: install Claude Code where agents.claude is enabled and
 # ~/.local/bin/claude is missing. The installer checks the binary against the
@@ -459,7 +498,7 @@ upstream_ready() {
     fi
     tree=$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-upstream.XXXXXX") || return
     if ! { git -C "$dir" archive --format=tar "$ref" | tar -x -f - -C "$tree" &&
-        (cd "$tree" && run_logged env GOTOOLCHAIN=local go build -trimpath -o "$tree/.dotfiles-check" ./cmd/dotfiles); }; then
+        go_build_engine "$tree" "$tree/.dotfiles-check"; }; then
         log "ERROR: $ref's engine does not build with this machine's Go (see above); skipping merge and push"
         rm -rf -- "$tree"
         return 1
@@ -715,12 +754,23 @@ build_engine() {
     fi
     log "INFO: Building $DOTFILES_BIN"
     mkdir -p "${DOTFILES_BIN%/*}" || return
-    if ! (cd "$DOTFILES_DIR" && run_logged env GOTOOLCHAIN=local go build -trimpath -o "$DOTFILES_BIN.tmp" ./cmd/dotfiles); then
+    if ! go_build_engine "$DOTFILES_DIR" "$DOTFILES_BIN.tmp"; then
         rm -f "$DOTFILES_BIN.tmp"
         log "ERROR: Building $DOTFILES_BIN failed"
         return 1
     fi
     mv -f "$DOTFILES_BIN.tmp" "$DOTFILES_BIN"
+}
+
+# go_build_engine SOURCE OUTPUT: build the engine (cmd/dotfiles) in the
+# checkout SOURCE into OUTPUT, stopped once it has run for SYNC_BUILD_TIMEOUT.
+go_build_engine() {
+    local status=0
+    (cd "$1" && run_logged run_with_deadline "$SYNC_BUILD_TIMEOUT" env GOTOOLCHAIN=local go build -trimpath -o "$2" ./cmd/dotfiles) || status=$?
+    if [[ $status -eq 124 ]]; then
+        log "ERROR: go build did not finish within ${SYNC_BUILD_TIMEOUT}s and was stopped; if it sat at 0% CPU, macOS is waiting for an answer to a privacy prompt on this Mac's screen (docs/OPERATIONS.md, \"Sync never finishes\")"
+    fi
+    return "$status"
 }
 
 # apply_features: converge this machine on its features. The engine's own
@@ -753,11 +803,24 @@ sync_otel_agent() {
     fi
 }
 
+# run_agent_cli COMMAND...: one call to an agent CLI, stopped once it has run
+# for SYNC_AGENT_CLI_TIMEOUT. Its output is the command's own, for the caller
+# to read, so the error goes to stderr as well as the log.
+run_agent_cli() {
+    local status=0
+    run_with_deadline "$SYNC_AGENT_CLI_TIMEOUT" "$@" || status=$?
+    if [[ $status -eq 124 ]]; then
+        log "ERROR: $1 $2 $3 did not answer within ${SYNC_AGENT_CLI_TIMEOUT}s and was stopped; the next sync retries" >&2
+    fi
+    return "$status"
+}
+
 # Register through each client so it owns the locks and writes to its user config.
 # OpenCode's global file belongs to the feature and is already linked by apply.
 sync_github_mcp() (
     local launcher="$HOME/.local/bin/agent-mcp" helper="$HOME/.claude/mcp/github-headers.sh"
     local config="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" url='https://api.githubcopilot.com/mcp/' state
+    local server servers
     local PATH="$HOME/.local/bin:${HOMEBREW_PREFIX:-/opt/homebrew}/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin:$PATH"
     [[ -x "$launcher" ]] || return 0
     # Exclude any project-scoped server named github from the registration check.
@@ -772,19 +835,20 @@ sync_github_mcp() (
         fi
         case "$state" in
             missing)
-                jq -cn --arg url "$url" --arg helper "$helper" \
-                    '{type:"http", url:$url, headers:{"X-MCP-Readonly":"true"}, headersHelper:$helper}' |
-                    claude mcp add-json --scope user github - || return 1 ;;
+                server=$(jq -cn --arg url "$url" --arg helper "$helper" \
+                    '{type:"http", url:$url, headers:{"X-MCP-Readonly":"true"}, headersHelper:$helper}') || return 1
+                run_agent_cli claude mcp add-json --scope user github "$server" || return 1 ;;
             custom) log "WARN: keeping the existing Claude user MCP server named github" ;;
         esac
     fi
     if command -v codex >/dev/null; then
-        state=$(codex mcp list --json | jq -er --arg launcher "$launcher" '
+        servers=$(run_agent_cli codex mcp list --json) || return 1
+        state=$(jq -er --arg launcher "$launcher" '
             map(select(.name == "github")) | first | if . == null then "missing"
             elif .transport.command == $launcher and .transport.args == ["github"] then "managed"
-            else "custom" end') || return 1
+            else "custom" end' <<< "$servers") || return 1
         case "$state" in
-            missing) codex mcp add github -- "$launcher" github || return 1 ;;
+            missing) run_agent_cli codex mcp add github -- "$launcher" github || return 1 ;;
             custom) log "WARN: keeping the existing Codex user MCP server named github" ;;
         esac
     fi
@@ -838,13 +902,20 @@ run_mode() {
 
 main() {
     mkdir -p "$LOG_DIR"
-    local status=0
+    local status=0 name
+    for name in SYNC_RUN_TIMEOUT SYNC_AGENT_CLI_TIMEOUT SYNC_BUILD_TIMEOUT CLAUDE_CODE_INSTALL_TIMEOUT; do
+        require_seconds "$name" || return 1
+    done
     acquire_lock || status=$?
     [[ $status -ne 75 ]] || return 0
     [[ $status -eq 0 ]] || return "$status"
     rotate_log "$LOG_FILE"
-    # This shell holds the lock until it returns; the work runs without it.
-    without_sync_lock run_mode "$@" || status=$?
+    # This shell holds the lock until it returns; the work runs without it,
+    # and within SYNC_RUN_TIMEOUT, so the lock always comes back.
+    without_sync_lock run_with_deadline "$SYNC_RUN_TIMEOUT" run_mode "$@" || status=$?
+    if [[ $status -eq 124 ]]; then
+        log "ERROR: the run did not finish within ${SYNC_RUN_TIMEOUT}s and was stopped with everything it started; the next sync starts over"
+    fi
     return "$status"
 }
 
