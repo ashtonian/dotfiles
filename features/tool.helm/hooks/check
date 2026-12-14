@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""check.script for tool.helm: whether HELM_REGISTRY_CONFIG keeps helm off the
+system credential store.
+
+helm reads the file through oras-go, which uses the platform's credential
+helper (on macOS, the keychain, which agent sessions cannot use) whenever the
+file has no auths entry, credsStore or credHelpers; an empty "auths" counts as
+none. Never changes the file.
+"""
+import json
+import os
+import stat
+import sys
+
+
+def assess(path):
+    if not os.path.isabs(path):
+        return "error", (f"HELM_REGISTRY_CONFIG {path!r} is not an absolute path; "
+                         "set helm.registry_config to an absolute or ~/ path")
+    if not os.path.lexists(path):
+        return "missing", f"{path} does not exist; apply creates it with a placeholder entry"
+    try:
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode):
+            return "error", f"{path} is not a regular file"
+        with open(path, "rb") as f:
+            text = f.read()
+    except OSError as e:
+        return "error", f"reading {path}: {e.strerror}"
+    if stat.S_IMODE(st.st_mode) & 0o077:
+        return "drift", (f"{path} is open to other users (mode {stat.S_IMODE(st.st_mode):04o}) "
+                         f"and holds registry logins; run chmod 600 {path}")
+    config = {}
+    if text.strip():
+        try:
+            config = json.loads(text)
+        except ValueError as e:
+            return "error", f"{path} is not JSON, so helm cannot load it: {e}"
+    if config is None:
+        config = {}
+    if not isinstance(config, dict):
+        return "error", f"{path} is not a JSON object, so helm cannot load it"
+    auths = config.get("auths")
+    helpers = config.get("credHelpers")
+    store = config.get("credsStore")
+    if not (isinstance(auths, (dict, type(None))) and isinstance(helpers, (dict, type(None)))
+            and isinstance(store, (str, type(None)))):
+        return "error", f"{path}: auths and credHelpers must be objects and credsStore a string, or helm cannot load it"
+    if auths or helpers or store:
+        return "ok", ""
+    return "drift", (f"{path} names no registry, so helm falls back to the system credential store "
+                     "(on macOS, the keychain), which agent sessions cannot use; add "
+                     "\"registry.invalid\": {} under \"auths\", or delete the file and run `dotfiles apply`")
+
+
+def main():
+    state, detail = assess(os.environ.get("HELM_REGISTRY_CONFIG", ""))
+    print(json.dumps({"state": state, "detail": detail}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
