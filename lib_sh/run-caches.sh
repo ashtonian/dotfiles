@@ -58,7 +58,12 @@ run_caches_open() {
 # other's.
 run_caches_prefix() {
     local id
-    id=$(stat -L -f '%d-%i' "$1") || return
+    # GNU stat (Linux) takes -c; BSD stat (macOS) takes -f.
+    if stat -L -c '%d' / >/dev/null 2>&1; then
+        id=$(stat -L -c '%d-%i' "$1") || return
+    else
+        id=$(stat -L -f '%d-%i' "$1") || return
+    fi
     printf 'dotfiles-run-caches.%s\n' "$id"
 }
 
