@@ -5,8 +5,10 @@
   for 14, prunes the pnpm stores, and caps the dotfiles LaunchAgents' logs at
   1 MiB (bin/disk-hygiene; its header lists every DISK_HYGIENE_* setting). A
   run missed while the Mac sleeps happens at wake. PATH ends with mise's shims:
-  pnpm, and the node that corepack's pnpm hands over to, come from mise.
-  dotfiles apply installs it for the macos.disk-hygiene feature, with $HOME replaced.
+  pnpm, and the node that corepack's pnpm hands over to, come from mise. It
+  runs under drive-exec (macos.drive-access), whose one grant lets it read the
+  cache drive. dotfiles apply installs it for the macos.disk-hygiene feature,
+  with $HOME replaced.
 -->
 <plist version="1.0">
 <dict>
@@ -14,6 +16,7 @@
     <string>com.ashtonian.disk-hygiene</string>
     <key>ProgramArguments</key>
     <array>
+        <string>$HOME/.local/libexec/drive-exec/drive-exec</string>
         <string>$HOME/.dotfiles/bin/disk-hygiene</string>
     </array>
     <key>EnvironmentVariables</key>

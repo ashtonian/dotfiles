@@ -1,0 +1,3 @@
+#!/bin/sh
+# hooks.apply: build drive-exec from this checkout.
+exec "$DOTFILES_DIR/features/macos.drive-access/bin/dotfiles-drive-access" install

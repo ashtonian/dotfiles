@@ -4,8 +4,10 @@
   Every hour, keeps each Go build cache under GO_CACHE_TRIM_MAX_GIB: deletes
   entries no build has used for GO_CACHE_TRIM_HOURS, then the least recently
   used of the rest until the cache fits (bin/go-cache-trim). Go's own trim waits
-  five days and has no size cap, which agent builds outgrow in hours.
-  dotfiles apply installs it for the tool.go-cache-trim feature, with $HOME replaced.
+  five days and has no size cap, which agent builds outgrow in hours. It runs
+  under drive-exec (macos.drive-access), whose one grant lets it reach a cache
+  on an external drive. dotfiles apply installs it for the tool.go-cache-trim
+  feature, with $HOME replaced.
 -->
 <plist version="1.0">
 <dict>
@@ -13,6 +15,7 @@
     <string>com.ashtonian.go-cache-trim</string>
     <key>ProgramArguments</key>
     <array>
+        <string>$HOME/.local/libexec/drive-exec/drive-exec</string>
         <string>$HOME/.dotfiles/bin/go-cache-trim</string>
     </array>
     <key>EnvironmentVariables</key>

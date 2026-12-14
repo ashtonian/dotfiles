@@ -1,0 +1,264 @@
+#!/usr/bin/env bash
+#===============================================================================
+# dotfiles-drive-access - build drive-exec, the one program the drive jobs run
+#                         under, and grant it access to drives
+#===============================================================================
+#
+# USAGE:
+#   dotfiles-drive-access install          build drive-exec when its sources changed
+#   dotfiles-drive-access check [--json]   whether it is built from this checkout and its jobs start;
+#                                          --json prints the result as a feature check does
+#   dotfiles-drive-access grant [--timeout SECONDS] [DIR...]
+#                                          at this Mac's screen: have macOS ask for the grants, and
+#                                          record them once allowed (DIR: a directory on a drive;
+#                                          default every mounted drive)
+#
+# The feature macos.drive-access links this into ~/.local/bin and runs install
+# and check as its hooks (docs/OPERATIONS.md, "Drive access").
+#
+# macOS lets a launchd job read a removable or network volume only once the
+# job's main program holds that kind's grant; its children are judged as it.
+# Homebrew programs are signed ad hoc, so each upgrade is a new program to
+# macOS, and the next run raises a prompt on the screen. While one prompt
+# waits for an answer, every privacy check on the Mac waits: other programs'
+# reads of a drive fail after about 20 seconds. drive-exec (cmd/drive-exec) is
+# built from this repository and rebuilt only when its own sources change, so
+# its grants outlive upgrades. It starts no job while a drive it holds no
+# grant for is mounted, so nothing raises the prompt unattended. grant runs
+# drive-exec as a launchd job, which raises the prompt while someone is at the
+# screen, and drive-exec records its build once its read of each drive succeeds.
+#
+# ENVIRONMENT:
+#   DOTFILES_DIR       the repository (default ~/.dotfiles)
+#   DRIVE_EXEC_DIR     where drive-exec, its source hash and its grant record live
+#                      (default ~/.local/libexec/drive-exec)
+#   DRIVE_EXEC_DRIVES  read by drive-exec run here: the mounted drives, colon-separated
+#                      (tests); the grant job, which launchd starts, never sees it
+#
+# EXIT STATUS: 0 ok; 1 check found drive-exec missing, stale or waiting for a
+# grant (check --json exits 0 and says so in its result); 64 usage; 69 Go is
+# missing, drive-exec is not built or is stale, or no drive is mounted to grant
+# on; 70 the build or the grant job failed; 75 grant got no answer before its
+# timeout; 77 grant was refused.
+set -euo pipefail
+
+repo=${DOTFILES_DIR:-$HOME/.dotfiles}
+dir=${DRIVE_EXEC_DIR:-$HOME/.local/libexec/drive-exec}
+exe=$dir/drive-exec
+# GrantJob in internal/driveexec: drive-exec records a grant only as this job.
+label=com.ashtonian.drive-access-grant
+json=0
+
+# json_result <state> <detail>: one feature check result (manifest.Check).
+json_result() {
+    local detail=${2//\\/\\\\}
+    printf '{"state": "%s", "detail": "%s"}\n' "$1" "${detail//\"/\\\"}"
+}
+
+# die <status> <message>. Under check --json the message is the check's error
+# result instead, since the engine reads a result from a check that exits 0.
+die() {
+    if [[ $json == 1 ]]; then
+        json_result error "$2"
+        exit 0
+    fi
+    printf 'dotfiles-drive-access: %s\n' "$2" >&2
+    exit "$1"
+}
+
+# source_hash: the SHA-256 of drive-exec's sources, without their tests. Only
+# a change to these rebuilds it: a new Go release alone would make a new
+# program for macOS, whose grant someone has to give again. The C locale
+# orders the files the same for launchd's jobs and for terminals.
+source_hash() {
+    local LC_ALL=C files=() file
+    for file in "$repo"/cmd/drive-exec/*.go "$repo"/internal/driveexec/*.go; do
+        [[ -f $file && $file != *_test.go ]] && files+=("${file#"$repo"/}")
+    done
+    [[ ${#files[@]} -gt 0 ]] || die 69 "no drive-exec sources under $repo"
+    (cd "$repo" && shasum -a 256 -- "${files[@]}") | shasum -a 256 | cut -d' ' -f1
+}
+
+built_hash() {
+    cat "$dir/source.sha256" 2>/dev/null || true
+}
+
+install() {
+    local want tmp signing
+    want=$(source_hash)
+    if [[ -x $exe && $(built_hash) == "$want" ]]; then
+        return 0
+    fi
+    command -v go >/dev/null || die 69 "Go is not installed; cannot build $exe"
+    mkdir -p "$dir"
+    tmp=$(mktemp "$dir/.drive-exec.XXXXXX")
+    # shellcheck disable=SC2064 # expand now: tmp is local
+    trap "rm -f '$tmp'" EXIT
+    # GOTOOLCHAIN=local: a hook never downloads a Go toolchain.
+    if ! (cd "$repo" && GOTOOLCHAIN=local go build -trimpath -o "$tmp" ./cmd/drive-exec); then
+        die 70 "building $exe failed"
+    fi
+    # A name of its own instead of the linker's a.out, which System Settings shows.
+    signing=$(codesign --force --sign - --identifier com.ashtonian.drive-exec "$tmp" 2>&1) ||
+        die 70 "signing $exe: $signing"
+    # A grant recorded for the old build stays and grants nothing: it names
+    # that build's SHA-256.
+    mv -f "$tmp" "$exe"
+    trap - EXIT
+    printf '%s\n' "$want" >"$dir/source.sha256"
+    printf 'built      %s\n' "$exe"
+}
+
+check() {
+    local result state detail
+    if [[ ! -x $exe ]]; then
+        state=missing detail="$exe is not built"
+    elif [[ $(built_hash) != "$(source_hash)" ]]; then
+        state=drift detail="$exe was built from other sources than $repo holds"
+    else
+        if [[ $json == 1 ]]; then
+            exec "$exe" --check
+        fi
+        result=$("$exe" --check)
+        state=$(plutil -extract state raw -o - - <<<"$result")
+        detail=$(plutil -extract detail raw -o - - <<<"$result")
+    fi
+    if [[ $json == 1 ]]; then
+        json_result "$state" "$detail"
+        return 0
+    fi
+    printf '%-10s %s\n' "$state" "$detail"
+    [[ $state == ok ]]
+}
+
+# job_status: the grant job's exit status once it has exited, `abnormal`
+# when launchd records only a reason (a crash or a signal), or nothing while
+# it runs or has yet to start.
+job_status() {
+    local out code
+    out=$(launchctl print "gui/$(id -u)/$label" 2>/dev/null) || return 0
+    if grep -q $'^\tstate = running' <<<"$out"; then
+        return 0
+    fi
+    code=$(sed -n -E $'s/^\tlast exit code = (-?[0-9]+).*/\\1/p' <<<"$out" | head -n 1)
+    if [[ -n $code ]]; then
+        printf '%s\n' "$code"
+    elif grep -q $'^\tlast exit reason' <<<"$out"; then
+        printf 'abnormal\n'
+    fi
+}
+
+stop_grant_job() {
+    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+}
+
+# start_grant_job PLIST: bootstrap it, retrying while launchd still tears down
+# a job of the same label that bootout just stopped.
+start_grant_job() {
+    local attempt
+    for attempt in 1 2 3 4 5; do
+        if launchctl bootstrap "gui/$(id -u)" "$1" 2>/dev/null; then
+            return 0
+        fi
+        [[ $attempt == 5 ]] || sleep 1
+    done
+    launchctl bootstrap "gui/$(id -u)" "$1" || die 70 "could not start the grant job"
+}
+
+grant() {
+    local timeout=300 targets=() target drives line work plist log status="" waited=0
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            --timeout)
+                [[ ${2:-} =~ ^[1-9][0-9]*$ ]] || die 64 "--timeout takes a whole number of seconds"
+                timeout=$2
+                shift 2
+                ;;
+            -*) die 64 "unknown option $1" ;;
+            *)
+                [[ -d $1 ]] || die 69 "$1 is not a directory"
+                # launchd starts the job in /, so a relative path is made
+                # absolute here, from the physical working directory, without
+                # entering a directory it may not read.
+                if [[ $1 == /* ]]; then
+                    targets+=("$1")
+                else
+                    targets+=("$(pwd -P)/$1")
+                fi
+                shift
+                ;;
+        esac
+    done
+    [[ -x $exe ]] || die 69 "$exe is not built; run \`dotfiles apply\` first"
+    [[ $(built_hash) == "$(source_hash)" ]] ||
+        die 69 "$exe was built from other sources than $repo holds; run \`dotfiles apply\` first, then grant the new build"
+    if [[ ${#targets[@]} -eq 0 ]]; then
+        drives=$("$exe" --drives) || die 70 "$exe could not list the mounted drives"
+        while IFS= read -r line; do
+            [[ -z $line ]] || targets+=("$line")
+        done <<<"$drives"
+        [[ ${#targets[@]} -gt 0 ]] ||
+            die 69 "no drive that can show the grant is mounted (a disk image cannot); mount the drives the jobs use, then run this again"
+    fi
+
+    work=$(mktemp -d "${TMPDIR:-/tmp}/drive-access-grant.XXXXXX")
+    plist=$work/$label.plist
+    log=$work/probe.log
+    plutil -create xml1 "$plist"
+    plutil -insert Label -string "$label" "$plist"
+    plutil -insert ProgramArguments -array "$plist"
+    for target in "$exe" --probe "${targets[@]}"; do
+        plutil -insert ProgramArguments -string "$target" -append "$plist"
+    done
+    plutil -insert RunAtLoad -bool true "$plist"
+    plutil -insert StandardOutPath -string "$log" "$plist"
+    plutil -insert StandardErrorPath -string "$log" "$plist"
+
+    # A job left by an interrupted grant would hold the label.
+    stop_grant_job
+    # shellcheck disable=SC2064 # expand now: work is local
+    trap "stop_grant_job; rm -rf '$work'" EXIT
+    start_grant_job "$plist"
+    printf 'On this Mac'"'"'s screen, allow "drive-exec" to access files on each volume macOS asks about.\n'
+    printf 'Waiting up to %ss; it reads %s once allowed.\n' "$timeout" "${targets[*]}"
+    while [[ $waited -lt $timeout ]]; do
+        status=$(job_status)
+        [[ -z $status ]] || break
+        sleep 1
+        waited=$((waited + 1))
+    done
+    if [[ -z $status ]]; then
+        die 75 "no answer within ${timeout}s. If a prompt is still on the screen, answer it: until then every privacy check on this Mac waits. Otherwise a drive did not answer the read: check that each one responds"
+    fi
+    cat "$log" 2>/dev/null || true
+    case $status in
+        0) printf 'granted    %s\n' "$exe" ;;
+        77) die 77 "drive-exec was refused. Turn it on under System Settings > Privacy & Security > Files & Folders > drive-exec, then run this again" ;;
+        abnormal) die 70 "the grant job ended abnormally; \`launchctl print gui/$(id -u)/$label\` showed no exit code" ;;
+        *) die 70 "the grant job exited $status" ;;
+    esac
+}
+
+main() {
+    [[ $# -gt 0 ]] || die 64 "usage: dotfiles-drive-access install|check [--json]|grant [--timeout SECONDS] [DIR...]"
+    local command=$1
+    shift
+    case $command in
+        install)
+            [[ $# -eq 0 ]] || die 64 "install takes no arguments"
+            install
+            ;;
+        check)
+            case ${1:-} in
+                "") ;;
+                --json) json=1 ;;
+                *) die 64 "check takes only --json" ;;
+            esac
+            check
+            ;;
+        grant) grant "$@" ;;
+        *) die 64 "unknown command $command; want install, check or grant" ;;
+    esac
+}
+
+main "$@"
