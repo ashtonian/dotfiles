@@ -20,10 +20,21 @@ _claude_drive_env() {
   reply=(CLAUDE_CODE_TMPDIR="$drive/tmp" DOTFILES_CACHE_HOME="$drive/cache/xdg")
 }
 
+# _claude_named_session LAUNCHER MODEL ARGS...: claude under a session name of
+# its own. In a gitstead workspace it starts through `gitstead ws run` as
+# LAUNCHER ARGS instead (tool.gitstead), which gives it a replica.
 _claude_named_session() {
-  local model="$1"
-  shift
+  local launcher=$1 model=$2
+  shift 2
+  if (( $+functions[_gitstead_route_here] )) && _gitstead_route_here; then
+    _gitstead_run "$launcher" "$@"
+    return
+  fi
   local base="${PWD##*/}"
+  # A replica's folder is named for its agent alone (agent-3).
+  if [[ -n ${GITSTEAD_WORKSPACE-} && -n ${GITSTEAD_AGENT-} ]]; then
+    base="${GITSTEAD_WORKSPACE}-${GITSTEAD_AGENT}"
+  fi
   local host="${HOST%%.*}"
   local prefix="${base}@${host}"
   local sessdir="$HOME/.claude/sessions"
@@ -80,22 +91,29 @@ print(mx)
   # Setting claude.remote_control (env.sh); a machine whose policy disallows it turns it off.
   local -a remote=(--remote-control "$name")
   [[ ${DOTFILES_CLAUDE_REMOTE_CONTROL:-true} != false ]] || remote=()
+  # In a gitstead run, Claude Code's worktrees (a subagent's isolation,
+  # --worktree) are replicas claimed from gitstead: counted against the
+  # workspace's max_agents, and released when the run ends.
+  local -a worktrees=()
+  if [[ -n ${GITSTEAD_RUN-} ]]; then
+    worktrees=(--settings '{"hooks":{"WorktreeCreate":[{"hooks":[{"type":"command","command":"gitstead ws claim --hook claude-worktree-create"}]}],"WorktreeRemove":[{"hooks":[{"type":"command","command":"gitstead ws release --hook claude-worktree-remove"}]}]}}')
+  fi
 
   echo "Session: ${name}"
   env "${session_env[@]}" claude --model "$model" --effort xhigh \
     --dangerously-skip-permissions --permission-mode bypassPermissions \
-    --name "$name" "${remote[@]}" "$@"
+    --name "$name" "${remote[@]}" "${worktrees[@]}" "$@"
   local rc=$?
   command rm -f "$resvdir/$name" 2>/dev/null
   return $rc
 }
 
 claudemore() {
-  _claude_named_session 'opus[1m]' "$@"
+  _claude_named_session claudemore 'opus[1m]' "$@"
 }
 
 claudemax() {
-  _claude_named_session 'fable[1m]' "$@"
+  _claude_named_session claudemax 'fable[1m]' "$@"
 }
 
 claudeclean() {
