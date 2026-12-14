@@ -1,12 +1,14 @@
 import json
 import os
 import plistlib
+import pty
 import re
 from pathlib import Path
 import shlex
 import shutil
 import signal
 import stat
+import select
 import subprocess
 import sys
 import tempfile
@@ -80,6 +82,8 @@ class Fixture(unittest.TestCase):
         for name in ('DOTFILES_SYNC_PUBLISH', 'DOTFILES_SYNC_AUX_REPOS', 'DOTFILES_CLAUDE_REMOTE_CONTROL',
                      'DOTFILES_CODEX_REMOTE_CONTROL'):
             self.env.pop(name, None)
+        # Nor a run's caches, when the suite runs inside a sync or update.
+        self.env.pop('DOTFILES_RUN_CACHES', None)
         # No test reaches the real sudo; one that needs root to be available stubs it again.
         self.cli('sudo', 'exit 1')
         # Nor the real launchd: a GUI domain kept as one file per loaded label,
@@ -124,10 +128,12 @@ class Fixture(unittest.TestCase):
                               capture_output=True, text=True, timeout=20)
 
     def bash(self, code, *args, source='sync.sh', timeout=20):
+        """CODE in bash with SOURCE loaded, in a session of its own: without a
+        terminal, as launchd and CI run the scripts, however the suite is started."""
         return subprocess.run(['/bin/bash', '-c', 'source "$1"; shift; ' + code,
                                'test', str(ROOT / source), *args],
                               cwd=self.path, env=self.env, capture_output=True,
-                              text=True, timeout=timeout)
+                              text=True, timeout=timeout, start_new_session=True)
 
 
 class Credentials(Fixture):
@@ -502,6 +508,79 @@ class SyncLock(Fixture):
         self.assertEqual(p.returncode, 1)
         self.assertIn('whole number of seconds', p.stderr)
 
+    def test_a_malformed_run_deadline_is_refused(self):
+        self.cli('brew', 'printf "brew %s\\n" "$*" >> "$DOTFILES_TEST_AUDIT"')
+        p = self.update('--brew', UPDATE_RUN_TIMEOUT='4h')
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("UPDATE_RUN_TIMEOUT must be a whole number of seconds, at least 1, not '4h'", p.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_an_update_that_hangs_is_stopped_at_its_deadline_and_frees_the_lock(self):
+        child = self.path / 'child.pid'
+        # Like a stage waiting on a prompt nobody sees under launchd.
+        self.cli('brew', f'case "$*" in update) sleep 300 & echo $! > {child}; wait ;; esac')
+        p = self.update('--brew', UPDATE_RUN_TIMEOUT='2')
+        self.assertEqual(p.returncode, 124, p.stderr)
+        self.assertIn('The update did not finish within 2s and was stopped with everything it started', p.stderr)
+        pid = int(child.read_text())
+        self.addCleanup(lambda: subprocess.run(['kill', str(pid)], capture_output=True))
+        for _ in range(50):
+            if subprocess.run(['kill', '-0', str(pid)], capture_output=True).returncode != 0:
+                break
+            time.sleep(0.1)
+        self.assertNotEqual(subprocess.run(['kill', '-0', str(pid)], capture_output=True).returncode, 0,
+                            'what the stage started is stopped with it')
+        q = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'check'], env=self.env,
+                           capture_output=True, text=True, timeout=30, start_new_session=True)
+        self.assertIn('lock is available', q.stdout)
+
+    def test_the_updates_sync_uses_its_caches_and_the_update_removes_them(self):
+        (self.path / '.git').mkdir()
+        # The real sync, building the engine with a go that records the caches
+        # it sees and every run cache directory there is meanwhile.
+        self.cli('go', '''printf '%s\\n' "$DOTFILES_RUN_CACHES" "$GOCACHE" >> "$DOTFILES_TEST_AUDIT"
+ls -d "$TMPDIR"/dotfiles-run-caches.* >> "$DOTFILES_TEST_AUDIT"
+while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
+printf '#!/bin/sh\\n' > "$out" && chmod +x "$out"''')
+        sync = self.path / 'sync.sh'
+        sync.write_text(f'''#!/bin/sh
+/bin/bash {ROOT / "sync.sh"} build || exit
+[ -d "$DOTFILES_RUN_CACHES" ] && echo kept >> "$DOTFILES_TEST_AUDIT"
+''')
+        sync.chmod(0o755)
+        for name in ('GOCACHE', 'GOMODCACHE', 'GOTMPDIR', 'DOTFILES_RUN_CACHES'):
+            self.env.pop(name, None)
+        p = self.update('--sync', DOTFILES_BIN=str(self.path / 'engine/dotfiles'))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        run, gocache, *during, kept = self.calls()
+        self.assertTrue(Path(run).name.startswith('dotfiles-run-caches.'), run)
+        self.assertEqual(gocache, f'{run}/go-build')
+        self.assertEqual(during, [run], 'sync makes no caches of its own')
+        self.assertEqual(kept, 'kept', 'sync leaves the update\'s caches to the update')
+        self.assertEqual(list(self.path.glob('dotfiles-run-caches.*')), [])
+
+    def test_stopping_the_update_job_stops_its_stages_and_frees_the_lock(self):
+        child = self.path / 'child.pid'
+        self.cli('brew', f'case "$*" in update) sleep 300 & echo $! > {child}; wait ;; esac')
+        p = subprocess.Popen(['/bin/bash', str(ROOT / 'bin/dotfiles-update.sh'), '--quiet', '--brew'], env=self.env,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(lambda: p.poll() is None and p.kill())
+        for _ in range(200):
+            if child.exists() and child.read_text().strip():
+                break
+            time.sleep(0.1)
+        # launchd stops a job by signalling its main process alone.
+        p.send_signal(signal.SIGTERM)
+        self.assertEqual(p.wait(timeout=30), 143)
+        pid = int(child.read_text())
+        self.addCleanup(lambda: subprocess.run(['kill', str(pid)], capture_output=True))
+        self.assertNotEqual(subprocess.run(['kill', '-0', str(pid)], capture_output=True).returncode, 0,
+                            'the stage is stopped before the update exits')
+        q = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'check'], env=self.env,
+                           capture_output=True, text=True, timeout=30, start_new_session=True)
+        self.assertIn('lock is available', q.stdout)
+        self.assertEqual(list(self.path.glob('dotfiles-run-caches.*')), [], 'the stopped stages removed their caches')
+
     def test_no_sync_runs_while_the_update_upgrades_packages(self):
         # Mid-upgrade, brew starts a sync, as the 4-hourly job would.
         self.cli('brew', f'case "$*" in "upgrade --formula") /bin/bash {ROOT / "sync.sh"} check >> "$DOTFILES_TEST_AUDIT" 2>&1 ;; esac')
@@ -830,24 +909,39 @@ esac''')
     def test_a_run_that_hangs_is_stopped_at_its_deadline_and_frees_the_lock(self):
         child = self.hanging_curl()
         p = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'sync'], env=dict(self.env, SYNC_RUN_TIMEOUT='2'),
-                           capture_output=True, text=True, timeout=60)
+                           capture_output=True, text=True, timeout=60, start_new_session=True)
         self.assertEqual(p.returncode, 124, p.stdout + p.stderr)
         self.assertIn('the run did not finish within 2s and was stopped with everything it started', p.stdout)
         self.assert_stopped_and_unlocked(child)
 
     def test_stopping_a_run_stops_what_it_started(self):
-        child = self.hanging_curl()
-        p = subprocess.Popen(['/bin/bash', str(ROOT / 'sync.sh'), 'sync'], env=self.env,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        self.addCleanup(lambda: p.poll() is None and p.kill())
-        for _ in range(200):
-            if child.exists() and child.read_text().strip():
-                break
-            time.sleep(0.1)
-        # launchd stops a job by signalling its process group, as Ctrl-C does a terminal's.
-        os.killpg(p.pid, signal.SIGTERM)
-        p.wait(timeout=30)
-        self.assert_stopped_and_unlocked(child)
+        # launchd stops a job by signalling its main process, and kill(1) a
+        # process group; the run is in a group of its own either way.
+        for target in ('process', 'group'):
+            with self.subTest(target):
+                child = self.hanging_curl()
+                p = subprocess.Popen(['/bin/bash', str(ROOT / 'sync.sh'), 'sync'], env=self.env,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                self.addCleanup(lambda p=p: p.poll() is None and p.kill())
+                for _ in range(200):
+                    if child.exists() and child.read_text().strip():
+                        break
+                    time.sleep(0.1)
+                if target == 'process':
+                    p.send_signal(signal.SIGTERM)
+                else:
+                    os.killpg(p.pid, signal.SIGTERM)
+                self.assertEqual(p.wait(timeout=30), 143)
+                self.assert_stopped_and_unlocked(child)
+                child.unlink()
+
+    def test_a_deadline_stops_what_a_deadline_nested_in_it_started(self):
+        child = self.path / 'child.pid'
+        # The inner step ignores TERM, and its own deadline is far off.
+        p = self.bash(f'run_with_deadline 2 run_with_deadline 300 /bin/sh -c \'trap "" TERM; echo $$ > {child}; '
+                      f'while :; do sleep 1; done\'', source='lib_sh/deadline.sh', timeout=60)
+        self.assertEqual(p.returncode, 124, p.stdout + p.stderr)
+        self.assert_stopped(child)
 
     def test_a_malformed_deadline_is_refused(self):
         for name in ('SYNC_RUN_TIMEOUT', 'SYNC_AGENT_CLI_TIMEOUT', 'SYNC_BUILD_TIMEOUT', 'CLAUDE_CODE_INSTALL_TIMEOUT'):
@@ -856,6 +950,129 @@ esac''')
                                    capture_output=True, text=True, timeout=30)
                 self.assertEqual(p.returncode, 1)
                 self.assertIn(f"{name} must be a whole number of seconds, at least 1, not '2h'", p.stdout)
+
+    def test_a_step_in_a_terminal_can_read_it_past_its_deadline(self):
+        # sudo asks for a password on the terminal, which stops a reader in a
+        # background group; the person at it answers after the deadline.
+        code = ('source "$1"; run_with_deadline 1 /bin/bash -c \'IFS= read -r x </dev/tty; echo "read:$x"\'; '
+                'echo "status:$?"; set -m; { has_terminal && echo background:yes || echo background:no; } & wait')
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execve('/bin/bash', ['/bin/bash', '-c', code, 'test', str(ROOT / 'lib_sh/deadline.sh')], self.env)
+        output, answered, start = b'', False, time.monotonic()
+        while time.monotonic() - start < 15:
+            if not answered and time.monotonic() - start > 2:
+                os.write(fd, b'secret\n')
+                answered = True
+            if select.select([fd], [], [], 0.2)[0]:
+                try:
+                    chunk = os.read(fd, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                output += chunk
+        os.close(fd)
+        _, status = os.waitpid(pid, 0)
+        text = output.decode().replace('\r', '')
+        self.assertEqual(os.waitstatus_to_exitcode(status), 0, text)
+        self.assertIn('read:secret\nstatus:0', text)
+        self.assertIn('background:no', text, 'a run started with & keeps its deadlines')
+
+    def go_recording_caches(self):
+        """A go that, like Go, writes to its caches and leaves its module cache
+        read-only, then makes the -o output; the file it returns lists the
+        GOCACHE, GOMODCACHE, GOTMPDIR, MISE_CACHE_DIR, UV_CACHE_DIR and
+        DOTFILES_RUN_CACHES it ran with."""
+        audit = self.path / 'go-caches'
+        self.cli('go', f'''printf '%s\\n' "$GOCACHE" "$GOMODCACHE" "$GOTMPDIR" "$MISE_CACHE_DIR" "$UV_CACHE_DIR" "$DOTFILES_RUN_CACHES" > {audit}
+mkdir -p "$GOCACHE/00" "$GOMODCACHE/example.com/m@v1.0.0" || exit 1
+touch "$GOCACHE/00/entry" "$GOMODCACHE/example.com/m@v1.0.0/go.mod" || exit 1
+chmod -R a-w "$GOMODCACHE"
+while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
+printf '#!/bin/sh\\n' > "$out" && chmod +x "$out"''')
+        for name in ('GOCACHE', 'GOMODCACHE', 'GOTMPDIR', 'MISE_CACHE_DIR', 'UV_CACHE_DIR', 'DOTFILES_RUN_CACHES'):
+            self.env.pop(name, None)
+        self.env['DOTFILES_BIN'] = str(self.path / 'engine/dotfiles')
+        return audit
+
+    def sync_build(self):
+        return subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'build'], env=self.env,
+                              capture_output=True, text=True, timeout=60, start_new_session=True)
+
+    def test_a_run_gives_go_mise_and_uv_caches_of_its_own_and_removes_them(self):
+        audit = self.go_recording_caches()
+        p = self.sync_build()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        caches = audit.read_text().splitlines()
+        run = Path(caches[5])
+        self.assertEqual(run.parent, self.path, 'under TMPDIR, on the internal disk')
+        self.assertTrue(run.name.startswith('dotfiles-run-caches.'), run)
+        self.assertEqual(caches[:5], [str(run / name) for name in ('go-build', 'go-mod', 'go-tmp', 'mise', 'uv')])
+        self.assertFalse(run.exists(), 'the run removes its caches, read-only modules included')
+        self.assertTrue((self.path / 'engine/dotfiles').exists())
+
+    def test_a_run_keeps_the_caches_its_environment_names(self):
+        audit = self.go_recording_caches()
+        mine = self.path / 'mine'
+        self.env['GOCACHE'] = str(mine)
+        p = self.sync_build()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        caches = audit.read_text().splitlines()
+        self.assertEqual(caches[0], str(mine))
+        self.assertEqual(caches[1], str(Path(caches[5]) / 'go-mod'), 'the others are still the run\'s own')
+        self.assertTrue((mine / '00/entry').exists(), 'a cache the environment named stays')
+
+    def run_caches_prefix(self, logs):
+        """The name lib_sh/run-caches.sh gives the runs under the lock in LOGS."""
+        st = os.stat(logs)
+        return f'dotfiles-run-caches.{st.st_dev}-{st.st_ino}'
+
+    def test_a_run_removes_the_caches_a_stopped_run_left(self):
+        left = self.path / f'{self.run_caches_prefix(self.path / "logs")}.left'
+        (left / 'go-mod/example.com/m@v1.0.0').mkdir(parents=True)
+        (left / 'go-mod/example.com/m@v1.0.0/go.mod').touch()
+        subprocess.run(['chmod', '-R', 'a-w', str(left / 'go-mod')], check=True)
+        p = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'check'], env=self.env,
+                           capture_output=True, text=True, timeout=30, start_new_session=True)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(list(self.path.glob('dotfiles-run-caches.*')), [])
+
+    def test_a_run_leaves_another_checkouts_caches(self):
+        # Another checkout's run, in progress under its own lock.
+        other = self.path / 'other/logs'
+        other.mkdir(parents=True)
+        p = self.bash('run_caches_open "$1" && echo "$DOTFILES_RUN_CACHES"', str(other), source='lib_sh/run-caches.sh')
+        theirs = Path(p.stdout.strip())
+        self.assertTrue(theirs.is_dir(), p.stdout + p.stderr)
+        q = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'check'], env=self.env,
+                           capture_output=True, text=True, timeout=30, start_new_session=True)
+        self.assertEqual(q.returncode, 0, q.stdout + q.stderr)
+        self.assertTrue(theirs.is_dir())
+
+    @unittest.skipUnless(shutil.which('go'), 'Go required to build the engine')
+    def test_the_engine_builds_when_go_env_puts_the_caches_where_the_job_cannot_write(self):
+        # Like `go env -w GOCACHE=/Volumes/<drive>/...` on a drive a LaunchAgent cannot read.
+        modules = go_caches()['GOMODCACHE']
+        # Not TMPDIR itself: Go ignores a go.mod at the temporary directory's root.
+        repo = self.path / 'repo'
+        (repo / 'logs').mkdir(parents=True)
+        copy_engine_sources(repo)
+        self.env['DOTFILES_DIR'] = str(repo)
+        drive = self.path / 'drive'
+        drive.mkdir(mode=0o500)
+        self.addCleanup(drive.chmod, 0o700)
+        goenv = Path(self.env['HOME']) / 'Library/Application Support/go/env'
+        goenv.parent.mkdir(parents=True)
+        goenv.write_text(f'GOCACHE={drive}/go-build\nGOTMPDIR={drive}/tmp\n')
+        for name in ('GOCACHE', 'GOTMPDIR', 'GOENV', 'GOFLAGS', 'DOTFILES_RUN_CACHES'):
+            self.env.pop(name, None)
+        # The machine's module cache, named in the environment, saves a download.
+        self.env.update(GOMODCACHE=modules, DOTFILES_BIN=str(self.path / 'engine/dotfiles'))
+        p = self.sync_build()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue((self.path / 'engine/dotfiles').exists())
+        self.assertEqual(list(drive.iterdir()), [])
 
     def test_sync_converges_the_telemetry_collector_and_reports_failure(self):
         audit = self.path / 'otel-audit'

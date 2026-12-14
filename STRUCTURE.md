@@ -161,6 +161,8 @@ snippet caches. The weekly updater fast-forwards Zinit core, then runs
 | [machine-setting.sh](lib_sh/machine-setting.sh) | `machine_setting`: a setting's value as `dotfiles apply` generated it into `env.sh`, for scripts LaunchAgents run (`bin/disk-hygiene`, `dotfiles-update.sh`) |
 | [private-names.sh](lib_sh/private-names.sh) | `private_names_found`: tracked lines that name something on an overlay's `denylist.txt` (`sync.sh`, `bin/check-private-names`) |
 | [sync-lock.sh](lib_sh/sync-lock.sh) | `sync_lock_take`, `without_sync_lock`: the `logs/sync.flock` lock that makes sync and update runs exclusive, and runs a step without its descriptor (`sync.sh`, `dotfiles-update.sh`) |
+| [deadline.sh](lib_sh/deadline.sh) | `supervise_with_deadline`, `run_with_deadline`, `stop_group`, `has_terminal`, `is_deadline`: stop a run outside a terminal's foreground, and every process group it started, at its deadline or when launchd stops the job; run one in a terminal's foreground there (`sync.sh`, `dotfiles-update.sh`, `brew-root.sh`) |
+| [run-caches.sh](lib_sh/run-caches.sh) | `run_caches_open`, `closing_run_caches`: Go, mise and uv caches of a run's own under `TMPDIR`, never on an external drive, removed as the run's work ends (`sync.sh`, `dotfiles-update.sh`) |
 
 Exporters write to stdout unless given `-o` FILE:
 

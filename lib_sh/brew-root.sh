@@ -5,12 +5,13 @@
 # App Store installs (mas 7 runs them as root) and some cask upgrades fail with
 # "a terminal is required to read the password". sync.sh and
 # dotfiles-update.sh leave those steps for a terminal, name them in a warning,
-# and carry on with the rest. Sourced by both; bash 3.2 compatible.
+# and carry on with the rest. Sourced by both, with lib_sh/deadline.sh, whose
+# has_terminal it uses; bash 3.2 compatible.
 
-# brew_root_available: sudo can run here, either by asking on the controlling
-# terminal (sudo reads a password only from /dev/tty) or without a password.
+# brew_root_available: sudo can run here, either by asking in the foreground of
+# the controlling terminal (has_terminal) or without a password.
 brew_root_available() {
-    if (: </dev/tty) 2>/dev/null; then
+    if has_terminal; then
         return 0
     fi
     sudo -n true 2>/dev/null

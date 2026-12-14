@@ -6,6 +6,8 @@ umask 077
 
 # shellcheck source=lib_sh/rotate-log.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib_sh/rotate-log.sh"
+# shellcheck source=lib_sh/deadline.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib_sh/deadline.sh"
 # shellcheck source=lib_sh/brew-root.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib_sh/brew-root.sh"
 # shellcheck source=lib_sh/sync-lock.sh
@@ -14,6 +16,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib_sh/sync-lock.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/lib_sh/private-names.sh"
 # shellcheck source=lib_sh/machine-setting.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib_sh/machine-setting.sh"
+# shellcheck source=lib_sh/run-caches.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib_sh/run-caches.sh"
 
 DOTFILES_DIR=$(cd "${DOTFILES_DIR:-$HOME/.dotfiles}" && pwd -P)
 SYNC_DIR="${SYNC_DIR:-$HOME/.sync}"
@@ -36,17 +40,17 @@ GENERATED_DIR="$HOME/.config/dotfiles/generated"
 CLAUDE_CODE_INSTALLER_URL="${CLAUDE_CODE_INSTALLER_URL:-https://claude.ai/install.sh}"
 # The installer's own downloads have no timeout; this bounds the whole install.
 CLAUDE_CODE_INSTALL_TIMEOUT="${CLAUDE_CODE_INSTALL_TIMEOUT:-900}"
-# The bound on a whole run. launchd starts no second instance of the job while
-# one is running, so a run that never returned would stop every later sync, and
-# hold the lock against the weekly update, without a line in the log.
+# The bound on a whole run outside a terminal's foreground (lib_sh/deadline.sh).
+# launchd starts no second instance of the job while one is running, so a run
+# that never returned would stop every later sync, and hold the lock against
+# the weekly update, without a line in the log.
 SYNC_RUN_TIMEOUT="${SYNC_RUN_TIMEOUT:-7200}"
 # The bound on one call to an agent CLI (claude, codex). Homebrew and the CLIs'
 # own updaters replace these binaries outside the sync lock, and a launch that
 # lands mid-replacement can hang before the program starts.
 SYNC_AGENT_CLI_TIMEOUT="${SYNC_AGENT_CLI_TIMEOUT:-60}"
-# The bound on one build of the engine. Where Go's caches are on an external
-# volume, macOS can hold the build until someone answers a privacy prompt on
-# the machine's screen, which nobody sees under launchd.
+# The bound on one build of the engine, which can wait on a module download, or
+# on a privacy prompt when the environment names Go caches on an external drive.
 SYNC_BUILD_TIMEOUT="${SYNC_BUILD_TIMEOUT:-600}"
 
 log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" | tee -a "$LOG_FILE"; }
@@ -167,51 +171,11 @@ sync_mise_tools() {
     fi
 }
 
-# run_with_deadline SECONDS COMMAND...: run COMMAND in its own process group
-# and, if it is still running after SECONDS, stop the group (so whatever it
-# started stops too) and return 124. A signal that ends this shell stops the
-# group as well: Ctrl-C and launchd's stop reach only this shell's group, and a
-# deadline nested in another one ends when the outer one stops it.
-run_with_deadline() (
-    local deadline=$((SECONDS + $1)) pid
-    shift
-    # Job control gives the command its own group; the job notices it prints
-    # go to the subshell's stderr, which is /dev/null, not the command's.
-    exec 3>&2 2>/dev/null
-    set -m
-    "$@" </dev/null 2>&3 3>&- &
-    pid=$!
-    trap 'stop_group "$pid"; exit 130' INT
-    trap 'stop_group "$pid"; exit 143' TERM HUP
-    while kill -0 "$pid" 2>/dev/null; do
-        if ((SECONDS >= deadline)); then
-            stop_group "$pid"
-            return 124
-        fi
-        sleep 1
-    done
-    wait "$pid"
-)
-
-# stop_group PGID: stop the process group PGID leads, run_with_deadline's job:
-# TERM, then KILL whatever is still there 10 seconds later.
-stop_group() {
-    local pgid=$1 waited=0
-    # The group may be gone already, and the job's own status is not ours.
-    kill -TERM -- "-$pgid" 2>/dev/null || true
-    while kill -0 -- "-$pgid" 2>/dev/null && ((waited < 10)); do
-        sleep 1
-        waited=$((waited + 1))
-    done
-    kill -KILL -- "-$pgid" 2>/dev/null || true
-    wait "$pgid" 2>/dev/null || true
-}
-
-# require_seconds NAME: the variable NAME holds a whole number of seconds, at
-# least 1, as run_with_deadline needs.
+# require_seconds NAME: the variable NAME holds a deadline run_with_deadline
+# can enforce (lib_sh/deadline.sh).
 require_seconds() {
     local name=$1
-    if [[ ! "${!name}" =~ ^[1-9][0-9]*$ ]]; then
+    if ! is_deadline "${!name}"; then
         log "ERROR: $name must be a whole number of seconds, at least 1, not '${!name}'"
         return 1
     fi
@@ -768,7 +732,7 @@ go_build_engine() {
     local status=0
     (cd "$1" && run_logged run_with_deadline "$SYNC_BUILD_TIMEOUT" env GOTOOLCHAIN=local go build -trimpath -o "$2" ./cmd/dotfiles) || status=$?
     if [[ $status -eq 124 ]]; then
-        log "ERROR: go build did not finish within ${SYNC_BUILD_TIMEOUT}s and was stopped; if it sat at 0% CPU, macOS is waiting for an answer to a privacy prompt on this Mac's screen (docs/OPERATIONS.md, \"Sync never finishes\")"
+        log "ERROR: go build did not finish within ${SYNC_BUILD_TIMEOUT}s and was stopped; at 0% CPU it waits on a module download, or on a privacy prompt for Go caches the environment put on an external drive (docs/OPERATIONS.md, \"Sync never finishes\")"
     fi
     return "$status"
 }
@@ -910,9 +874,16 @@ main() {
     [[ $status -ne 75 ]] || return 0
     [[ $status -eq 0 ]] || return "$status"
     rotate_log "$LOG_FILE"
-    # This shell holds the lock until it returns; the work runs without it,
-    # and within SYNC_RUN_TIMEOUT, so the lock always comes back.
-    without_sync_lock run_with_deadline "$SYNC_RUN_TIMEOUT" run_mode "$@" || status=$?
+    # Go, mise and uv cache in a directory of this run's own, never on an
+    # external drive launchd's jobs cannot read (lib_sh/run-caches.sh).
+    if ! run_caches_open "$LOG_DIR"; then
+        log "ERROR: Cannot make this run's tool caches under ${TMPDIR:-/tmp}"
+        return 1
+    fi
+    # This shell holds the lock until it returns, and stops the run when
+    # launchd stops the job; the work runs without the lock, within
+    # SYNC_RUN_TIMEOUT, and removes its caches as it ends.
+    supervise_with_deadline "$SYNC_RUN_TIMEOUT" without_sync_lock closing_run_caches run_mode "$@" || status=$?
     if [[ $status -eq 124 ]]; then
         log "ERROR: the run did not finish within ${SYNC_RUN_TIMEOUT}s and was stopped with everything it started; the next sync starts over"
     fi

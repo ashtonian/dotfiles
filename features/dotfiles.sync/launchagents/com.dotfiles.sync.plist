@@ -54,11 +54,9 @@ MANUAL COMMANDS:
     <string>com.dotfiles.sync</string>
 
     <!-- Run directly, not through a login shell: path_helper would move /usr/bin
-         ahead of the PATH below. The script's bash (Homebrew's) is then the
-         job's macOS privacy identity, which every step inherits: Go's caches
-         on an external volume need one Removable Volumes grant to it. Under
-         /bin/bash, an Apple binary, macOS asks for each tool instead (brew's
-         ruby, go), and those change with every Homebrew and Go update. -->
+         ahead of the PATH below. The run gives the Go, mise and uv it starts
+         caches on the internal disk (lib_sh/run-caches.sh), so no step waits on
+         a macOS prompt for caches kept on an external volume. -->
     <key>ProgramArguments</key>
     <array>
         <string>$HOME/.dotfiles/sync.sh</string>
