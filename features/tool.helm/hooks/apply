@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""hooks.apply for tool.helm: create HELM_REGISTRY_CONFIG, private, when it
+does not exist.
+
+Its one placeholder entry makes helm treat the file as configured, so it never
+falls back to the system credential store; an empty "auths" does not.
+registry.invalid can never resolve (RFC 6761). A file that exists is left as it
+is, whatever it holds: helm registry login keeps credentials in it.
+"""
+import os
+import sys
+import tempfile
+
+PLACEHOLDER = '{"auths": {"registry.invalid": {}}}\n'
+
+
+def create(path):
+    os.umask(0o077)
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    fd, temp = tempfile.mkstemp(dir=directory, prefix=".tool-helm-")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(PLACEHOLDER)
+            f.flush()
+            os.fsync(f.fileno())
+        # A hard link publishes the whole file at once, and unlike a rename it
+        # fails rather than replace a file helm wrote in the meantime.
+        try:
+            os.link(temp, path)
+        except FileExistsError:
+            pass
+    finally:
+        os.unlink(temp)
+
+
+def main():
+    path = os.environ.get("HELM_REGISTRY_CONFIG", "")
+    if not os.path.isabs(path):
+        print(f"tool.helm: HELM_REGISTRY_CONFIG {path!r} is not an absolute path", file=sys.stderr)
+        return 1
+    if os.path.lexists(path):
+        print(f"tool.helm: {path} exists, so it is left as it is", file=sys.stderr)
+        return 0
+    try:
+        create(path)
+    except OSError as e:
+        print(f"tool.helm: creating {path}: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

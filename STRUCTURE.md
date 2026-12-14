@@ -104,6 +104,7 @@ A feature's `hooks/` holds the scripts its `[hooks]` and `[check]` tables name
 | `tool.gitstead` | dev | darwin | copies `~/.config/gitstead/config.yaml` (settings shared by every Mac; the overlays add `config.d` fragments); zshrc fragment: `_gitstead_route_here`, `_gitstead_run`, which the agent launchers call; setting `gitstead.route_agents`; LaunchAgent `com.ashtonian.gitstead` (with gitstead and the gate lock's `gate-lock`); Brewfile: 1 cask |
 | `tool.go-cache-trim` | base | darwin | LaunchAgent `com.ashtonian.go-cache-trim` (with Homebrew's go) |
 | `tool.gpg-agent` | base | darwin | LaunchAgent `com.ashtonian.gpg-agent` (with Homebrew's gnupg) |
+| `tool.helm` | base | darwin, linux | `~/.config/helm/registry/config.json`, created once by its apply hook (0600, a placeholder entry) and never linked, copied or changed after, since `helm registry login` writes to it; its check reports one that names no registry or that other users can read; setting `helm.registry_config` (`HELM_REGISTRY_CONFIG`) |
 | `tool.htop` | base | darwin, linux | copies `~/.config/htop/htoprc` |
 | `tool.karabiner` | desktop | darwin | copies `~/.config/karabiner/karabiner.json`; Brewfile: 1 cask |
 | `tool.mise` | base | all | `~/.config/mise/conf.d/dotfiles.toml` (the pinned Go and default Node); settings `go.toolchain` (`GOTOOLCHAIN`) and `mise.canary` |

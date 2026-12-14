@@ -12,6 +12,8 @@ enable = [
   "tool.htop",
   "tool.colorls",
   "tool.mise",
+  # A registry config of helm's own, which never sends OCI chart pulls to the keychain.
+  "tool.helm",
   "brew.base",
   "brew.macos",
   "macos.spotlight",

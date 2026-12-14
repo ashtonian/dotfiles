@@ -322,7 +322,7 @@ removed.
 
 | Profile | Enables |
 | ------- | ------- |
-| `base` | Shared environment and zsh, git, ssh, gh/atuin/htop/colorls/mise settings, command-line packages, Spotlight exclusions (macOS) |
+| `base` | Shared environment and zsh, git, ssh, gh/atuin/htop/colorls/mise settings, helm's registry config, command-line packages, Spotlight exclusions (macOS) |
 | `dev` | Development apps, VS Code extensions, Go tools, Claude Code and MCP configs, the skills Claude Code and Codex share, Claude Code's Dracula theme |
 | `desktop` | Desktop and App Store apps (`brew.apps`, `brew.mas`), personal ones (`brew.desktop`: games, media, messaging, VPN; `brew.mas.personal`), OrbStack under its personal licence (`brew.dev-apps.personal`), the home cluster's command-line tools (`brew.homelab`), the RescueTime and WakaTime trackers, OpenCode and the agent telemetry collector (both reach the home cluster), the Mackup config, passkey prompts turned off (`browser.passkeys-off`), the Karabiner mouse mapping (`tool.karabiner`), Muxy with its shared settings (Dracula, FiraCode Nerd Font at 14), its command line tool and the other Macs as its remote servers |
 | `server` | Nothing yet; power, remote login and firewall settings arrive with `config.sh`'s migration |
@@ -912,6 +912,31 @@ muxy-reconcile --mode report   # what it would change, checked by Muxy; writes n
 
 The algorithm, configuration, exit statuses and troubleshooting:
 [docs/MUXY.md](docs/MUXY.md).
+
+## Helm OCI charts
+
+Feature `tool.helm` (base profile) gives helm a registry config of its own,
+`~/.config/helm/registry/config.json` (setting `helm.registry_config`), which
+every shell and agent exports as `HELM_REGISTRY_CONFIG`. When helm's registry
+config names no registry, helm looks every registry up in the system credential
+store; on macOS that is the keychain, and a lookup for a registry it holds a
+login for fails in agent and SSH sessions (`keychain cannot be accessed because
+the current session does not allow user interaction`), so
+`kustomize build --enable-helm` failed on public OCI charts. `dotfiles apply`
+creates the file once, mode 0600, with the placeholder entry
+`"registry.invalid": {}`, because an empty `"auths"` still names no registry.
+kustomize runs helm with a temporary `HELM_CONFIG_HOME`, so the variable, not
+helm's default path, is what reaches it.
+
+apply never links, copies over or changes the file after creating it:
+`helm registry login` keeps its credentials there, base64-encoded rather than in
+the keychain, and turning the feature off leaves the file and its logins. On
+macOS, registries logged in to before, which helm kept in the keychain, need
+`helm registry login` again. `dotfiles doctor` reports a file that names no
+registry, or that other users can read, for you to fix by hand. For a registry
+its own file has no login for, helm still reads Docker's config next; when a
+pull still reaches the keychain, see
+[Agent troubleshooting](docs/OPERATIONS.md#agent-troubleshooting).
 
 ## Multi-Machine Setup
 
