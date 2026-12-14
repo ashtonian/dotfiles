@@ -5,8 +5,8 @@
 # beside sync's `dotfiles apply`, which finds a formula's binary unlinked
 # mid-upgrade and removes the LaunchAgent that waits for it until the next sync.
 #
-# The lock is a BSD flock (/usr/bin/lockf) on logs/sync.flock, held on
-# descriptor 9 by the script's own shell. The file stays after a run; its
+# The lock is a flock on logs/sync.flock, held on descriptor 9 by the
+# script's own shell: BSD lockf on macOS, util-linux flock on Linux. The file stays after a run; its
 # existence never means the lock is held.
 
 # sync_lock_take LOG_DIR WAIT: hold the sync lock on descriptor 9, waiting up
@@ -24,7 +24,19 @@ sync_lock_take() {
     if ! sync_lock_inherited "$file"; then
         exec 9>>"$file" || return 73
     fi
-    /usr/bin/lockf -s -t "$wait" 9 || status=$?
+    if [[ -x /usr/bin/lockf ]]; then
+        /usr/bin/lockf -s -t "$wait" 9 || status=$?
+    else
+        # flock exits 1 when the lock stays held; lockf's status for that is 75.
+        if [[ $wait -eq 0 ]]; then
+            flock -n 9 || status=$?
+        else
+            flock -w "$wait" 9 || status=$?
+        fi
+        if [[ $status -eq 1 ]]; then
+            status=75
+        fi
+    fi
     if [[ $status -ne 0 ]]; then
         exec 9>&-
     fi
@@ -32,11 +44,17 @@ sync_lock_take() {
 }
 
 # sync_lock_inherited FILE: whether descriptor 9 is open on FILE (same device
-# and inode, through fstat; stat of /dev/fd/9 reports devfs's device instead).
+# and inode). BSD stat fstats its standard input (stat of /dev/fd/9 reports
+# devfs's device instead); GNU stat follows /proc/self/fd/9 to the file.
 sync_lock_inherited() {
     local held file
-    held=$(stat -f '%d:%i' 2>/dev/null <&9) || return 1
-    file=$(stat -f '%d:%i' "$1" 2>/dev/null) || return 1
+    if [[ -x /usr/bin/lockf ]]; then
+        held=$(stat -f '%d:%i' 2>/dev/null <&9) || return 1
+        file=$(stat -f '%d:%i' "$1" 2>/dev/null) || return 1
+    else
+        held=$(stat -L -c '%d:%i' /proc/self/fd/9 2>/dev/null) || return 1
+        file=$(stat -c '%d:%i' "$1" 2>/dev/null) || return 1
+    fi
     [[ "$held" == "$file" ]]
 }
 

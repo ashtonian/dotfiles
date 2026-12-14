@@ -1,0 +1,19 @@
+# A Coder workspace: a Linux container whose image provides the tools and whose
+# home is a volume. Only shell, git and agent configuration: no packages,
+# schedulers, publishing or host services, which the image and the home cluster
+# own. Used on its own, not after base and dev.
+
+[features]
+enable = [
+  "shell.env",
+  "shell.zsh",
+  "git",
+  "tool.gh",
+  "tool.htop",
+  # Claude Code: its rules, settings, delegation policy, MCP launcher and
+  # skills, and the managed-settings drop-in (`dotfiles apply --sudo`).
+  "agents.claude",
+  "agents.claude.bash",
+  "agents.claude.theme",
+  "agents.skills",
+]
