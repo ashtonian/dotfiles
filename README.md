@@ -1140,7 +1140,10 @@ keyboard markup, and keeps table spacing consistent.
 
 CI ([`ci.yml`](.github/workflows/ci.yml)) runs the engine tests on macOS and
 Linux and this suite on macOS, for pushes to `master` and pull requests from
-this repository's own branches. A pull request from a fork runs nothing, and
+this repository's own branches. A push skips those three jobs only if the
+latest successful PR run for that head tested the identical tree and parents
+and passed all three jobs. A direct push, missing evidence or manual rerun
+runs the suite. A pull request from a fork runs nothing, and
 its skipped jobs count as passing, so check an outside change by pushing its
 commits to a branch here.
 
