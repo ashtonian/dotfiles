@@ -25,10 +25,19 @@
 - **Review before anything leaves the machine.** A report, recommendation or upstream contribution gets a review pass against the code and current upstream state before it is published, filed or posted, ideally by a reviewer given the material rather than the author's reasoning. Opening or commenting on PRs and issues in a project I don't own, and agreeing to its contributor licence agreement, need my explicit approval each time.
 - **One subject per session.** When the work changes subject, start a fresh session with a written brief instead of carrying a compacted context into it.
 
+## Keep contexts small
+
+Every call re-reads the whole conversation, so a long one costs more than the work it carries. None of this lowers the quality bar below.
+
+- **A subagent takes one unit of work, then stops.** A unit is one fix, one PR or one round of review changes. At the end it writes a handoff (state, decisions, files, checks run and their results, what is open) and finishes. The next unit goes to a fresh subagent with a written brief.
+- **A subagent reports what is outside its brief instead of fixing it**, with the evidence and the fix it recommends, unless the problem blocks the brief. Inside the brief, *Do the real fix* holds in full.
+- **Long output goes to a file.** Redirect builds, test suites and logs, print the result and the failing lines, and read more of the file only when you need it.
+
 ## Check long-running work every 10 minutes, for up to an hour
 
 - **Anything that can run past a few minutes gets checked at least every 10 minutes** — gates, test and Linux-leg runs, benches, container rigs, image pulls, CI runs, deploys, lock queues, background commands and subagents. Never fire-and-forget, and never sit idle waiting for a completion notification.
 - Run it in the background, and set a 10-minute tick beside it (e.g. a background `sleep 600`, or a Monitor). On each tick, read its progress — log tail, lock holder/queue, container state, CI status — and give the user a one-line status. Act as soon as it goes wrong: a hang, an error in the log, no progress since the last tick.
+- **A subagent doesn't tick.** It starts one background command that returns when the job finishes, fails or stalls (no new output and no CPU progress for 10 minutes), and does nothing until it does. In Claude Code a subagent's prompt cache lasts 5 minutes, so each tick pays for its whole context again. The session that started it keeps the ticks.
 - A queued job counts too: check what is ahead of it and whether that holder is still making progress.
 - **Subagents and forks you are waiting on: never let 30 minutes pass without checking each one.** A hung agent never sends its completion notice, so waiting for it is how a session stalls. Check how recently its output file changed, following the symlink (`stat -L -f %m <file>` on macOS; without `-L` you read the link's own time), not its contents, or message it for a one-line status. If it has not moved since the last check, ask what it is blocked on; if it stays stuck, stop it and take the work back.
 - **Stop polling after an hour.** Each wait gets at most six ticks: an hour of checking the same CI run, deploy, queue or subagent. If it is still running then, tell the user its state, what it is waiting on and how to check it, and end the ticks. Resume only when the user asks or the work reports back. Every tick costs tokens, and an open-ended loop across many parallel waits can spend a week's budget in an afternoon.
