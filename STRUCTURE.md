@@ -76,7 +76,7 @@ A feature's `hooks/` holds the scripts its `[hooks]` and `[check]` tables name
 | `browser.passkeys-off` | desktop | darwin | `~/.local/share/browser-extensions/passkeys-off` (copy), `~/.local/bin/passkeys-off` |
 | `browser.stopthemadness` | opt-in | darwin | [StopTheMadness Pro](features/browser.stopthemadness/README.md) for Firefox (a user policy for the App Store app's signed add-on) and Brave and Chrome (native messaging hosts, `~/.local/bin/stopthemadness-setup`); requires `brew.mas` |
 | `brew.activity-trackers` | desktop | darwin | Brewfile: 1 brew, 1 cask, 2 vscode |
-| `brew.apps` | desktop | darwin | Brewfile: 26 cask |
+| `brew.apps` | desktop | darwin | Brewfile: 27 cask |
 | `brew.base` | base | darwin, linux | Brewfile: 5 tap, 90 brew |
 | `brew.desktop` | desktop | darwin | Brewfile: 1 tap, 1 brew, 7 cask (personal) |
 | `brew.dev-apps` | dev | darwin | Brewfile: 9 cask |
@@ -130,6 +130,7 @@ remove or move files, then run `dotfiles apply`; a file in the way is reported, 
 | `30-plugins.zsh` | Theme, completions, compinit (one dump per zsh version under `$XDG_CACHE_HOME/zsh`; full security check once a day, `-C` otherwise); deferred autosuggestions, plugins and selected OMZ snippets; syntax highlighting last |
 | `40-keybindings.zsh` | Emacs keys, navigation/history keys, then cached Atuin initialization when installed |
 | `50-aliases.zsh` | Convenience aliases; command-replacing and safety aliases gated to real sessions; eza listings as `ll`/`la`/`lt`; git aliases re-applied after the OMZ git plugin |
+| `55-finder.zsh` | macOS only: Finder navigation, Quick Look, hidden files and clipboard |
 | `60-functions.zsh` | Libraries, cached Helm completion, git-extras completion, cached zoxide (real sessions), direnv, mise activation (real sessions, uncached: it embeds the PATH) and gitstead |
 | `70-greeting.zsh` | Define optional greeting; called after local overrides |
 
@@ -218,6 +219,8 @@ respect `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`.
 | [features/tool.muxy/home/.local/bin/muxy](features/tool.muxy/home/.local/bin/muxy) | Run the `muxy` inside the installed Muxy app (`DOTFILES_MUXY_APP`, else `~/Applications`, else `/Applications`); what Muxy on another Mac starts over SSH |
 | [features/tool.muxy/home/.local/bin/muxy-reconcile](features/tool.muxy/home/.local/bin/muxy-reconcile) | Bring Muxy's `[[servers]]` in step with `~/.config/muxy/servers.d/*.toml`, leaving out this Mac; logs the change and writes nothing while `muxy.reconcile` is `report` (`--mode` for one run) |
 | [bin/gpg-agent-supervisor](bin/gpg-agent-supervisor) | Start gpg-agent in the GUI login and replace any agent started elsewhere every `GPG_AGENT_SUPERVISOR_SECONDS` (10) |
+| [bin/configure-desktop](bin/configure-desktop) | Optional Dock (dockutil), Finder defaults and checks, sidebar and duti associations |
+| [bin/finder-tools](bin/finder-tools) | [Developer Tools Quick Action](docs/FINDER.md) for Finder selections |
 | [bin/disable-aerials](bin/disable-aerials) | Rewrite the wallpaper store to a still desktop picture and the Floating Message screen saver, then restart WallpaperAgent; `--dry-run` reports only. `config.sh` runs it |
 
 ## Automation and data boundaries
