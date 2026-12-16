@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""One Finder Quick Action for development tasks. See docs/FINDER.md."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import plistlib
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+NAME = 'Developer Tools'
+MENU = ('Open in VS Code', 'Open in Terminal', 'Copy absolute paths', 'Copy SHA-256',
+        'Calculate size', 'Inspect file type', 'Inspect extended attributes', 'Inspect permissions',
+        'Pretty-print JSON', 'Validate YAML', 'Show Git status', 'Create symbolic link',
+        'Extract archive', 'Compare in VS Code')
+
+
+def workflow(script):
+    # Finder supplies the selection as argv to Automator's Run Shell Script action.
+    command = 'exec ' + shlex.quote(str(script)) + ' "$@"'
+    service = {'NSMenuItem': {'default': NAME}, 'NSMessage': 'runWorkflowAsService',
+               'NSPortName': 'WorkflowServiceRunner', 'NSSendFileTypes': ['public.item'],
+               'NSRequiredContext': {'NSApplicationIdentifier': 'com.apple.finder'}}
+    info = {'NSServices': [service]}
+    action = {
+        'ActionBundlePath': '/System/Library/Automator/Run Shell Script.action',
+        'ActionName': 'Run Shell Script', 'BundleIdentifier': 'com.apple.RunShellScript',
+        'Class Name': 'RunShellScriptAction', 'CanShowSelectedItemsWhenRun': False,
+        'AMAccepts': {'Container': 'List', 'Optional': True, 'Types': ['com.apple.cocoa.string']},
+        'AMProvides': {'Container': 'List', 'Types': ['com.apple.cocoa.string']},
+        'ActionParameters': {'COMMAND_STRING': command, 'inputMethod': 1,
+                             'shell': '/bin/zsh', 'source': '', 'CheckedForUserDefaultShell': True},
+        'isViewVisible': True,
+    }
+    metadata = {'workflowTypeIdentifier': 'com.apple.Automator.servicesMenu',
+                'serviceInputTypeIdentifier': 'com.apple.Automator.fileSystemObject',
+                'serviceOutputTypeIdentifier': 'com.apple.Automator.nothing',
+                'serviceApplicationBundleID': 'com.apple.finder', 'serviceApplicationPath':
+                    '/System/Library/CoreServices/Finder.app', 'serviceProcessesInput': 0}
+    doc = {'AMDocumentVersion': '2', 'actions': [{'action': action}], 'connectors': {},
+           'workflowMetaData': metadata}
+    return {'Info.plist': plistlib.dumps(info), 'document.wflow': plistlib.dumps(doc)}
+
+
+def install(services):
+    target = services / (NAME + '.workflow')
+    files = workflow(Path(__file__).resolve())
+    services.mkdir(parents=True, exist_ok=True)
+    if target.exists() or target.is_symlink():
+        if all((target / 'Contents' / k).is_file() and
+               (target / 'Contents' / k).read_bytes() == v for k, v in files.items()):
+            return
+        raise ValueError(f'Refusing to replace {target}. Move it aside first.')
+    with tempfile.TemporaryDirectory(dir=services) as tmp:
+        contents = Path(tmp) / 'Contents'
+        contents.mkdir()
+        for name, data in files.items():
+            (contents / name).write_bytes(data)
+        # Publish only a complete workflow. Never merge into an existing bundle.
+        target.mkdir()
+        contents.rename(target / 'Contents')
+    print(f'Installed {target}. Enable it under Finder Quick Actions if necessary.')
+
+
+def capture(*args):
+    return subprocess.check_output(args, text=True, errors='replace')
+
+
+def preview(output):
+    # Keep file contents off the clipboard. Remove the private preview on close.
+    with tempfile.TemporaryDirectory() as tmp:
+        report = Path(tmp) / 'Developer Tools.txt'
+        report.write_text(output or '(no output)\n', encoding='utf-8')
+        subprocess.run(['qlmanage', '-p', report], stdout=subprocess.DEVNULL, check=True)
+
+
+def checksum(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def perform(action, paths):
+    if not paths:
+        raise ValueError('Select one or more files or folders.')
+    first = paths[0]
+    if action in ('Copy absolute paths', 'Copy SHA-256'):
+        if action == 'Copy SHA-256':
+            if not all(p.is_file() for p in paths):
+                raise ValueError('Select regular files for checksums.')
+            value = checksum(first) if len(paths) == 1 else '\n'.join(f'{checksum(p)}  {p}' for p in paths)
+        else:
+            value = '\n'.join(map(str, paths))
+        subprocess.run(['pbcopy'], input=value, text=True, check=True)
+    elif action == 'Open in VS Code':
+        subprocess.run(['open', '-a', 'Visual Studio Code', *paths], check=True)
+    elif action == 'Compare in VS Code':
+        if len(paths) != 2 or not all(p.is_file() for p in paths):
+            raise ValueError('Select two files to compare.')
+        code = '/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code'
+        subprocess.run([shutil.which('code') or code, '--diff', *paths], check=True)
+    elif action == 'Extract archive':
+        subprocess.run(['open', '-a', 'Archive Utility', *paths], check=True)
+    elif action == 'Create symbolic link':
+        if len(paths) != 1:
+            raise ValueError('Select one item to link.')
+        first.with_name(first.name + '.link').symlink_to(first)
+    elif action in ('Show Git status', 'Open in Terminal'):
+        folders = dict.fromkeys(p if p.is_dir() else p.parent for p in paths)
+        if action == 'Open in Terminal':
+            subprocess.run(['open', '-a', 'Terminal', *folders], check=True)
+        else:
+            preview('\n'.join(f'{p}\n' + capture('git', '-C', p, 'status', '--short', '--branch')
+                              for p in folders))
+    elif action in ('Pretty-print JSON', 'Validate YAML'):
+        if not all(p.is_file() for p in paths):
+            raise ValueError('Select regular files.')
+        if action == 'Pretty-print JSON':
+            preview('\n'.join(f'{p}\n' + capture('jq', '.', p) for p in paths))
+        else:
+            for path in paths:
+                subprocess.run(['yq', 'eval', '.', path], stdout=subprocess.DEVNULL, check=True)
+            preview('Valid YAML syntax:\n' + '\n'.join(map(str, paths)))
+    else:
+        args = {'Calculate size': ['du', '-sh'], 'Inspect file type': ['file'],
+                'Inspect extended attributes': ['xattr', '-l'], 'Inspect permissions': ['ls', '-ldeO@']}
+        preview(capture(*args[action], *paths))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--install', action='store_true')
+    parser.add_argument('paths', type=Path, nargs='*')
+    args = parser.parse_args()
+    if sys.platform != 'darwin' or os.geteuid() == 0:
+        parser.error('Run as your macOS user.')
+    if args.install:
+        install(Path.home() / 'Library/Services')
+        return
+    # Services do not inherit an interactive shell's Homebrew environment.
+    os.environ['PATH'] = '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin'
+    chosen = capture('osascript', '-e', 'on run choices',
+                     '-e', 'set picked to choose from list choices with title "Developer Tools"',
+                     '-e', 'if picked is false then return ""',
+                     '-e', 'return item 1 of picked', '-e', 'end run', *MENU).strip()
+    if chosen:
+        perform(chosen, [p.absolute() for p in args.paths])
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        sys.exit(str(exc))

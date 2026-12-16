@@ -41,6 +41,11 @@ accepting; it is optional. Open a new terminal after installation.
 
 ## First login
 
+- **Finder tools.** [Finder setup and macOS 27 checks](docs/FINDER.md) cover
+  the optional preferences, Zsh commands, Quick Look and the Developer Tools
+  Quick Action. Run `~/.dotfiles/bin/configure-desktop finder` to change only
+  Finder-related settings. Run `~/.dotfiles/bin/configure-desktop check-finder`
+  to inspect saved preferences.
 - **Dock and Finder.** The optional macOS setup replaces the current user's Dock
   with the configured apps present on this Mac and adds existing folders to
   Finder Favorites (home, projects, Downloads, Desktop, Documents, Applications
@@ -424,6 +429,7 @@ profiles = ["base", "dev", "desktop", "studio", "personal"]
 ├── 30-plugins.zsh     # Zinit plugins (turbo mode)
 ├── 40-keybindings.zsh # Key bindings + Atuin
 ├── 50-aliases.zsh     # Aliases
+├── 55-finder.zsh      # Finder and clipboard (macOS)
 ├── 60-functions.zsh   # Functions & external sources
 └── 70-greeting.zsh    # Optional terminal greeting
 ```

@@ -32,6 +32,7 @@ fi
 # 30 - Plugins (zinit turbo mode)
 # 40 - Keybindings
 # 50 - Aliases
+# 55 - Finder on macOS
 # 60 - Functions and completions
 
 # Numbered modules only: zshenv.zsh, zprofile.zsh, zlogin.zsh and this file live

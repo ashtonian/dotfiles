@@ -3,6 +3,8 @@
 import argparse
 import os
 from pathlib import Path
+import platform
+import plistlib
 import pwd
 import shutil
 import subprocess
@@ -61,7 +63,7 @@ def dock():
 def associations():
     handlers = [
         ('Visual Studio Code.app', 'com.microsoft.VSCode',
-         'txt md json yaml yml toml xml py go js ts sh c h cpp hpp swift'),
+         'txt md json yaml yml toml xml py go js ts sh c h cpp hpp swift proto tf tfvars hcl zsh'),
         ('IINA.app', 'com.colliderli.iina', 'mkv mp3 mp4 mov m4v flac'),
     ]
     failed = []
@@ -78,27 +80,113 @@ def associations():
         raise RuntimeError('Could not set defaults for ' + ', '.join(failed))
 
 
+def projects_folder():
+    return next((HOME / name for name in ('projects', 'Projects') if (HOME / name).is_dir()), None)
+
+
+def finder_preferences():
+    # These keys are implementation details. See docs/FINDER.md for UI checks.
+    prefs = {
+        'AppleShowAllFiles': True,             # Dotfiles
+        'ShowPathbar': True,                   # Clickable parent folders
+        'ShowStatusBar': True,                 # Item counts and free space
+        '_FXShowPosixPathInTitle': True,       # Full path in the title
+        '_FXSortFoldersFirst': True,           # When sorted by name
+        '_FXSortFoldersFirstOnDesktop': True,
+        'FXDefaultSearchScope': 'SCcf',        # Search this folder
+        'FXPreferredViewStyle': 'Nlsv',        # List view
+        'SearchRecentsSavedViewStyle': 'Nlsv',
+        'FinderSpawnTab': True,                # Command-double-click
+        'WarnOnEmptyTrash': True,
+        'FXEnableExtensionChangeWarning': False,
+        'ShowPreviewPane': True,
+        'QuitMenuItem': True,
+        'DisableAllAnimations': True,
+        'ShowExternalHardDrivesOnDesktop': True,
+        'ShowHardDrivesOnDesktop': True,
+        'ShowMountedServersOnDesktop': True,
+        'ShowRemovableMediaOnDesktop': True,
+        'OpenWindowForNewRemovableDisk': True,
+    }
+    projects = projects_folder()
+    if projects:
+        # Write the URL first. Leave the user's target alone without a checkout folder.
+        prefs['NewWindowTargetPath'] = projects.as_uri() + '/'
+        prefs['NewWindowTarget'] = 'PfLo'
+    return {
+        'com.apple.finder': prefs,
+        'NSGlobalDomain': {
+            'AppleShowAllExtensions': True,
+            'com.apple.springing.enabled': True,  # Open folders during drag
+            'com.apple.springing.delay': 0.0,
+        },
+        'com.apple.desktopservices': {
+            'DSDontWriteNetworkStores': True,  # Avoid .DS_Store on shares
+            'DSDontWriteUSBStores': True,
+        },
+        'com.apple.frameworks.diskimages': {
+            'auto-open-ro-root': True,
+            'auto-open-rw-root': True,
+        },
+    }
+
+
+def finder():
+    for domain, prefs in finder_preferences().items():
+        for key, value in prefs.items():
+            kind = {bool: '-bool', float: '-float', str: '-string'}[type(value)]
+            run('defaults', 'write', domain, key, kind, str(value).lower() if isinstance(value, bool) else str(value))
+    # Merge these panes without resetting other pane choices.
+    run('defaults', 'write', 'com.apple.finder', 'FXInfoPanesExpanded', '-dict-add',
+        'General', '-bool', 'true', 'OpenWith', '-bool', 'true', 'Privileges', '-bool', 'true')
+    if (HOME / 'Library').is_dir():
+        run('chflags', 'nohidden', HOME / 'Library')
+    print('Relaunch Finder after file transfers finish. Sign out and back in for SMB changes.')
+
+
+def check_finder():
+    """Report saved values without changing preferences or restarting Finder."""
+    print('macOS', platform.mac_ver()[0], '— checking stored values only')
+    mismatches = []
+    for domain, prefs in finder_preferences().items():
+        try:
+            result = run('defaults', 'export', domain, '-', stdout=subprocess.PIPE)
+            data = plistlib.loads(result.stdout)
+        except (subprocess.CalledProcessError, plistlib.InvalidFileException):
+            mismatches.append(f'{domain}: no readable preferences')
+            continue
+        if domain == 'com.apple.finder':
+            for pane in ('General', 'OpenWith', 'Privileges'):
+                if not data.get('FXInfoPanesExpanded', {}).get(pane):
+                    mismatches.append(f'FXInfoPanesExpanded.{pane}')
+        for key, expected in prefs.items():
+            if data.get(key) != expected:
+                mismatches.append(f'{domain} {key}: saved {data.get(key)!r}, expected {expected!r}')
+    if mismatches:
+        raise RuntimeError('\n'.join(mismatches))
+    print('Saved preferences match. Verify Finder behavior using docs/FINDER.md.')
+
+
 def sidebar():
     source = Path(__file__).resolve().parents[1] / 'lib_sh/finder-favorites.m'
-    projects = HOME / 'projects'
-    if not projects.is_dir():
-        projects = HOME / 'Projects'
-    folders = [HOME, projects, HOME / 'Downloads', HOME / 'Desktop', HOME / 'Documents',
+    folders = [HOME, projects_folder(), HOME / 'Downloads', HOME / 'Desktop', HOME / 'Documents',
                APPS, APPS / 'Utilities']
     with tempfile.TemporaryDirectory() as build:
         helper = Path(build) / 'finder-favorites'
         run('xcrun', 'clang', '-fobjc-arc', '-Wno-deprecated-declarations',
             '-framework', 'Foundation', '-framework', 'CoreServices', source, '-o', helper)
-        run(helper, *(p for p in folders if p.is_dir()))
+        run(helper, *(p for p in folders if p and p.is_dir()))
 
 
 if __name__ == '__main__':
+    commands = {'dock': dock, 'sidebar': sidebar, 'associations': associations,
+                'finder': finder, 'check-finder': check_finder}
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('preference', choices=['dock', 'sidebar', 'associations'])
+    parser.add_argument('preference', choices=commands)
     args = parser.parse_args()
     if sys.platform != 'darwin' or os.geteuid() == 0:
         parser.exit(1, 'Run configure-desktop as your macOS user.\n')
     try:
-        {'dock': dock, 'sidebar': sidebar, 'associations': associations}[args.preference]()
+        commands[args.preference]()
     except (OSError, subprocess.CalledProcessError, RuntimeError) as exc:
         sys.exit(f'{args.preference}: {exc}')
