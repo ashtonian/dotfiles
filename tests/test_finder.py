@@ -123,6 +123,24 @@ class Finder(unittest.TestCase):
         (self.home / 'git').write_text('#!/bin/sh\nexit 1\n')
         zsh(setup + '! finder_repo')
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires macOS defaults')
+    def test_native_preferences_round_trip_in_isolated_domains(self):
+        # Route every call, including the global keys, to disposable plist paths.
+        # Never restart Finder or write the runner's actual preferences.
+        def isolated(executable, verb, domain, *args, **kwargs):
+            self.assertEqual(executable, 'defaults')
+            self.assertIn(verb, ('write', 'export'))
+            self.assertIn(domain, domains)
+            return subprocess.run(['defaults', verb, str(self.home / domain), *args],
+                                  check=True, **kwargs)
+
+        (self.home / 'projects').mkdir()
+        domains = desktop.finder_preferences()
+        with patch.object(desktop, 'run', side_effect=isolated):
+            desktop.finder()
+            desktop.finder()
+            desktop.check_finder()
+
     @unittest.skipUnless(sys.platform == 'darwin', 'requires macOS frameworks')
     def test_native_workflow_loads_without_running_or_installing(self):
         tools.install(self.home)
