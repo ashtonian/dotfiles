@@ -106,6 +106,32 @@ class Finder(unittest.TestCase):
                 tools.perform('Create symbolic link', [one])
             self.assertTrue(one.with_name(one.name + '.link').samefile(one))
 
+    def test_previews_show_what_a_failing_tool_reported(self):
+        bin_dir = self.home / 'bin'
+        bin_dir.mkdir()
+        for name in ('du', 'jq', 'yq', 'git'):
+            tool = bin_dir / name
+            tool.write_text(f'#!/bin/sh\necho "partial output"\necho "{name}: the reason" >&2\nexit 3\n')
+            tool.chmod(0o700)
+        item = self.home / 'item'
+        item.write_text('{')
+        with patch.object(tools, 'preview') as preview, patch.dict(os.environ, PATH=str(bin_dir)):
+            for action, name in (('Calculate size', 'du'), ('Pretty-print JSON', 'jq'),
+                                 ('Validate YAML', 'yq'), ('Show Git status', 'git')):
+                tools.perform(action, [item])
+                shown = preview.call_args.args[0]
+                self.assertIn('partial output', shown, action)
+                self.assertIn(f'{name}: the reason', shown, action)
+                self.assertIn(f'{name} exited with status 3', shown, action)
+                self.assertNotIn('Valid YAML', shown)
+
+    def test_an_interrupted_install_can_be_repeated(self):
+        with patch.object(Path, 'rename', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            tools.install(self.home)
+        self.assertEqual(list(self.home.iterdir()), [], 'nothing is left in Services')
+        tools.install(self.home)
+        self.assertTrue((self.home / 'Developer Tools.workflow/Contents/document.wflow').is_file())
+
     @unittest.skipUnless(shutil.which('zsh'), 'requires zsh')
     def test_shell_navigation(self):
         def zsh(script):

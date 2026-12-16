@@ -35,6 +35,8 @@ Select files or directories in Finder, then Control-click → Quick Actions →
 Developer Tools. Check Services or Customize if hidden. The workflow calls the
 current checkout of [finder-tools](../bin/finder-tools) with the selection as
 arguments. It needs Python 3. It never rewrites selected JSON or YAML.
+When a tool fails, as on invalid JSON or YAML or a folder it can only partly
+read, the preview shows what it printed and its exit status.
 
 | Choose | Result |
 | --- | --- |

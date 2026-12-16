@@ -141,6 +141,8 @@ def finder():
         'General', '-bool', 'true', 'OpenWith', '-bool', 'true', 'Privileges', '-bool', 'true')
     if (HOME / 'Library').is_dir():
         run('chflags', 'nohidden', HOME / 'Library')
+        # A new account hides it with this attribute as well. It is absent once removed.
+        subprocess.run(['xattr', '-d', 'com.apple.FinderInfo', HOME / 'Library'], stderr=subprocess.DEVNULL)
     print('Relaunch Finder after file transfers finish. Sign out and back in for SMB changes.')
 
 

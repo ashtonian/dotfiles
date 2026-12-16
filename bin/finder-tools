@@ -56,18 +56,26 @@ def install(services):
             return
         raise ValueError(f'Refusing to replace {target}. Move it aside first.')
     with tempfile.TemporaryDirectory(dir=services) as tmp:
-        contents = Path(tmp) / 'Contents'
-        contents.mkdir()
+        bundle = Path(tmp) / target.name
+        (bundle / 'Contents').mkdir(parents=True)
         for name, data in files.items():
-            (contents / name).write_bytes(data)
-        # Publish only a complete workflow. Never merge into an existing bundle.
-        target.mkdir()
-        contents.rename(target / 'Contents')
+            (bundle / 'Contents' / name).write_bytes(data)
+        # One rename, so an interrupted install never leaves a partial bundle.
+        bundle.rename(target)
     print(f'Installed {target}. Enable it under Finder Quick Actions if necessary.')
 
 
 def capture(*args):
     return subprocess.check_output(args, text=True, errors='replace')
+
+
+def report(*args):
+    # A failing exit is often the answer: invalid JSON, or a folder du could
+    # only partly read. Show what the tool printed along with the status.
+    result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+    if result.returncode:
+        return f'{result.stdout}({args[0]} exited with status {result.returncode})\n'
+    return result.stdout
 
 
 def preview(output):
@@ -116,21 +124,21 @@ def perform(action, paths):
         if action == 'Open in Terminal':
             subprocess.run(['open', '-a', 'Terminal', *folders], check=True)
         else:
-            preview('\n'.join(f'{p}\n' + capture('git', '-C', p, 'status', '--short', '--branch')
+            preview('\n'.join(f'{p}\n' + report('git', '-C', p, 'status', '--short', '--branch')
                               for p in folders))
     elif action in ('Pretty-print JSON', 'Validate YAML'):
         if not all(p.is_file() for p in paths):
             raise ValueError('Select regular files.')
         if action == 'Pretty-print JSON':
-            preview('\n'.join(f'{p}\n' + capture('jq', '.', p) for p in paths))
+            preview('\n'.join(f'{p}\n' + report('jq', '.', p) for p in paths))
         else:
-            for path in paths:
-                subprocess.run(['yq', 'eval', '.', path], stdout=subprocess.DEVNULL, check=True)
-            preview('Valid YAML syntax:\n' + '\n'.join(map(str, paths)))
+            # select(false) parses every document and prints none of them.
+            preview('\n'.join(f'{p}\n' + (report('yq', 'eval', 'select(false)', p) or 'Valid YAML syntax\n')
+                              for p in paths))
     else:
         args = {'Calculate size': ['du', '-sh'], 'Inspect file type': ['file'],
                 'Inspect extended attributes': ['xattr', '-l'], 'Inspect permissions': ['ls', '-ldeO@']}
-        preview(capture(*args[action], *paths))
+        preview(report(*args[action], *paths))
 
 
 def main():
