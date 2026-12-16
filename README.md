@@ -521,7 +521,7 @@ leftover cask: `brew uninstall --cask claude-code`.
 | --------- | ------- | -------- | ---------- |
 | `gptmore [args...]` | GPT-6.1 Sol | `xhigh` | Connects to the local remote-control server in the current directory (`-C "$PWD"`; without it the session runs in the server's `~`) and skips Codex approvals and sandboxing. Leaves out the ChatGPT connectors (`--disable apps`) unless the launch sets `CODEX_CONNECTORS=1`. The server gives the session the delegation policy |
 | `gptmax [args...]` | GPT-6 Astra | `max` | Same, with Astra |
-| `claudemore [args...]` | `opus[1m]` | `xhigh` | Names the session, enables Remote Control, and skips Claude permission checks. Leaves out the claude.ai connectors (`ENABLE_CLAUDEAI_MCP_SERVERS=false`) unless the launch sets `CLAUDE_CONNECTORS=1`, and appends the delegation policy (`--append-system-prompt-file ~/.config/agent-delegation/policy.md`). Started on a drive under `/Volumes`, the session keeps its scratch and its commands' caches on that drive (`CLAUDE_CODE_TMPDIR`, `DOTFILES_CACHE_HOME`; docs/OPERATIONS.md) |
+| `claudemore [args...]` | `opus[1m]` | `xhigh` | Names the session, enables Remote Control, skips Claude permission checks, and compacts near 300K tokens (`--autocompact 335000`). Leaves out the claude.ai connectors (`ENABLE_CLAUDEAI_MCP_SERVERS=false`) unless the launch sets `CLAUDE_CONNECTORS=1`, and appends the delegation policy (`--append-system-prompt-file ~/.config/agent-delegation/policy.md`). Started on a drive under `/Volumes`, the session keeps its scratch and its commands' caches on that drive (`CLAUDE_CODE_TMPDIR`, `DOTFILES_CACHE_HOME`; docs/OPERATIONS.md) |
 | `claudemax [args...]` | `fable[1m]` | `xhigh` | Same behavior with the Fable alias |
 
 Started in a gitstead workspace's folder or one of its replicas, each launcher
@@ -648,7 +648,8 @@ shares ([features/agents.claude/claude.toml](features/agents.claude/claude.toml)
 | --- | --- | --- |
 | `model` | `opus` | What a plain `claude` starts with; the launchers pass their own |
 | `effortLevel` | `xhigh` | The launchers' effort, for a plain `claude` too |
-| `autoCompactEnabled`, `autoCompactWindow` | `true`, `400000` | Compact long before the 1M window fills |
+| `autoCompactEnabled`, `autoCompactWindow` | `true`, `335000` | Compact near 300K tokens, long before the 1M window fills (Claude Code starts about 35K below the window). A window saved for one model with `/autocompact` wins over this key, so the launchers pass the same number as `--autocompact`, which subagents inherit |
+| `bashOutputMaxChars` | `10000` | Longer command output goes to a file, and the session gets a preview and its path (Claude Code's default is 30000) |
 | `statusLine` | `bash ~/.claude/statusline-p10k.sh` | The linked status line |
 | `skipDangerousModePermissionPrompt` | `true` | The launchers start in bypass mode |
 | `agentPushNotifEnabled` | `true` | Push notifications for agent sessions |

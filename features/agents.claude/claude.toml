@@ -9,10 +9,16 @@
 model = "opus"
 effortLevel = "xhigh"
 
-# Compact well before the 1M window fills: long sessions stay cheaper and the
-# summary keeps more of what matters.
+# Compact well before the 1M window fills: every request re-reads the whole
+# context. Claude Code compacts about 35K below the window, so near 300K here.
+# A window it saved for one model (modelSettings) wins over this key, so the
+# launchers pass the same number as --autocompact, which wins over both.
 autoCompactEnabled = true
-autoCompactWindow = 400000
+autoCompactWindow = 335000
+
+# A longer command output is saved to a file, and the session gets a preview and
+# its path. The default, 30000, stays in the context for every later request.
+bashOutputMaxChars = 10000
 
 statusLine = { type = "command", command = "bash ~/.claude/statusline-p10k.sh" }
 

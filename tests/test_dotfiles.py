@@ -3412,6 +3412,13 @@ class ClaudeLaunchers(Fixture):
         _, _, env = self.launch('claudemore', CLAUDE_CONNECTORS='1')
         self.assertNotIn('ENABLE_CLAUDEAI_MCP_SERVERS', env)
 
+    def test_sessions_compact_at_the_shared_window(self):
+        shared = tomllib.loads((FEATURES / 'agents.claude/claude.toml').read_text())
+        for launcher in ('claudemore', 'claudemax'):
+            _, argv, _ = self.launch(launcher)
+            self.assertEqual(argv[argv.index('--autocompact') + 1], str(shared['autoCompactWindow']),
+                             'the flag and settings.json give the same window')
+
     def test_remote_control_follows_the_setting(self):
         _, argv, _ = self.launch('claudemore', 'x')
         self.assertEqual(argv[argv.index('--remote-control') + 1], argv[argv.index('--name') + 1],
