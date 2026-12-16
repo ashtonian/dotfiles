@@ -633,10 +633,14 @@ restart.
 `dotfiles doctor` reports a Mac whose managed files predate the hook; until
 `dotfiles apply --sudo` runs there, its sessions start without the policy.
 
-`claude-subagent-economics [--days N] [--projects DIR]` (default 30 days,
+`claude-subagent-economics [--days N] [--projects DIR] [--spend]` (default 30 days,
 `~/.claude/projects`) prices the recent `scout`, `reader`, Explore and
 general-purpose runs from the Claude Code transcripts at Opus rates, and the
 break-even size of the main session re-reading what a cheaper subagent cited.
+`--spend` reports instead where the money went: main sessions, long subagents
+(200 or more requests) and short ones, each priced by model at API list rates
+and split into re-reading the context, adding to it, writing it again after the
+cache expired, and output, with the median context and the number of compactions.
 Codex has no counterpart: its transcripts record usage in another shape, and
 nothing reads them yet.
 
