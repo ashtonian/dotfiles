@@ -19,6 +19,12 @@ In Claude Code they are subagent types for the Agent tool; in Codex, `agent_type
 - Ask the question; do not hand over your hypothesis. "Where is X validated?", not "Confirm X is validated in Y."
 - Name the exact files, directories or commands in scope.
 
+## Subagents that write code
+
+- One unit of work each: one fix, one PR or one round of review changes. Split what one subagent can't finish in a single context.
+- The brief stands alone: the goal, what is ruled out, the files to read, the checks that decide it is done, and what is out of scope.
+- Start the next unit in a fresh subagent, with the last one's handoff in its brief. Message a finished subagent only about its own unit.
+
 ## Using results
 
 - Subagent reports are leads, not facts, and that includes a fetch agent's page summary. Before a decision, an edit or a statement to the user depends on a claim, read the cited lines yourself. That is a read of the cited range, not a redo of the task.

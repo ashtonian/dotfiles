@@ -612,7 +612,8 @@ turn off apps and plugins and rely on their instructions to stay read-only;
 the Claude Code subagents' tool lists include Bash, so the same holds there.
 
 `~/.config/agent-delegation/policy.md` says what the session hands them and what
-it keeps on its own model, and that their reports are leads to check, not facts.
+it keeps on its own model, that their reports are leads to check, not facts, and
+that a subagent that writes code gets one unit of work and a brief of its own.
 A `SessionStart` hook in each harness's managed settings, installed by
 `dotfiles apply --sudo` (see [Agent shells](#agent-shells)), prints it
 into the context of every top-level session, whichever way it starts: the
