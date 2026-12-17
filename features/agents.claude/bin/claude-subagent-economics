@@ -2,22 +2,18 @@
 """Price recent subagent runs from Claude Code transcripts, and the break-even
 size of the main session re-reading what a cheaper subagent cited.
 
-Usage: claude-subagent-economics [--days N] [--projects DIR] [--spend]
+Usage: claude-subagent-economics [--days N] [--projects DIR]
 
 Reads <projects>/<project>/<session>/subagents/agent-*.meta.json and the run
 transcripts beside them, for runs of the agent types listed in OFFLOADABLE
 changed in the last N days. Prices are Opus 5.5 API rates; Sonnet and Haiku
 are priced as fixed ratios of them.
 
-With --spend, reads every transcript instead and reports what main sessions and
-subagents cost in the last N days, priced by model, and how much of it went to
-re-reading the context, adding to it, writing it again after the prompt cache
-expired, and output.
+agent-spend reports what whole sessions cost and why.
 
 Exit status: 0 ok, 1 no runs found, 64 usage.
 """
 import argparse
-from collections import Counter
 import json
 import statistics
 import sys
@@ -26,16 +22,12 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agents.delegation/lib"))
-from agent_cost import OPUS, context_tokens, price_request, transcript_requests
+from agent_cost import OPUS
 
 SONNET_RATIO = 0.5    # Sonnet 5.5 is half of Opus 5.5 on every token class
 HAIKU_RATIO = 0.025   # Haiku 5.5, prompts under 100K tokens
 VERIFY_OUTPUT_TOKENS = 300  # the parent's Read calls that open the cited ranges
 OFFLOADABLE = {"Explore", "general-purpose", "scout", "reader"}
-
-LONG_RUN = 200  # requests; a subagent with this many is reported apart from the short ones
-KINDS = ("main sessions", f"subagents, {LONG_RUN}+ requests", f"subagents, under {LONG_RUN} requests")
-PARTS = ("re-read", "added", "expired", "output")
 
 
 def assistant_usage(path: Path):
@@ -128,49 +120,6 @@ def price_runs(projects: Path, cutoff: float):
     return rows
 
 
-def spend(projects: Path, cutoff: float):
-    """Costs, runs and contexts by KINDS, and the request count of each unpriced model."""
-    totals = {kind: {"runs": 0, "requests": 0, "compactions": 0, "contexts": [], "cost": Counter()} for kind in KINDS}
-    unpriced, seen = Counter(), set()
-    for path in sorted(projects.glob("**/*.jsonl")):
-        if path.stat().st_mtime < cutoff:
-            continue
-        requests, compactions = transcript_requests(path, cutoff, seen)
-        if not requests:
-            continue
-        kind = KINDS[0] if "subagents" not in path.parts else KINDS[1 if len(requests) >= LONG_RUN else 2]
-        total = totals[kind]
-        total["runs"] += 1
-        total["compactions"] += compactions
-        for previous, request in zip([None, *requests], requests):
-            cost = price_request(request, previous)
-            if cost is None:
-                unpriced[request["model"]] += 1
-                continue
-            total["requests"] += 1
-            total["contexts"].append(context_tokens(request))
-            total["cost"].update(cost)
-    return totals, unpriced
-
-
-def print_spend(totals, unpriced, days):
-    whole = sum(sum(t["cost"].values()) for t in totals.values())
-    print(f"last {days} days at API list prices: ${whole:.2f}")
-    print(f"{'':32s}{'runs':>6s}{'requests':>10s}{'cost':>10s}{'share':>7s}"
-          + "".join(f"{part:>9s}" for part in PARTS) + f"{'context':>9s}{'compactions':>13s}")
-    for kind, total in totals.items():
-        cost = sum(total["cost"].values())
-        context = statistics.median(total["contexts"]) if total["contexts"] else 0
-        print(f"{kind:32s}{total['runs']:6d}{total['requests']:10d}{cost:10.2f}{cost / whole if whole else 0:7.0%}"
-              + "".join(f"{total['cost'][part] / cost if cost else 0:9.0%}" for part in PARTS)
-              + f"{context / 1000:8.0f}K{total['compactions']:13d}")
-    print("\nre-read: cached context read again. added: new context. expired: context written again after its\n"
-          "cache ran out. context: median tokens per request.")
-    for model, count in sorted(unpriced.items()):
-        if model != "<synthetic>":
-            print(f"not priced: {model or 'an unnamed model'} (requests: {count})")
-
-
 def quantile(values, p):
     values = sorted(values)
     return values[min(len(values) - 1, int(p * len(values)))]
@@ -181,8 +130,6 @@ def main(argv):
     parser.add_argument("--days", type=int, default=30, help="runs changed in the last N days (default 30)")
     parser.add_argument("--projects", type=Path, default=Path.home() / ".claude/projects",
                         help="Claude Code's projects directory (default ~/.claude/projects)")
-    parser.add_argument("--spend", action="store_true",
-                        help="report what main sessions and subagents cost and why, instead of the break-even")
     try:
         args = parser.parse_args(argv)
     except SystemExit as e:
@@ -192,14 +139,6 @@ def main(argv):
         return 64
 
     cutoff = time.time() - args.days * 86400
-    if args.spend:
-        totals, unpriced = spend(args.projects, cutoff)
-        if not any(total["runs"] for total in totals.values()):
-            print(f"claude-subagent-economics: no sessions in {args.projects} in the last {args.days} days", file=sys.stderr)
-            return 1
-        print_spend(totals, unpriced, args.days)
-        return 0
-
     rows = price_runs(args.projects, cutoff)
     if not rows:
         print(f"claude-subagent-economics: no subagent runs in {args.projects} in the last {args.days} days", file=sys.stderr)

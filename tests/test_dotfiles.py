@@ -1,4 +1,3 @@
-import datetime
 import json
 import os
 import plistlib
@@ -3634,62 +3633,9 @@ class Delegation(unittest.TestCase):
 class SubagentEconomics(Fixture):
     SCRIPT = FEATURES / 'agents.claude/bin/claude-subagent-economics'
 
-    def run_script(self, projects, *args):
-        return subprocess.run([sys.executable, '-I', str(self.SCRIPT), '--projects', str(projects), '--days', '7', *args],
+    def run_script(self, projects):
+        return subprocess.run([sys.executable, '-I', str(self.SCRIPT), '--projects', str(projects), '--days', '7'],
                               env=self.env, capture_output=True, text=True, timeout=30)
-
-    @staticmethod
-    def request(mid, age, read, write, output=0, hour=False, model='claude-opus-5-5', **extra):
-        usage = {'input_tokens': 0, 'cache_read_input_tokens': read, 'cache_creation_input_tokens': write,
-                 'cache_creation': {'ephemeral_1h_input_tokens': write if hour else 0}, 'output_tokens': output}
-        at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=age)
-        return json.dumps({'type': 'assistant', 'timestamp': at.isoformat().replace('+00:00', 'Z'),
-                           'message': {'id': mid, 'model': model, 'usage': usage}, **extra}) + '\n'
-
-    def spend_rows(self, files):
-        for name, lines in files.items():
-            path = self.path / 'projects/project' / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(''.join(lines))
-        p = self.run_script(self.path / 'projects', '--spend')
-        self.assertEqual(p.returncode, 0, p.stderr)
-        rows = {}
-        for line in p.stdout.splitlines():
-            if line.startswith(('main sessions', 'subagents')):
-                rows[line[:32].strip()] = line[32:].split()
-        return p.stdout, rows
-
-    def test_spend_separates_expired_caches_by_their_lifetime(self):
-        # 400 s between the second and third requests: past a subagent's 5-minute
-        # cache, inside the main session's 1-hour one.
-        out, rows = self.spend_rows({
-            'session.jsonl': [self.request('m1', 1000, 0, 100_000, hour=True),
-                              self.request('m2', 900, 100_000, 0),
-                              self.request('m3', 500, 0, 100_000, hour=True)],
-            'session/subagents/agent-1.jsonl': [self.request('s1', 1000, 0, 100_000),
-                                                self.request('s2', 900, 100_000, 0, output=1000),
-                                                self.request('s3', 500, 0, 100_000)]})
-        self.assertEqual(rows['main sessions'], ['1', '3', '1.62', '61%', '1%', '99%', '0%', '0%', '100K', '0'])
-        self.assertEqual(rows['subagents, under 200 requests'],
-                         ['1', '3', '1.04', '39%', '2%', '48%', '48%', '2%', '100K', '0'])
-        self.assertIn('last 7 days at API list prices: $2.66', out)
-
-    def test_spend_counts_a_copied_request_once_and_names_unpriced_models(self):
-        first = self.request('m1', 100, 0, 1000)
-        boundary = json.dumps({'type': 'system', 'subtype': 'compact_boundary', 'uuid': 'c1',
-                               'timestamp': datetime.datetime.now(datetime.timezone.utc).isoformat()}) + '\n'
-        out, rows = self.spend_rows({'a.jsonl': [first, boundary],
-                                     'b.jsonl': [first, boundary, self.request('m2', 50, 0, 1000, model='claude-next-9')],
-                                     'old.jsonl': [self.request('m3', 8 * 86400, 0, 1000)]})
-        self.assertEqual(rows['main sessions'][:2], ['2', '1'])
-        self.assertEqual(rows['main sessions'][-1], '1', 'one compaction')
-        self.assertIn('not priced: claude-next-9 (requests: 1)', out)
-
-    def test_spend_without_sessions_is_exit_1(self):
-        (self.path / 'projects').mkdir()
-        p = self.run_script(self.path / 'projects', '--spend')
-        self.assertEqual(p.returncode, 1)
-        self.assertIn('no sessions', p.stderr)
 
     def test_prices_a_subagent_run_against_its_parent(self):
         session = self.path / 'projects/project/session'

@@ -641,18 +641,16 @@ restart.
 `dotfiles doctor` reports a Mac whose managed files predate the hook; until
 `dotfiles apply --sudo` runs there, its sessions start without the policy.
 
-`claude-subagent-economics [--days N] [--projects DIR] [--spend]` (default 30 days,
+`claude-subagent-economics [--days N] [--projects DIR]` (default 30 days,
 `~/.claude/projects`) prices the recent `scout`, `reader`, Explore and
 general-purpose runs from the Claude Code transcripts at Opus rates, and the
 break-even size of the main session re-reading what a cheaper subagent cited.
-`--spend` reports instead where the money went: main sessions, long subagents
-(200 or more requests) and short ones, each priced by model at API list rates
-and split into re-reading the context, adding to it, writing it again after the
-cache expired, and output, with the median context and the number of compactions.
 
-For both clients, [agent-spend](docs/AGENT-SPEND.md) separates worker roles,
-counts large tool results and compares cost per accepted task with explicit
-quality checks.
+For both clients, [agent-spend](docs/AGENT-SPEND.md) reports where the money
+went: main sessions and each kind of subagent, priced by model and effort and
+split into re-reading the context, adding to it, writing it again after the
+cache expired, and output. It also compares the cost per accepted task of two
+ways of working, with explicit quality checks.
 
 `~/.claude/statusline-p10k.sh`, the status line `settings.json` runs, is linked
 by `agents.claude`, which also owns the `settings.json` keys every machine

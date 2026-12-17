@@ -1,4 +1,4 @@
-"""Exercise the installed commands' interfaces with separate local transcripts."""
+"""Exercise the installed command's interface with separate local transcripts."""
 import json
 from pathlib import Path
 import subprocess
@@ -21,10 +21,15 @@ def usage(key, thread='parent', *, tokens=200_000):
                  thread_token_usage={'input_tokens': 9_000_000})
 
 
-def claude(key, output=100):
-    return {'type': 'assistant', 'timestamp': AT, 'requestId': key,
-            'message': {'model': 'claude-opus-5-5', 'id': 'message-' + key,
-                        'usage': {'cache_read_input_tokens': 300_000, 'output_tokens': output}}}
+def claude(key, output=100, *, at=AT, model='claude-opus-5-5', **tokens):
+    return {'type': 'assistant', 'timestamp': at, 'requestId': key, 'effort': 'xhigh',
+            'message': {'model': model, 'id': 'message-' + key,
+                        'usage': dict(tokens or {'cache_read_input_tokens': 300_000}, output_tokens=output)}}
+
+
+def written(tokens, *, hour=False):
+    return {'cache_creation_input_tokens': tokens,
+            'cache_creation': {'ephemeral_1h_input_tokens': tokens if hour else 0}}
 
 
 class AgentSpend(unittest.TestCase):
@@ -56,12 +61,12 @@ class AgentSpend(unittest.TestCase):
 
     def test_codex_child_replays_parent_header_and_usage(self):
         header = codex('session_meta', id='parent', source='cli')
-        context = codex('turn_context', model='gpt-6.3-astra')
+        context = codex('turn_context', model='gpt-6.3-astra', effort='xhigh')
         child = codex('session_meta', id='child', session_id='parent',
                       source={'subagent': {'thread_spawn': {'agent_role': 'reader'}}})
         self.write('a.jsonl', child, header, context, usage('copy'),
                    codex('compacted', compaction_response_id='copy'),
-                   codex('turn_context', model='gpt-6.2-sol'), usage('child-1', 'child'),
+                   codex('turn_context', model='gpt-6.2-sol', effort='medium'), usage('child-1', 'child'),
                    usage('child-1', 'child'), codex('event_msg', type='token_count'),
                    codex('compacted', compaction_response_id='child-1'))
         self.write('z.jsonl', header, context, usage('copy'),
@@ -69,7 +74,8 @@ class AgentSpend(unittest.TestCase):
                    codex('response_item', type='function_call_output', call_id='a', output='é' * 2500),
                    codex('response_item', type='function_call_output', call_id='a', output='duplicate'),
                    codex('response_item', type='message', role='user',
-                         content=[{'text': '# AGENTS.md instructions for private-string'}]))
+                         content=[{'text': '# AGENTS.md instructions for private-string'},
+                                  {'text': '# AGENTS.md instructions\n\n<INSTRUCTIONS>'}]))
         report = self.report('codex')
         self.assertEqual(report['unit'], 'credits')
         self.assertEqual(report['unpriced'], 0)
@@ -83,7 +89,9 @@ class AgentSpend(unittest.TestCase):
         self.assertAlmostEqual(reader['compaction_cost'], 5.2625)
         self.assertAlmostEqual(report['cost'], 26.3125)
         self.assertEqual(report['volume']['excess_4k_bytes'], 904)
-        self.assertEqual(report['volume']['instruction_blocks'], 1)
+        self.assertEqual(report['volume']['instruction_blocks'], 2, 'Codex writes either header')
+        self.assertEqual({label: model['requests'] for label, model in report['models'].items()},
+                         {'gpt-6.3-astra xhigh': 1, 'gpt-6.2-sol medium': 1})
 
     def test_claude_teammate_owns_history_copied_to_an_earlier_sorting_fork(self):
         self.write('x/subagents/agent-a.jsonl', claude('shared'), claude('fork'),
@@ -106,6 +114,28 @@ class AgentSpend(unittest.TestCase):
         self.assertAlmostEqual(team['long_prompt_cost'], team['cost'])
         self.assertEqual(report['volume']['result_bytes'], 5)
 
+    def test_expired_caches_follow_their_lifetime(self):
+        # 400 s between the second and third requests: past a subagent's
+        # 5-minute cache, inside the main session's 1-hour one.
+        def run(prefix, hour):
+            at = '2026-01-01T00:{}Z'.format
+            return [claude(prefix + '1', 0, at=at('00:00'), **written(100_000, hour=hour)),
+                    claude(prefix + '2', 1000, at=at('01:40'), cache_read_input_tokens=100_000),
+                    claude(prefix + '3', 0, at=at('08:20'), **written(100_000, hour=hour))]
+        self.write('session.jsonl', *run('m', True))
+        self.write('session/subagents/agent-1.jsonl', *run('s', False), meta={'agentType': 'reader'})
+        roles = self.report('claude')['roles']
+        self.assertEqual(roles['main']['expired'], 0)
+        self.assertAlmostEqual(roles['main']['added'], 1.6)
+        self.assertAlmostEqual(roles['reader']['added'], 0.5)
+        self.assertAlmostEqual(roles['reader']['expired'], 0.5)
+        self.assertAlmostEqual(roles['reader']['output'], 0.02)
+        self.assertEqual(roles['reader']['median_prompt_tokens'], 100_000)
+        shown = self.invoke('claude', '--root', str(self.logs), '--days', '100000')
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertRegex(shown.stdout, r'reader +1 +3 +1\.040 +39% +2% +48% +48% +2% +100K')
+        self.assertIn('claude-opus-5-5 xhigh: 6 requests, 2.680 USD', shown.stdout)
+
     def test_invalid_counts_cannot_reduce_reported_cost(self):
         for key, value in [('output_tokens', -1), ('input_tokens', 10), ('cached_input_tokens', False)]:
             with self.subTest(key=key):
@@ -127,14 +157,17 @@ class AgentSpend(unittest.TestCase):
     def test_unpriced_model_and_empty_logs(self):
         self.assertNotEqual(self.invoke('codex', '--root', str(self.logs)).returncode, 0)
         self.write('one.jsonl', codex('session_meta', id='parent', source='cli'),
-                   codex('turn_context', model='private-string'), usage('m'))
+                   codex('turn_context', model='gpt-next'), usage('m'))
         self.assertEqual(self.report('codex')['unpriced'], 1)
+        shown = self.invoke('codex', '--root', str(self.logs), '--days', '100000')
+        self.assertIn('not priced: gpt-next (requests: 1)', shown.stdout)
 
     def test_comparison_counts_failed_attempts_and_rejects_quality_loss(self):
         self.write('one.jsonl', codex('session_meta', id='parent', source='cli'),
                    codex('turn_context', model='gpt-6.3-astra'), usage('m'))
         baseline = self.report('codex')
         trial = dict(baseline, cost=10)
+
         def score():
             (self.root / 'pairs.json').write_text(json.dumps(pairs))
             return self.invoke('codex', '--compare', 'pairs.json')
@@ -143,18 +176,30 @@ class AgentSpend(unittest.TestCase):
             (self.root / name).write_text(json.dumps(report))
             return dict(report=name, accepted=ok, checks_passed=True, critical_misses=0)
 
-        pairs = [{'baseline': result('b1', baseline), 'trial': result('t1', trial)},
-                 {'baseline': result('b2', baseline, False), 'trial': result('t2', trial, False)}]
+        # Neither side solves the last task, and both still pay for it.
+        pairs = [{'baseline': result(f'b{i}', baseline, i < 4), 'trial': result(f't{i}', trial, i < 4)}
+                 for i in range(5)]
         verdict = score()
         self.assertEqual(verdict.returncode, 0, verdict.stderr)
-        self.assertIn('20.0000 credits per accepted task', verdict.stdout)
-        pairs[1]['trial']['critical_misses'] = 1
-        self.assertIn('quality regression', score().stderr)
-        pairs[1]['trial'] = result('t2', dict(trial, unpriced=1))
-        self.assertNotEqual(score().returncode, 0)
-        pairs[1]['trial'] = result('t2', dict(trial, unit='USD'))
-        self.assertNotEqual(score().returncode, 0)
-        pairs[1]['trial'] = result('t2', trial)
-        pairs[0]['trial']['accepted'] = False
-        self.assertNotEqual(score().returncode, 0)
+        self.assertIn('12.5000 credits per accepted task, on gpt-6.3-astra', verdict.stdout)
+        self.assertIn('cost less in 5 of 5 pairs', verdict.stdout)
+        self.assertNotIn('different models', verdict.stdout)
 
+        dropped = pairs.pop()
+        self.assertIn('accepting a change takes 5', score().stderr)
+        pairs.append(dropped)
+        pairs[4]['trial']['critical_misses'] = 1
+        self.assertIn('quality regression', score().stderr)
+        pairs[4]['trial'] = result('t4', dict(trial, unpriced=1))
+        self.assertEqual(score().returncode, 2)
+        pairs[4]['trial'] = result('t4', dict(trial, unit='USD'))
+        self.assertEqual(score().returncode, 2)
+        pairs[4]['trial'] = result('t4', dict(trial, models={'gpt-6.2-sol': {'requests': 1}}), False)
+        self.assertIn('different models or efforts', score().stdout)
+        pairs[0]['trial']['accepted'] = False
+        self.assertIn('quality regression', score().stderr)
+
+        # One large saving does not carry four tasks that cost more.
+        pairs = [{'baseline': result(f'b{i}', dict(baseline, cost=1000 if i == 0 else 1)),
+                  'trial': result(f't{i}', dict(trial, cost=2))} for i in range(5)]
+        self.assertIn('too few pairs', score().stderr)

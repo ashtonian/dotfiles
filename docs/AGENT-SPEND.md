@@ -43,9 +43,14 @@ Only per-response usage records contribute to Codex cost. Cached input
 is already included in total input. Compaction cost is a subset of the
 owner's cost, identified by matching a compaction response ID.
 
-- **Cached** is the cost of reading previously cached input. Claude's JSON
-  separates newly added context and estimated rewrites after cache expiry
-  using the same heuristic as `claude-subagent-economics --spend`.
+- **Re-read** is the cost of reading cached context again, **added** that of
+  new context, and **expired** that of writing context again after its cache
+  ran out. A Claude request counts as expired when it comes after the cache's
+  lifetime, reads less than half of the previous prompt and writes the rest.
+  Codex has no write price, so its expired share is always zero.
+- **Context** is the median prompt of a request, in tokens.
+- **Models** lists requests and cost by model and effort, and names a model
+  that has no rate here. Its requests are missing from the cost.
 - **Long** counts the full cost of requests with at least 256,000 prompt
   tokens for Claude or 128,000 for Codex. **After 100** counts requests
   beyond the first 100 observed in each file. These categories overlap.
@@ -59,9 +64,9 @@ owner's cost, identified by matching a compaction response ID.
 
 ### Compare matched work
 
-Run the same task on the same revision with the same model, effort and
-checks. Change one variable, such as using symbol lookup before opening a
-file. Keep a separate transcript tree per arm and task, including retries,
+Run the same task on the same revision with the same checks. Change one
+variable, such as the model, the effort, or using symbol lookup before opening
+a file, and hold the others still. Keep a separate transcript tree per arm and task, including retries,
 children and the verification work. Use `--root` and a window covering the
 entire run to write one JSON report per tree. Keep files inside the owning
 context. Include failures in the sample.
@@ -82,10 +87,12 @@ evidence, checks and expected critical findings.
 The comparison divides total spend, including failed attempts, by accepted
 tasks. It fails on a lost acceptance, a trial with a failed required check
 or a missed critical finding, an empty denominator or no cost improvement.
-It rejects reused report paths, unknown prices and mismatched units. This
-checks the supplied judgments. It cannot establish that two tasks match or
-that the reviewer found every defect. Repeat across independent tasks,
-including known failures, before changing defaults.
+It also fails on fewer than five pairs, or when the trial was not the cheaper
+side in most of them, since one large task can carry a total. It rejects
+reused report paths, unknown prices and mismatched units, and prints the
+models and efforts each side ran on. This checks the supplied judgments. It
+cannot establish that two tasks match or that the reviewer found every
+defect. Include known failures among the tasks before changing defaults.
 
 ## Build, run and test
 
@@ -117,5 +124,5 @@ nothing to either provider.
 ## Code map
 
 - [agent-spend](../features/agents.delegation/bin/agent-spend) owns role attribution, Codex accounting, output volume and comparison.
-- [agent_cost.py](../features/agents.delegation/lib/agent_cost.py) owns Claude usage normalization and pricing for both commands.
-- [Tests](../tests/test_agent_spend.py) exercise the commands with local fixtures.
+- [agent_cost.py](../features/agents.delegation/lib/agent_cost.py) owns the API rates, also read by `claude-subagent-economics`, and Claude usage normalization.
+- [Tests](../tests/test_agent_spend.py) exercise the command with local fixtures.

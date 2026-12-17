@@ -1,4 +1,4 @@
-"""Shared pricing and transcript normalization for local usage reports."""
+"""API rates and Claude transcript normalization for local usage reports."""
 from datetime import datetime
 import json
 from pathlib import Path
@@ -70,6 +70,7 @@ def transcript_requests(path: Path, cutoff: float, seen: set, observe=None):
             if not mid or msg.get("model") == "<synthetic>":
                 continue
             request = normalized_request(at, msg.get("model") or "", msg["usage"])
+            request["effort"] = ev.get("effort")
             if mid in by_id and by_id[mid]["out"] > request["out"]:
                 continue
             by_id[mid] = request

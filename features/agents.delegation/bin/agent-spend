@@ -7,6 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
+import statistics
 import sys
 import time
 
@@ -29,6 +30,8 @@ CREDITS = {
 }
 UNITS = {"claude": "USD", "codex": "credits"}
 LONG_PROMPT = {"claude": 256_000, "codex": 128_000}
+PARTS = ("re-read", "added", "expired", "output")
+MIN_PAIRS = 5  # fewer tasks than this say more about the tasks than the change
 
 
 def claude_role(path):
@@ -82,7 +85,8 @@ class Volume:
             return
         for block in item.get("content") or []:
             text = block.get("text", "") if isinstance(block, dict) else ""
-            if not text.startswith("# AGENTS.md instructions for "):
+            # Some Codex versions end the header here, others name the directory.
+            if not text.startswith("# AGENTS.md instructions"):
                 continue
             size = text_bytes(text)
             self.counts["instruction_blocks"] += 1
@@ -94,7 +98,7 @@ def codex_run(path, cutoff, responses, volume):
     # turn_context may precede the time window. A usage record is already a
     # response delta. token_count and thread_token_usage would count it twice.
     requests, compactions = {}, set()
-    role, model, session = "unknown", "", None
+    role, model, effort, session = "unknown", "", None, None
     with path.open(errors="replace") as stream:
         for line in stream:
             try:
@@ -118,6 +122,7 @@ def codex_run(path, cutoff, responses, volume):
                     continue
                 if kind == "turn_context":
                     model = payload.get("model") or ""
+                    effort = payload.get("effort")
                     continue
                 if kind not in ("response_item", "compacted", "token_usage_record"):
                     continue
@@ -141,6 +146,7 @@ def codex_run(path, cutoff, responses, volume):
                 continue
             request = normalized_request(at, payload.get("model") or model, usage, codex=True)
             request["response_id"] = key
+            request["effort"] = effort
             requests[key] = request
     return role, sorted(requests.values(), key=lambda r: r["at"]), compactions
 
@@ -153,9 +159,15 @@ def codex_price(request):
             "output": rates[2] * request["out"] / 1e6}
 
 
+def model_label(request):
+    """The model and effort a request ran at: what a trial changes or must hold still."""
+    parts = [p for p in (request["model"], request["effort"]) if p and isinstance(p, str)]
+    return " ".join(parts) or "an unnamed model"
+
+
 def summarize(provider, root, cutoff):
     seen, volume = set(), Volume()
-    roles = defaultdict(Counter)
+    roles, models, contexts = defaultdict(Counter), defaultdict(Counter), defaultdict(list)
     responses, boundaries = {}, {}
     paths = [p for p in root.rglob("*.jsonl") if not p.is_symlink() and p.stat().st_mtime >= cutoff]
     # A fork can replay its parent's messages under its own agent ID. Give the
@@ -185,16 +197,21 @@ def summarize(provider, root, cutoff):
             cost = price_request(request, previous) if provider == "claude" else codex_price(request)
             previous = request
             prompt = context_tokens(request)
+            contexts[role].append(prompt)
+            model = models[model_label(request)]
+            model["requests"] += 1
             row.update(requests=1, prompt_tokens=prompt, cached_tokens=request["cr"],
                        written_tokens=request["cw"] + request["cw1h"], output_tokens=request["out"])
             if provider == "codex":
                 responses[request["response_id"]] = (role, sum(cost.values()) if cost is not None else None)
             if cost is None:
                 row["unpriced"] += 1
+                model["unpriced"] += 1
                 continue
             amount = sum(cost.values())
             row.update(cost)
             row["cost"] += amount
+            model["cost"] += amount
             if prompt >= LONG_PROMPT[provider]:
                 row["long_prompt_cost"] += amount
             if ordinal > 100:
@@ -205,22 +222,37 @@ def summarize(provider, root, cutoff):
         roles[owner]["compactions"] += 1
         if amount is not None:
             roles[owner].update(compaction_requests=1, compaction_cost=amount)
+    for role, prompts in contexts.items():
+        roles[role]["median_prompt_tokens"] = int(statistics.median(prompts))
     return {"provider": provider, "unit": UNITS[provider], "long_prompt_tokens": LONG_PROMPT[provider],
-            "roles": dict(roles), "volume": volume.counts,
+            "roles": dict(roles), "models": dict(models), "volume": volume.counts,
             "cost": sum(row["cost"] for row in roles.values()),
             "unpriced": sum(row["unpriced"] for row in roles.values())}
 
 
 def display(report):
-    unit = report["unit"]
-    print(f"{report['provider']} · {report['cost']:.3f} {unit} · {report['unpriced']} unpriced requests")
-    print(f"{'role':18} {'files':>6} {'requests':>9} {unit:>11} {'cached':>10} {'long':>10} "
-          f"{'after 100':>10} {'max min':>8} {'compacts':>9}")
-    for role, row in sorted(report["roles"].items()):
-        print(f"{role:18} {row['files']:6d} {row['requests']:9d} {row['cost']:11.3f} "
-              f"{row['re-read']:10.3f} {row['long_prompt_cost']:10.3f} {row['after_100_cost']:10.3f} "
-              f"{row['max_span_seconds']/60:8.1f} {row['compactions']:9d}")
-    print(f"Long prompts start at {report['long_prompt_tokens']:,} tokens. Cost subsets overlap. Spans include waits.")
+    def by_cost(table):
+        return sorted(report[table].items(), key=lambda item: (-item[1]["cost"], item[0]))
+
+    unit, whole = report["unit"], report["cost"]
+    print(f"{report['provider']} · {whole:.3f} {unit} · {report['unpriced']} unpriced requests")
+    print(f"{'role':18}{'files':>6}{'requests':>10}{unit:>11}{'share':>7}" + "".join(f"{part:>9}" for part in PARTS)
+          + f"{'context':>9}{'long':>6}{'after 100':>11}{'max min':>9}{'compacts':>10}")
+    for role, row in by_cost("roles"):
+        cost = row["cost"]
+        shares = {key: row[key] / cost if cost else 0 for key in (*PARTS, "long_prompt_cost", "after_100_cost")}
+        print(f"{role:18}{row['files']:6d}{row['requests']:10d}{cost:11.3f}{cost / whole if whole else 0:7.0%}"
+              + "".join(f"{shares[part]:9.0%}" for part in PARTS)
+              + f"{row['median_prompt_tokens'] / 1000:8.0f}K{shares['long_prompt_cost']:6.0%}{shares['after_100_cost']:11.0%}"
+              + f"{row['max_span_seconds'] / 60:9.1f}{row['compactions']:10d}")
+    print("\nShares are of the role's cost. re-read: cached context read again. added: new context. expired:\n"
+          "context written again after its cache ran out. context: median tokens per request. long: requests of\n"
+          f"{report['long_prompt_tokens']:,} tokens or more. Spans include waits.\n")
+    for label, model in by_cost("models"):
+        if model["unpriced"]:
+            print(f"not priced: {label} (requests: {model['unpriced']})")
+        else:
+            print(f"{label}: {model['requests']:,} requests, {model['cost']:.3f} {unit}")
     v = report["volume"]
     print(f"Text results: {v['result_bytes']:,} bytes, {v['over_4k']:,} of {v['results']:,} over 4 KiB.")
     if report["provider"] == "codex":
@@ -233,9 +265,11 @@ def compare(provider, path):
     if not isinstance(pairs, list) or not pairs:
         raise ValueError("expected a nonempty list of task pairs")
     totals, accepted = Counter(), Counter()
+    models = {"baseline": set(), "trial": set()}
     used = set()
-    regression = False
+    regression, cheaper = False, 0
     for pair in pairs:
+        costs = {}
         for arm in ("baseline", "trial"):
             result = pair[arm]
             file = (path.parent / result["report"]).resolve()
@@ -255,19 +289,30 @@ def compare(provider, path):
             safe = result["checks_passed"] and result["critical_misses"] == 0
             if result["accepted"] and not safe:
                 raise ValueError("an accepted task must pass checks and have no critical misses")
+            costs[arm] = cost
             totals[arm] += cost
             accepted[arm] += int(result["accepted"])
+            models[arm].update(report["models"])
             if arm == "trial" and (not safe or (pair["baseline"]["accepted"] and not result["accepted"])):
                 regression = True
+        cheaper += int(costs["trial"] < costs["baseline"])
     for arm in ("baseline", "trial"):
         unit_cost = f"{totals[arm] / accepted[arm]:.4f}" if accepted[arm] else "undefined"
-        print(f"{arm}: {accepted[arm]}/{len(pairs)} accepted, {unit_cost} {UNITS[provider]} per accepted task")
+        print(f"{arm}: {accepted[arm]}/{len(pairs)} accepted, {unit_cost} {UNITS[provider]} per accepted task, "
+              f"on {', '.join(sorted(models[arm]))}")
+    print(f"The trial cost less in {cheaper} of {len(pairs)} pairs.")
+    if models["baseline"] != models["trial"]:
+        print("The two sides ran on different models or efforts, so nothing else may differ between them.")
     if regression:
         sys.exit("agent-spend: quality regression or failed trial checks")
     if not accepted["baseline"] or not accepted["trial"]:
         sys.exit("agent-spend: cannot compare without accepted tasks on both sides")
+    if len(pairs) < MIN_PAIRS:
+        sys.exit(f"agent-spend: {len(pairs)} task pairs, and accepting a change takes {MIN_PAIRS}")
     if totals["trial"] / accepted["trial"] >= totals["baseline"] / accepted["baseline"]:
         sys.exit("agent-spend: no reduction in cost per accepted task")
+    if cheaper * 2 <= len(pairs):
+        sys.exit("agent-spend: the trial cost less in too few pairs to credit the change")
 
 
 def main():
