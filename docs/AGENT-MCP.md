@@ -30,8 +30,6 @@ gopls only in Go code.
 | --- | --- | --- | --- |
 | `AGENT_MCP_HOME` | environment | `~/.claude/mcp` | Install root of the pinned servers (`node/`, `bin/`, launchers). |
 | `AGENT_MCP_CONFIG` | environment | `~/.config/agent-mcp` | Holds `serena-claude-code.yml` (feature `agents.agent-mcp`). |
-| gopls | `agent-mcp` | `gopls mcp` | Optional Go navigation over stdio using the existing Go tools installation. |
-| context-mode | `agent-mcp` | `context-mode server --agent claude-code` or `--agent codex` | Optional Context Mode 2.2.21. Starts at the Git checkout root and sets `CONTEXT_MODE_DATA_DIR` to `agent-context` under its private Git directory. |
 | serena | `agent-mcp` | `serena start-mcp-server --project-from-cwd --add-mode no-memories --enable-web-dashboard false --open-web-dashboard false --enable-gui-log-window false` | Serena 2.1.0 (`uv tool install -p 3.13 serena-agent==2.1.0`), REPL interface. No memories or onboarding, since they would duplicate AGENTS.md and CLAUDE.md. No dashboard, so there is no web server per session. |
 | | Claude | `--context ~/.config/agent-mcp/serena-claude-code.yml` | Upstream's claude-code context without its ban on Claude's Read and Edit, so LSP diagnostics after edits keep working. |
 | | Codex | `--context codex` | Upstream's Codex context. |
@@ -83,61 +81,6 @@ startup_timeout_sec = 60
 
 Exit codes: 64 for an unknown server or harness, 69 when the server is not
 installed (the message names it), 78 when Serena's Claude context file is missing.
-
-### Optional project retrieval
-
-Use an existing language server first. For a Go repository that needs the
-[experimental gopls MCP](https://go.dev/gopls/features/mcp), use
-`agent-mcp gopls claude` or `agent-mcp gopls codex`. Check configurations,
-build tags and dynamic references with text search and tests.
-
-For large logs or a handoff that must survive compaction, the optional
-[Context Mode](https://github.com/mksglu/context-mode) server searches
-material explicitly indexed in this checkout. Install it once with Node
-24.15.0 or newer. Neither sync nor an agent launch downloads it.
-
-```sh
-npm install --ignore-scripts --no-audit --no-fund --save-exact \
-  --prefix "${AGENT_MCP_HOME:-$HOME/.claude/mcp}/context-mode/2.2.21" context-mode@2.2.21
-```
-
-In a trusted project, add just the desired server to the client's project
-configuration. For Claude Code, merge the entry into `.mcp.json`.
-
-```json
-{"mcpServers":{"context-mode":{"command":"agent-mcp","args":["context-mode","claude"]}}}
-```
-
-For Codex, merge this entry into `.codex/config.toml`.
-
-```toml
-[mcp_servers.context-mode]
-command = "agent-mcp"
-args = ["context-mode", "codex"]
-enabled_tools = ["ctx_index", "ctx_search", "ctx_stats"]
-```
-
-Use `ctx_index` on a sanitized file or text and `ctx_search` with
-`scope: "project"` to retrieve passages in a fresh session. Keep the original
-log and read the full relevant ranges before acting on a warning, failure,
-diff or profile. A missing search hit does not establish that a check passed.
-The launcher adds no output rewriting, transcript scraper or automatic hooks.
-It cannot recover content that was never indexed.
-
-The two clients share an index only in the same checkout. Separate worktrees
-get separate data directories. The launcher ignores inherited Git directory
-overrides and refuses a linked data directory. To locate the data, run
-`git rev-parse --absolute-git-dir` and look under `agent-context`. The pinned
-server prunes indexed sources after 30 idle days or over its 500 MiB source
-budget. This is a source retention limit, not a hard cap on SQLite file size.
-Use `ctx_purge` from an authorized client to remove indexed material.
-
-Treat the server as a local program with the client's file and network access.
-The index boundary does not sandbox tools. In particular, the Claude entry
-also exposes execution tools. Do not index secrets, private transcripts,
-other checkouts or untrusted URLs. Remove the project entry and restart
-the client to disable it. Exit 78 means the checkout or storage is unsuitable.
-For exit 69, check the pinned install and the client's Node or gopls PATH.
 
 ## Build / Run / Test
 

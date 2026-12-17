@@ -112,8 +112,7 @@ outside the model request path.
 Use `--root` to isolate an experiment from unrelated work. The default
 includes all projects under the selected local root. Keep aggregate reports
 and score files private and remove them after review. The command sends
-nothing to either provider. For selective retrieval, see
-[optional project retrieval](AGENT-MCP.md#optional-project-retrieval).
+nothing to either provider.
 
 ## Code map
 

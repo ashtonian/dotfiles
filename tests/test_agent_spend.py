@@ -1,6 +1,5 @@
 """Exercise the installed commands' interfaces with separate local transcripts."""
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,7 +8,6 @@ import unittest
 
 FEATURES = Path(__file__).resolve().parents[1] / 'features'
 SPEND = FEATURES / 'agents.delegation/bin/agent-spend'
-MCP = FEATURES / 'agents.agent-mcp/home/.local/bin/agent-mcp'
 AT = '2026-01-01T00:00:00Z'
 
 
@@ -160,46 +158,3 @@ class AgentSpend(unittest.TestCase):
         pairs[0]['trial']['accepted'] = False
         self.assertNotEqual(score().returncode, 0)
 
-
-class Retrieval(unittest.TestCase):
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name).resolve()
-        self.env = dict(os.environ, HOME=str(self.root), PATH=str(self.root) + os.pathsep + '/usr/bin:/bin',
-                        AGENT_MCP_HOME=str(self.root / 'mcp'), CONTEXT_MODE_DATA_DIR='/unused')
-        for name in ('node', 'gopls'):
-            exe = self.root / name
-            exe.write_text('#!/bin/sh\nprintf "%s\\n" "$@" "$CONTEXT_MODE_DATA_DIR" "$PWD"\n')
-            exe.chmod(0o755)
-
-    def run_mcp(self, *args, cwd=None):
-        return subprocess.run(['/bin/sh', str(MCP), *args], env=self.env, cwd=cwd or self.root,
-                              capture_output=True, text=True, timeout=15)
-
-    def test_gopls_stdio_and_no_implicit_install(self):
-        for client in ('claude', 'codex'):
-            p = self.run_mcp('gopls', client)
-            self.assertEqual(p.returncode, 0, p.stderr)
-            self.assertEqual(p.stdout.splitlines()[0], 'mcp')
-        self.assertEqual(self.run_mcp('context-mode').returncode, 78)
-        subprocess.run(['git', 'init', '-q'], cwd=self.root, env=self.env, check=True, timeout=15)
-        self.assertEqual(self.run_mcp('context-mode').returncode, 69)
-
-    def test_context_mode_uses_checkout_private_state_for_both_clients(self):
-        cli = self.root / 'mcp/context-mode/2.2.21/node_modules/context-mode/cli.mjs'
-        cli.parent.mkdir(parents=True)
-        cli.touch()
-        self.env['GIT_DIR'] = str(self.root / 'wrong')
-        self.env['GIT_WORK_TREE'] = str(self.root)
-        for directory in ('repo one', 'repo two'):
-            repo = self.root / directory
-            (repo / 'sub').mkdir(parents=True)
-            subprocess.run(['git', 'init', '-q'], cwd=repo, check=True, timeout=15)
-            for client, target in [('claude', 'claude-code'), ('codex', 'codex')]:
-                proc = self.run_mcp('context-mode', client, cwd=repo / 'sub')
-                self.assertEqual(proc.returncode, 0, proc.stderr)
-                self.assertEqual(proc.stdout.splitlines(), [str(cli), 'server', '--agent', target,
-                                                           str(repo / '.git/agent-context'), str(repo)])
-            (repo / '.git/agent-context').symlink_to(self.root)
-            self.assertEqual(self.run_mcp('context-mode', cwd=repo).returncode, 78)

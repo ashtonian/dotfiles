@@ -15,7 +15,7 @@
 # also takes the name of the dbhub config listing the repository's development
 # databases, ~/.claude/mcp/dbhub/<databases>.toml.
 #
-# Servers: github, gopls, context-mode, serena, codebase-memory, playwright, postgres, kubernetes, terraform,
+# Servers: github, serena, codebase-memory, playwright, postgres, kubernetes, terraform,
 # pprof, grafana. Installs and pinned versions: ~/.claude/mcp/README.md and
 # docs/AGENT-MCP.md.
 set -eu
@@ -23,7 +23,6 @@ set -eu
 mcp=${AGENT_MCP_HOME:-$HOME/.claude/mcp}
 config=${AGENT_MCP_CONFIG:-$HOME/.config/agent-mcp}
 readonly cbm_version=0.12.1
-readonly context_version=2.2.21
 
 die() { # die <exit status> <message>
 	echo "agent-mcp: $2" >&2
@@ -57,30 +56,6 @@ case $server in
 		[ -n "$GITHUB_PERSONAL_ACCESS_TOKEN" ] || die 77 "github: gh returned an empty token"
 		export GITHUB_PERSONAL_ACCESS_TOKEN
 		run "$github_server" stdio --gh-host https://github.com --read-only --toolsets default,actions
-		;;
-	gopls)
-		run gopls mcp
-		;;
-	context-mode)
-		# Keep linked worktrees separate even when upstream groups them by repository.
-		unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
-		root=$(git rev-parse --show-toplevel 2>/dev/null) ||
-			die 78 "context-mode: start in a trusted Git checkout"
-		git_dir=$(git rev-parse --absolute-git-dir) || exit 78
-		package=$mcp/context-mode/$context_version/node_modules/context-mode
-		[ -r "$package/cli.mjs" ] ||
-			die 69 "context-mode: install $context_version (see docs/AGENT-MCP.md)"
-		case $harness in
-			claude) agent=claude-code ;;
-			codex) agent=codex ;;
-		esac
-		umask 077
-		export CONTEXT_MODE_DATA_DIR="$git_dir/agent-context"
-		[ ! -L "$CONTEXT_MODE_DATA_DIR" ] ||
-			die 78 "context-mode: refusing a linked data directory"
-		export CLAUDE_PROJECT_DIR="$root"
-		cd "$root" || exit 78
-		run node "$package/cli.mjs" server --agent "$agent"
 		;;
 	serena)
 		# Claude Code keeps its own Read and Edit (and their LSP diagnostics);
@@ -149,6 +124,6 @@ case $server in
 		run "$mcp/grafana.sh" -enabled-tools search,datasource,prometheus,loki,alerting,dashboard,folder,pyroscope
 		;;
 	*)
-		die 64 "usage: agent-mcp <github|gopls|context-mode|serena|codebase-memory|playwright|postgres|kubernetes|terraform|pprof|grafana> [claude|codex] [databases]"
+		die 64 "usage: agent-mcp <github|serena|codebase-memory|playwright|postgres|kubernetes|terraform|pprof|grafana> [claude|codex] [databases]"
 		;;
 esac

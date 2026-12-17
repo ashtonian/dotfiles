@@ -652,8 +652,7 @@ cache expired, and output, with the median context and the number of compactions
 
 For both clients, [agent-spend](docs/AGENT-SPEND.md) separates worker roles,
 counts large tool results and compares cost per accepted task with explicit
-quality checks. [Project retrieval](docs/AGENT-MCP.md#optional-project-retrieval)
-adds opt-in Go navigation and a checkout-local index. Neither server starts by default.
+quality checks.
 
 `~/.claude/statusline-p10k.sh`, the status line `settings.json` runs, is linked
 by `agents.claude`, which also owns the `settings.json` keys every machine
