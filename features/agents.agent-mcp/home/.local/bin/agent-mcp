@@ -22,7 +22,7 @@ set -eu
 
 mcp=${AGENT_MCP_HOME:-$HOME/.claude/mcp}
 config=${AGENT_MCP_CONFIG:-$HOME/.config/agent-mcp}
-readonly cbm_version=0.12.1
+readonly cbm_version=0.13.0
 
 die() { # die <exit status> <message>
 	echo "agent-mcp: $2" >&2
@@ -84,6 +84,15 @@ case $server in
 		n=${GIT_CONFIG_COUNT:-0}
 		export "GIT_CONFIG_KEY_$n=diff.renames" "GIT_CONFIG_VALUE_$n=false"
 		export GIT_CONFIG_COUNT=$((n + 1)) GIT_NO_LAZY_FETCH=1
+		# Its settings live in its cache, which bin/disk-hygiene deletes after two
+		# unused weeks. The defaults then index nothing and serve a graph UI.
+		if [ -x "$cbm" ]; then
+			for setting in "auto_index true" "ui_enabled false"; do
+				# shellcheck disable=SC2086 # a key and its value
+				"$cbm" config set $setting >/dev/null 2>&1 ||
+					echo "agent-mcp: codebase-memory: could not set $setting" >&2
+			done
+		fi
 		if [ "$harness" = codex ]; then
 			run "$cbm" --tool-profile=analysis
 		fi

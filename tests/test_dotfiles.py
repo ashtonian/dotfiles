@@ -4407,6 +4407,10 @@ class HostMetrics(Fixture):
 class AgentMcp(Fixture):
     SCRIPT = FEATURES / 'agents.agent-mcp/home/.local/bin/agent-mcp'
 
+    @staticmethod
+    def codebase_memory(home):
+        return home / '.local/libexec/codebase-memory-mcp/0.13.0/codebase-memory-mcp'
+
     def setUp(self):
         super().setUp()
         self.home = self.path / 'home'
@@ -4459,9 +4463,20 @@ class AgentMcp(Fixture):
         self.assertIn('enable the agents.agent-mcp feature', p.stderr)
 
     def test_codebase_memory_restricts_codex_to_the_analysis_profile(self):
-        self.fake(self.home / '.local/libexec/codebase-memory-mcp/0.12.1/codebase-memory-mcp', 'cbm')
+        self.fake(self.codebase_memory(self.home), 'cbm')
         self.assertEqual(self.run_mcp('codebase-memory', 'codex').stdout.strip(), 'cbm --tool-profile=analysis')
         self.assertEqual(self.run_mcp('codebase-memory', 'claude').stdout.strip(), 'cbm')
+
+    def test_codebase_memory_restores_its_settings_at_every_start(self):
+        server = self.codebase_memory(self.home)
+        server.parent.mkdir(parents=True)
+        server.write_text('#!/bin/sh\necho "$*" >> "$HOME/calls"\n[ "$1" != config ] || { echo noise; exit 1; }\n')
+        server.chmod(0o755)
+        p = self.run_mcp('codebase-memory', 'claude')
+        self.assertEqual((p.returncode, p.stdout), (0, ''), 'a setting that fails must not stop the server or reach its stdout')
+        self.assertIn('could not set auto_index true', p.stderr)
+        self.assertEqual((self.home / 'calls').read_text().splitlines(),
+                         ['config set auto_index true', 'config set ui_enabled false', ''])
 
     def test_grafana_enables_fewer_tool_categories_for_codex(self):
         self.fake(self.mcp / 'grafana.sh', 'grafana')
