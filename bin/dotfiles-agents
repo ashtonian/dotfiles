@@ -122,6 +122,8 @@ render_codex() {
 # A directory without an AGENTS.md gives Codex its CLAUDE.md as project
 # instructions, so both harnesses start from the same repository rules.
 project_doc_fallback_filenames = ["CLAUDE.md"]
+# Keep the end of longer repository rules in the prompt, including nested files.
+project_doc_max_bytes = 65536
 
 [features]
 # A snapshot re-runs the login shell after ~/.zshenv has handed the command

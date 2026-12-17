@@ -13,6 +13,7 @@ In Claude Code they are subagent types for the Agent tool; in Codex, `agent_type
 - Do a read or two of a file you already know yourself. When finding something will take more than a couple of searches, or answering means reading large files or long output, hand it to `scout` or `reader`. Every call this session makes re-reads its whole context, and whatever it reads stays there for every later call; a subagent does that work in a small context and returns a short cited report.
 - Keep on the session's model (yourself, a fork, or an agent with no role or model override): root cause, design and architecture, review verdicts, performance and profile conclusions, security, anything that writes code, and any answer you would act on without checking it.
 - When unsure which side a task falls on, keep it on the session's model.
+- A fork starts with this session's whole history and reads it again on every request. Fork for a short task that needs that history; give longer work to a fresh subagent with a brief.
 
 ## Briefing
 
