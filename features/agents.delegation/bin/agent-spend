@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""Report local token spend by worker role, or score paired task outcomes."""
+import argparse
+from collections import Counter, defaultdict
+from datetime import datetime
+import json
+import math
+import os
+from pathlib import Path
+import sys
+import time
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+from agent_cost import context_tokens, normalized_request, price_request, transcript_requests
+
+# Standard credits per million input, cached input and output tokens.
+# https://learn.chatgpt.com/docs/pricing, 2026-12-16. Never add these to USD.
+CREDITS = {
+    "gpt-6.3-astra": (200, 10, 1000),
+    "gpt-6.2-astra": (200, 10, 1000),
+    "gpt-6-astra": (250, 25, 1250),
+    "gpt-6.2-sol": (50, 2.5, 250),
+    "gpt-6.1-sol": (50, 2.5, 250),
+    "gpt-6.1-terra": (25, 1.25, 125),
+    "gpt-6-sol": (50, 5, 250),
+    "gpt-6-luna": (2.5, 0.25, 12.5),
+    "gpt-5.6-sol": (125, 12.5, 750),
+}
+UNITS = {"claude": "USD", "codex": "credits"}
+LONG_PROMPT = {"claude": 256_000, "codex": 128_000}
+
+
+def claude_role(path):
+    if path.parent.name != "subagents":
+        return "main"
+    try:
+        meta = json.loads(path.with_suffix(".meta.json").read_text())
+    except (FileNotFoundError, ValueError):
+        return "unknown worker"
+    if not isinstance(meta, dict):
+        return "unknown worker"
+    if meta.get("taskKind") == "in_process_teammate":
+        return "teammate"
+    kind = meta.get("agentType")
+    if kind in ("scout", "reader", "fork", "Explore", "general-purpose", "web-fetch"):
+        return kind
+    return "other worker"
+
+
+def text_bytes(value):
+    if isinstance(value, str):
+        return len(value.encode())
+    if isinstance(value, list):
+        return sum(text_bytes(item.get("text")) for item in value if isinstance(item, dict))
+    return 0
+
+
+class Volume:
+    """Keep counts only. A copied tool result contributes once across files."""
+    def __init__(self):
+        self.counts = Counter()
+        self.seen = set()
+
+    def result(self, key, content):
+        if not key or key in self.seen:
+            return
+        self.seen.add(key)
+        size = text_bytes(content)
+        self.counts.update(results=1, result_bytes=size, over_4k=int(size > 4096),
+                           excess_4k_bytes=max(0, size - 4096))
+
+    def claude(self, event):
+        for block in (event.get("message") or {}).get("content") or []:
+            if isinstance(block, dict) and block.get("type") == "tool_result":
+                self.result(block.get("tool_use_id"), block.get("content"))
+
+    def codex(self, item):
+        if item.get("type") in ("function_call_output", "custom_tool_call_output"):
+            self.result(item.get("call_id"), item.get("output"))
+        if item.get("type") != "message" or item.get("role") != "user":
+            return
+        for block in item.get("content") or []:
+            text = block.get("text", "") if isinstance(block, dict) else ""
+            if not text.startswith("# AGENTS.md instructions for "):
+                continue
+            size = text_bytes(text)
+            self.counts["instruction_blocks"] += 1
+            self.counts["instruction_bytes"] += size
+            self.counts["largest_instruction_bytes"] = max(self.counts["largest_instruction_bytes"], size)
+
+
+def codex_run(path, cutoff, responses, volume):
+    # turn_context may precede the time window. A usage record is already a
+    # response delta. token_count and thread_token_usage would count it twice.
+    requests, compactions = {}, set()
+    role, model, session = "unknown", "", None
+    with path.open(errors="replace") as stream:
+        for line in stream:
+            try:
+                event = json.loads(line)
+                kind = event["type"]
+                payload = event.get("payload") or {}
+                if kind == "session_meta":
+                    # Child logs may replay a parent's header after their own.
+                    if session is not None:
+                        continue
+                    session = payload.get("id")
+                    source = payload.get("source")
+                    role = "main"
+                    if isinstance(source, dict) and "subagent" in source:
+                        role = "subagent"
+                        child = source["subagent"]
+                        if isinstance(child, dict):
+                            label = (child.get("thread_spawn") or {}).get("agent_role")
+                            if label in ("scout", "reader", "worker", "explorer"):
+                                role = label
+                    continue
+                if kind == "turn_context":
+                    model = payload.get("model") or ""
+                    continue
+                if kind not in ("response_item", "compacted", "token_usage_record"):
+                    continue
+                at = datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00")).timestamp()
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+            if at < cutoff:
+                continue
+            if kind == "response_item":
+                volume.codex(payload)
+                continue
+            if kind == "compacted":
+                compactions.add(payload.get("compaction_response_id") or (path, at))
+                continue
+            key = payload.get("response_id")
+            usage = payload.get("usage")
+            if not key or key in responses:
+                continue
+            # Copied prefixes can precede the owner's transcript in path order.
+            if session and payload.get("thread_id") and payload["thread_id"] != session:
+                continue
+            request = normalized_request(at, payload.get("model") or model, usage, codex=True)
+            request["response_id"] = key
+            requests[key] = request
+    return role, sorted(requests.values(), key=lambda r: r["at"]), compactions
+
+
+def codex_price(request):
+    rates = CREDITS.get(request["model"])
+    if not rates or request["cw"] or request["cw1h"]:
+        return None
+    return {"added": rates[0] * request["in"] / 1e6, "re-read": rates[1] * request["cr"] / 1e6,
+            "output": rates[2] * request["out"] / 1e6}
+
+
+def summarize(provider, root, cutoff):
+    seen, volume = set(), Volume()
+    roles = defaultdict(Counter)
+    responses, boundaries = {}, {}
+    paths = [p for p in root.rglob("*.jsonl") if not p.is_symlink() and p.stat().st_mtime >= cutoff]
+    # A fork can replay its parent's messages under its own agent ID. Give the
+    # original transcript first claim on those request IDs regardless of name.
+    owners = {p: claude_role(p) for p in paths} if provider == "claude" else {}
+    for path in sorted(paths, key=lambda p: (owners.get(p) == "fork", p)):
+        if provider == "claude":
+            requests, markers = transcript_requests(path, cutoff, seen, volume.claude)
+            role = owners[path]
+        else:
+            role, requests, keys = codex_run(path, cutoff, responses, volume)
+            for key in keys:
+                boundaries.setdefault(key, role)
+            markers = 0
+        if not requests and not markers:
+            continue
+        row = roles[role]
+        row["compactions"] += markers
+        if not requests:
+            continue
+        row["files"] += 1
+        row["max_requests"] = max(row["max_requests"], len(requests))
+        span = requests[-1]["at"] - requests[0]["at"]
+        row["max_span_seconds"] = max(row["max_span_seconds"], int(span))
+        previous = None
+        for ordinal, request in enumerate(requests, 1):
+            cost = price_request(request, previous) if provider == "claude" else codex_price(request)
+            previous = request
+            prompt = context_tokens(request)
+            row.update(requests=1, prompt_tokens=prompt, cached_tokens=request["cr"],
+                       written_tokens=request["cw"] + request["cw1h"], output_tokens=request["out"])
+            if provider == "codex":
+                responses[request["response_id"]] = (role, sum(cost.values()) if cost is not None else None)
+            if cost is None:
+                row["unpriced"] += 1
+                continue
+            amount = sum(cost.values())
+            row.update(cost)
+            row["cost"] += amount
+            if prompt >= LONG_PROMPT[provider]:
+                row["long_prompt_cost"] += amount
+            if ordinal > 100:
+                row["after_100_cost"] += amount
+    # A child can replay a boundary before the parent file is visited.
+    for key, observed_role in boundaries.items():
+        owner, amount = responses.get(key, (observed_role, None))
+        roles[owner]["compactions"] += 1
+        if amount is not None:
+            roles[owner].update(compaction_requests=1, compaction_cost=amount)
+    return {"provider": provider, "unit": UNITS[provider], "long_prompt_tokens": LONG_PROMPT[provider],
+            "roles": dict(roles), "volume": volume.counts,
+            "cost": sum(row["cost"] for row in roles.values()),
+            "unpriced": sum(row["unpriced"] for row in roles.values())}
+
+
+def display(report):
+    unit = report["unit"]
+    print(f"{report['provider']} · {report['cost']:.3f} {unit} · {report['unpriced']} unpriced requests")
+    print(f"{'role':18} {'files':>6} {'requests':>9} {unit:>11} {'cached':>10} {'long':>10} "
+          f"{'after 100':>10} {'max min':>8} {'compacts':>9}")
+    for role, row in sorted(report["roles"].items()):
+        print(f"{role:18} {row['files']:6d} {row['requests']:9d} {row['cost']:11.3f} "
+              f"{row['re-read']:10.3f} {row['long_prompt_cost']:10.3f} {row['after_100_cost']:10.3f} "
+              f"{row['max_span_seconds']/60:8.1f} {row['compactions']:9d}")
+    print(f"Long prompts start at {report['long_prompt_tokens']:,} tokens. Cost subsets overlap. Spans include waits.")
+    v = report["volume"]
+    print(f"Text results: {v['result_bytes']:,} bytes, {v['over_4k']:,} of {v['results']:,} over 4 KiB.")
+    if report["provider"] == "codex":
+        print(f"AGENTS.md blocks: {v['instruction_blocks']:,}, largest {v['largest_instruction_bytes']:,} bytes.")
+
+
+def compare(provider, path):
+    """A failed attempt still costs money. Require the lead's explicit verdict."""
+    pairs = json.loads(path.read_text())
+    if not isinstance(pairs, list) or not pairs:
+        raise ValueError("expected a nonempty list of task pairs")
+    totals, accepted = Counter(), Counter()
+    used = set()
+    regression = False
+    for pair in pairs:
+        for arm in ("baseline", "trial"):
+            result = pair[arm]
+            file = (path.parent / result["report"]).resolve()
+            if file in used:
+                raise ValueError("each run needs a separate report")
+            used.add(file)
+            report = json.loads(file.read_text())
+            if report["provider"] != provider or report["unit"] != UNITS[provider] or report["unpriced"] != 0:
+                raise ValueError("every run must be fully priced for the selected provider")
+            cost = report["cost"]
+            if type(cost) not in (float, int) or not math.isfinite(cost) or cost < 0:
+                raise ValueError("invalid run cost")
+            if type(result["accepted"]) is not bool or type(result["checks_passed"]) is not bool:
+                raise ValueError("accepted and checks_passed must be booleans")
+            if type(result["critical_misses"]) is not int or result["critical_misses"] < 0:
+                raise ValueError("critical_misses must be a nonnegative integer")
+            safe = result["checks_passed"] and result["critical_misses"] == 0
+            if result["accepted"] and not safe:
+                raise ValueError("an accepted task must pass checks and have no critical misses")
+            totals[arm] += cost
+            accepted[arm] += int(result["accepted"])
+            if arm == "trial" and (not safe or (pair["baseline"]["accepted"] and not result["accepted"])):
+                regression = True
+    for arm in ("baseline", "trial"):
+        unit_cost = f"{totals[arm] / accepted[arm]:.4f}" if accepted[arm] else "undefined"
+        print(f"{arm}: {accepted[arm]}/{len(pairs)} accepted, {unit_cost} {UNITS[provider]} per accepted task")
+    if regression:
+        sys.exit("agent-spend: quality regression or failed trial checks")
+    if not accepted["baseline"] or not accepted["trial"]:
+        sys.exit("agent-spend: cannot compare without accepted tasks on both sides")
+    if totals["trial"] / accepted["trial"] >= totals["baseline"] / accepted["baseline"]:
+        sys.exit("agent-spend: no reduction in cost per accepted task")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("provider", choices=UNITS)
+    parser.add_argument("--days", type=int, help="lookback in days (default 30)")
+    parser.add_argument("--root", type=Path, help="read one isolated transcript tree")
+    parser.add_argument("--json", action="store_true", help="emit only aggregates")
+    parser.add_argument("--compare", type=Path, help="compare pairs of scored JSON reports")
+    args = parser.parse_args()
+    if args.compare:
+        if args.days is not None or args.root or args.json:
+            parser.error("--compare uses saved reports and takes no other options")
+        try:
+            return compare(args.provider, args.compare)
+        except (KeyError, TypeError, ValueError, OSError, OverflowError) as err:
+            parser.error(f"invalid comparison: {err}")
+    if args.days is None:
+        args.days = 30
+    if args.days < 1:
+        parser.error("--days must be positive")
+    root = args.root
+    if root is None:
+        if args.provider == "claude":
+            root = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude")) / "projects"
+        else:
+            root = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")) / "sessions"
+    try:
+        report = summarize(args.provider, root, time.time() - 86400 * args.days)
+    except OSError as err:
+        sys.exit(f"agent-spend: reading transcripts: {err.strerror}")
+    if not any(r["requests"] for r in report["roles"].values()):
+        sys.exit("agent-spend: no supported usage records in this window")
+    if args.json:
+        print(json.dumps(report, sort_keys=True, allow_nan=False))
+    else:
+        display(report)
+
+
+if __name__ == "__main__":
+    main()

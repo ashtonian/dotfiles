@@ -2412,7 +2412,8 @@ else:
         self.converge('base,dev')
         for rel in ('.claude/agents/scout.md', '.claude/agents/reader.md', '.codex/agents/scout.toml',
                     '.codex/agents/reader.toml', '.config/agent-delegation/policy.md', '.claude/statusline-p10k.sh',
-                    '.claude/mcp/github-headers.sh', '.local/bin/claude-subagent-economics'):
+                    '.claude/mcp/github-headers.sh', '.local/bin/claude-subagent-economics',
+                    '.local/bin/agent-spend'):
             self.assertTrue((self.home / rel).is_symlink(), rel)
         launchers = 'claudemore claudemax' + (' gptmore gptmax' if sys.platform == 'darwin' else '')
         p = subprocess.run(['/bin/zsh', '-fc', f'source {self.home}/.config/dotfiles/generated/zshrc.zsh; whence -w {launchers}'],
@@ -3218,6 +3219,7 @@ class DotfilesAgents(Fixture):
         self.assertEqual(codex['shell_environment_policy']['set'], {'AGENT_SHELL': 'codex'})
         self.assertEqual(codex['project_doc_fallback_filenames'], ['CLAUDE.md'],
                          'a repository without an AGENTS.md gives Codex its CLAUDE.md')
+        self.assertEqual(codex['project_doc_max_bytes'], 65536)
         self.assertEqual(set(codex['hooks']), {'SessionStart'})
         self.assertEqual(stat.S_IMODE(self.codex.stat().st_mode), 0o644)
         [claude_start] = claude['hooks']['SessionStart']

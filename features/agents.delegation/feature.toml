@@ -3,6 +3,7 @@ description = "The delegation policy and the scout and reader subagents, for Cla
 category = "agents"
 
 [provides]
+bin = ["bin/agent-spend"]
 link = [
   # claudemore and claudemax append it to the system prompt; the Codex
   # app-server (bin/codex-app-server) gives it to every session it serves.
