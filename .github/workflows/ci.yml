@@ -1,4 +1,5 @@
 name: ci
+run-name: ${{ github.event_name == 'pull_request' && format('PR merge {0}', github.sha) || github.event.head_commit.message }}
 
 on:
   push:
@@ -9,11 +10,49 @@ permissions:
   contents: read
 
 jobs:
+  merge:
+    if: github.event_name == 'push' && github.run_attempt == '1'
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      covered: ${{ steps.check.outputs.covered }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        shell: bash
+        run: |
+          # Run the suite unless this push landed exactly the tested pull request merge.
+          repo="repos/$GITHUB_REPOSITORY"
+          shape='[.tree.sha, [.parents[].sha]]'
+          merged=$(gh api "$repo/git/commits/$GITHUB_SHA" --jq "$shape") || exit 0
+          head=$(jq -er --arg base "$BEFORE" '.[1] | select(length == 2 and .[0] == $base) | .[1]' <<<"$merged") || exit 0
+          run=$(gh api "$repo/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$head&per_page=1" --jq '.workflow_runs[0]') || exit 0
+          tested=$(jq -er --arg repo "$GITHUB_REPOSITORY" --arg head "$head" '
+            select(.head_repository.full_name == $repo and .head_sha == $head and
+              .conclusion == "success" and .run_attempt == 1) |
+            .display_title | capture("^PR merge (?<sha>[0-9a-f]{40})$").sha' <<<"$run") || exit 0
+          candidate=$(gh api "$repo/git/commits/$tested" --jq "$shape") || exit 0
+          [[ "$candidate" == "$merged" ]] || exit 0
+          id=$(jq -er '.id' <<<"$run") || exit 0
+          gh api "$repo/actions/runs/$id/jobs" | jq -e '
+            .total_count == 4 and
+            ([.jobs[] | select(.conclusion == "success") | .name] | sort) ==
+              ["engine (macos-latest)", "engine (ubuntu-latest)", "shell and sync (macos)"]' >/dev/null || exit 0
+          echo 'covered=true' >> "$GITHUB_OUTPUT"
+
   engine:
     # Pull requests from forks run nothing: CI here is for this repository's
     # own branches. A maintainer runs an outside change by pushing it to a
     # branch here.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: merge
+    if: >-
+      !cancelled() && needs.merge.outputs.covered != 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     name: engine (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -26,7 +65,13 @@ jobs:
         with:
           go-version-file: go.mod
       - name: gofmt
-        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+        if: runner.os == 'Linux'
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "$unformatted"
+            exit 1
+          fi
       - name: vet
         run: go vet ./...
       - name: test
@@ -36,7 +81,10 @@ jobs:
     # Pull requests from forks run nothing: CI here is for this repository's
     # own branches. A maintainer runs an outside change by pushing it to a
     # branch here.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: merge
+    if: >-
+      !cancelled() && needs.merge.outputs.covered != 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     name: shell and sync (macos)
     runs-on: macos-latest
     steps:
