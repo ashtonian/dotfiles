@@ -2,9 +2,12 @@ id = "macos.disk-hygiene"
 description = "Daily: deletes stale agent scratch and caches, keeps developer-tool caches on a cache drive, prunes pnpm stores, caps the LaunchAgents' logs (bin/disk-hygiene)"
 category = "macos"
 platforms = ["darwin"]
+# The job runs under drive-exec.
+requires = ["macos.drive-access"]
 
 [[provides.launch_agent]]
 plist = "launchagents/com.ashtonian.disk-hygiene.plist"
+when_exists = ["~/.local/libexec/drive-exec/drive-exec"]
 
 [settings."disk_hygiene.keyed"]
 type = "string"

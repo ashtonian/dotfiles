@@ -9,8 +9,10 @@
   lane's QoS clamp on a host that gives checks its efficiency cores) a loaded
   host starved its git I/O: runs stretched to an hour and backups of
   uncommitted work hit their timeout. launchd starts no second run while one waits.
-  The label is the one `gitstead install-agent` uses for its default
-  schedule, so the two can't both run one.
+  It runs under drive-exec (macos.drive-access), whose one grant lets gitstead
+  and git reach repositories on an external drive. The label is the one
+  `gitstead install-agent` uses for its default schedule, so the two can't
+  both run one.
   dotfiles apply installs it for the tool.gitstead feature, with $HOME replaced.
 -->
 <plist version="1.0">
@@ -19,6 +21,7 @@
     <string>com.ashtonian.gitstead</string>
     <key>ProgramArguments</key>
     <array>
+        <string>$HOME/.local/libexec/drive-exec/drive-exec</string>
         <string>$HOME/.local/bin/gate-lock</string>
         <string>run</string>
         <string>gitstead-sync</string>

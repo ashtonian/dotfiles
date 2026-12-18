@@ -1,0 +1,8 @@
+#!/bin/sh
+# hooks.teardown: remove drive-exec, its source hash and its grant record, and
+# stop a grant job left running. It runs from apply's state, after the feature
+# and its script may be gone, so it does the work itself.
+dir=${DRIVE_EXEC_DIR:-$HOME/.local/libexec/drive-exec}
+launchctl bootout "gui/$(id -u)/com.ashtonian.drive-access-grant" 2>/dev/null || true
+rm -f "$dir/drive-exec" "$dir/source.sha256" "$dir/granted" "$dir"/.drive-exec.* "$dir"/.granted.*
+rmdir "$dir" 2>/dev/null || true

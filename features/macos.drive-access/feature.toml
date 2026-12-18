@@ -1,0 +1,23 @@
+id = "macos.drive-access"
+description = "drive-exec, the one program the drive jobs run under, so one grant per kind of drive lets them read drives and outlives upgrades (dotfiles-drive-access)"
+category = "macos"
+platforms = ["darwin"]
+# Go builds drive-exec.
+requires = ["brew.base"]
+
+[provides]
+# On PATH, for `dotfiles-drive-access grant` at the screen.
+bin = ["bin/dotfiles-drive-access"]
+
+# Every apply and doctor runs the check, and the apply hook rebuilds drive-exec
+# when it is missing or built from other sources. A build without the grant
+# for a mounted drive stays a problem until someone runs
+# `dotfiles-drive-access grant` at the screen, which no hook can do.
+[hooks]
+apply = "hooks/install"
+teardown = "hooks/uninstall"
+
+[check]
+script = "hooks/check"
+# drive-exec asks Disk Arbitration about each mounted volume.
+timeout = "1m"
