@@ -1,12 +1,10 @@
 #!/bin/sh
-# hooks.teardown: remove prismantis and the plugin list it came from.
+# hooks.teardown: remove the plugin list, which takes its plugins and their
+# options with it.
 set -eu
 PATH="$PATH:$HOME/.local/bin"
 unset CLAUDE_CONFIG_DIR
 command -v claude >/dev/null || exit 0
-case "$(claude plugin list --json)" in
-*'"prismantis@dotfiles"'*) claude plugin uninstall prismantis@dotfiles ;;
-esac
 case "$(claude plugin marketplace list --json)" in
-*'"dotfiles"'*) claude plugin marketplace remove dotfiles ;;
+*'"dracula-stream"'*) claude plugin marketplace remove dracula-stream ;;
 esac

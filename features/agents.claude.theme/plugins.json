@@ -1,0 +1,25 @@
+{
+  "marketplace": "dracula-stream",
+  "source": {
+    "source": "github",
+    "repo": "ashtonian/dracula-stream",
+    "ref": "f33c3a5b81dfe49e4c7fbd3bf5c81190de936344"
+  },
+  "plugins": {
+    "prismantis": {
+      "version": "0.55.1",
+      "options": {
+        "theme": "dracula",
+        "promptStyle": "off",
+        "replyStyle": "off",
+        "toolRows": false,
+        "diagramHints": false,
+        "issueHint": false
+      }
+    },
+    "dracula-stream": {
+      "version": "0.2.0",
+      "options": {}
+    }
+  }
+}
