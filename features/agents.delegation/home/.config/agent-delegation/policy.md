@@ -24,6 +24,7 @@ In Claude Code they are subagent types for the Agent tool; in Codex, `agent_type
 
 - One unit of work each: one fix, one PR or one round of review changes. Split what one subagent can't finish in a single context.
 - The brief stands alone: the goal, what is ruled out, the files to read, the checks that decide it is done, and what is out of scope.
+- Give the failure, not the fix. Include what already exists that might cover it, and have the subagent stop and report if it finds a setting that makes the change unnecessary.
 - Start the next unit in a fresh subagent, with the last one's handoff in its brief. Message a finished subagent only about its own unit.
 
 ## Using results
