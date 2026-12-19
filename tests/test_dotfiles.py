@@ -2095,6 +2095,7 @@ class RealFeatures(Fixture):
         # Nor this computer's Spotlight exclusion list, which macos.spotlight's
         # hooks read and change.
         self.env['SPOTLIGHT_EXCLUSIONS_STORE'] = str(self.path / 'spotlight-exclusions.json')
+        self.stub_claude()
         # Never this computer's root-owned agent configs either: a system
         # root of the test's own, set up as `apply --sudo` leaves a Mac.
         self.system = self.path / 'system'
@@ -2104,6 +2105,59 @@ class RealFeatures(Fixture):
         if p.returncode == 69:
             self.skipTest('bash 4 or later required by dotfiles-agents')
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def stub_claude(self):
+        """A `claude plugin` that downloads nothing: it keeps the settings the
+        real one writes and, in a file of its own, the version it installed."""
+        cli = self.bin / 'claude'
+        cli.write_text(f'''#!{sys.executable}
+import json, pathlib, sys
+home = pathlib.Path.home() / '.claude'
+settings, versions = home / 'settings.json', home / 'stub-plugins.json'
+config = json.loads(settings.read_text()) if settings.exists() else {{}}
+installed = json.loads(versions.read_text()) if versions.exists() else {{}}
+enabled = config.setdefault('enabledPlugins', {{}})
+marketplaces = config.setdefault('extraKnownMarketplaces', {{}})
+options = config.setdefault('pluginConfigs', {{}})
+command, args = sys.argv[2], sys.argv[3:]
+if command == 'marketplace':
+    command, args = 'marketplace ' + args[0], args[1:]
+def pinned(plugin):
+    name, marketplace = plugin.split('@')
+    source = pathlib.Path(marketplaces[marketplace]['source']['path'])
+    listed = json.loads((source / '.claude-plugin/marketplace.json').read_text())['plugins']
+    return next(p['version'] for p in listed if p['name'] == name)
+if command == 'list':
+    print(json.dumps([dict(id=p, version=v, scope='user', enabled=enabled[p]) for p, v in installed.items()]))
+    sys.exit()
+elif command == 'marketplace list':
+    print(json.dumps([dict(name=name) for name in marketplaces]))
+    sys.exit()
+elif command == 'marketplace add':
+    name = json.loads((pathlib.Path(args[0]) / '.claude-plugin/marketplace.json').read_text())['name']
+    marketplaces[name] = dict(source=dict(source='directory', path=args[0]))
+elif command == 'marketplace remove':
+    del marketplaces[args[0]]
+elif command == 'install':
+    installed.setdefault(args[0], pinned(args[0]))
+    enabled.setdefault(args[0], True)
+    for option in args[2::2]:
+        key, value = option.split('=', 1)
+        value = dict(true=True, false=False).get(value, value)
+        options.setdefault(args[0], dict(options={{}}))['options'][key] = value
+elif command == 'update':
+    installed[args[0]] = pinned(args[0])
+elif command == 'enable':
+    enabled[args[0]] = True
+elif command == 'uninstall':
+    del installed[args[0]], enabled[args[0]], options[args[0]]
+else:
+    sys.exit('claude: unknown command')
+home.mkdir(exist_ok=True)
+settings.write_text(json.dumps(config, indent=2) + chr(10))
+versions.write_text(json.dumps(installed))
+''')
+        cli.chmod(0o755)
 
     def install_muxy(self):
         """A stand-in for Muxy under the fresh home's ~/Applications, where the
@@ -2617,8 +2671,14 @@ else:
         settings.write_text('{\n  "hooks": {\n    "Stop": []\n  },\n  "theme": "dark-ansi"\n}\n')
         self.converge('base,dev')
         shared = tomllib.loads((FEATURES / 'agents.claude/claude.toml').read_text())
-        self.assertEqual(json.loads(settings.read_text()), {'hooks': {'Stop': []}, 'theme': 'custom:dracula'} | shared,
-                         "the shared keys are set and the machine's own hooks stay")
+        marketplace = FEATURES / 'agents.claude.theme/prismantis'
+        options = json.loads((marketplace / 'options.json').read_text())
+        plugins = {'enabledPlugins': {'prismantis@dotfiles': True},
+                   'extraKnownMarketplaces': {'dotfiles': {'source': {'source': 'directory', 'path': str(marketplace)}}},
+                   'pluginConfigs': {'prismantis@dotfiles': {'options': options}}}
+        self.assertEqual(json.loads(settings.read_text()),
+                         {'hooks': {'Stop': []}, 'theme': 'custom:dracula'} | shared | plugins,
+                         "the shared keys and the theme's plugin are set and the machine's own hooks stay")
         self.assertTrue(settings.read_text().startswith('{\n  "hooks": {\n    "Stop": []\n  },\n  "theme": "custom:dracula",\n'),
                         'keys already there keep their order and formatting')
         theme = self.home / '.claude/themes/dracula.json'
@@ -2628,14 +2688,23 @@ else:
         modules = json.loads((mod / 'hooks/hooks.json').read_text())['modules']
         unread, read = [mod / 'hooks' / module for module in modules], set()
         while unread:
-            module = unread.pop()
+            module = unread.pop().resolve()
             read.add(module)
-            for name, kind in re.findall(r"^(?:import|\}).* from '\./(\w+)\.(js|mjs)'", module.read_text(), re.MULTILINE):
+            text = module.read_text()
+            for name, kind in re.findall(r"""\bfrom ?['"]\./([\w/-]+)\.(js|mjs)['"]""", text):
                 candidates = [f'{name}.mjs'] if kind == 'mjs' else [f'{name}.ts', f'{name}.tsx']
-                found = [mod / 'hooks' / file for file in candidates if (mod / 'hooks' / file).is_file()]
+                found = [module.parent / file for file in candidates if (module.parent / file).is_file()]
                 self.assertEqual(len(found), 1, f'{module.name} imports {name}, which is not installed')
-                unread += [file for file in found if file not in read]
-        self.assertIn(mod / 'hooks/highlighter.mjs', read)
+                unread += [file for file in found if file.resolve() not in read]
+            for asset in re.findall(r"wasm\.compile\('\./([\w.-]+)'\)", text):
+                self.assertTrue((module.parent / asset).is_file(), f'{module.name} loads {asset}, which is not installed')
+                read.add(module.parent / asset)
+        hooks = (mod / 'hooks').resolve()
+        for generated in ('highlighter.mjs', 'onig.wasm', 'languages/cpp.mjs'):
+            self.assertIn(hooks / generated, read)
+        manifest = json.loads((mod / '.claude-plugin/plugin.json').read_text())
+        self.assertTrue((mod / manifest['types']).is_file())
+        self.assertEqual([f"{d['name']}@{d['marketplace']}" for d in manifest['dependencies']], ['prismantis@dotfiles'])
         style = self.home / f'.claude/output-styles/{shared["outputStyle"]}.md'
         self.assertIn(f'name: {shared["outputStyle"]}\n', style.read_text(), 'outputStyle names an installed style')
 
@@ -2647,6 +2716,39 @@ else:
         self.assertEqual(json.loads(settings.read_text())['theme'], 'dark-ansi', 'disabling it puts back what was there')
         self.assertFalse(theme.exists())
         self.assertFalse((mod / 'hooks/register.tsx').exists())
+        for key in plugins:
+            self.assertEqual(json.loads(settings.read_text())[key], {}, 'and takes the plugin with it')
+
+    def test_the_theme_puts_its_plugin_back_at_the_pinned_release_and_options(self):
+        self.converge('base,dev')
+        versions = self.home / '.claude/stub-plugins.json'
+        settings = self.home / '.claude/settings.json'
+        plugin = 'prismantis@dotfiles'
+        pin = json.loads(versions.read_text())[plugin]
+        wanted = json.loads(settings.read_text())
+
+        def older():
+            versions.write_text(json.dumps({plugin: '0.1.0'}))
+
+        def disabled():
+            settings.write_text(json.dumps(wanted | {'enabledPlugins': {plugin: False}}))
+
+        def restyled():
+            own = wanted['pluginConfigs'][plugin]['options'] | {'theme': 'nord', 'latex': True}
+            settings.write_text(json.dumps(wanted | {'pluginConfigs': {plugin: {'options': own}}}))
+
+        for change, detail in ((older, f'is 0.1.0, not {pin}'), (disabled, 'is disabled'), (restyled, 'options differ: theme')):
+            with self.subTest(change.__name__):
+                change()
+                p = self.dotfiles('apply')
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertIn(detail, p.stdout)
+                self.assertEqual(json.loads(versions.read_text()), {plugin: pin})
+                now = json.loads(settings.read_text())
+                self.assertEqual(now['enabledPlugins'], {plugin: True})
+                options = now['pluginConfigs'][plugin]['options']
+                self.assertEqual(options, options | wanted['pluginConfigs'][plugin]['options'])
+        self.assertTrue(options['latex'], "an option the feature doesn't set is the machine's own")
 
 
 class Install(Fixture):

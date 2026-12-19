@@ -1,0 +1,3 @@
+#!/bin/sh
+# check.script: whether prismantis is installed at its pinned release and options.
+exec python3 "$DOTFILES_DIR/features/agents.claude.theme/hooks/prismantis.py" check

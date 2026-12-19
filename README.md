@@ -692,36 +692,76 @@ Two parts make Claude Code's replies quick to skim:
   [dracula-stream](features/agents.claude.theme/home/.claude/skills/dracula-stream/hooks/register.tsx)
   in `~/.claude/skills`, where Claude Code loads it by itself. Shell commands,
   code blocks and the diffs of edits have the colors VS Code gives them in its
-  Dracula theme. What you type is yellow, a command's output grey (errors red),
-  and a reply white beside a purple bar, with Dracula colors for its headings,
-  bold, inline code, links and list markers. A line closes each turn. A theme
-  file can't do this: it has one color for all of that text, and none for code.
+  Dracula theme, in 69 languages; a script inside a command (`python3 -c`, a
+  heredoc) has its own language's. What you type is yellow, a command's output
+  grey (errors red), and a reply white beside a purple bar, with Dracula colors
+  for its headings, bold, inline code, links, paths, numbers and list markers.
+  A line closes each turn. A theme file can't do this: it has one color for all
+  of that text, and none for code.
+- **Tables, charts and diagrams.** The mod hands tables, quotes and `mermaid`,
+  `math` and `latex` fences to the plugin
+  [prismantis](https://github.com/NahumLitvin/prismantis) (MIT), which draws
+  them in Dracula too. The feature installs it at the release and SHA-256 in
+  [marketplace.json](features/agents.claude.theme/prismantis/.claude-plugin/marketplace.json).
 
 The mod only draws: the stored conversation, `/copy` and token use are
-unchanged. The output style does add its own text, about 600 tokens, to every request.
+unchanged. The output style does add its own text, about 700 tokens, to every request.
 
-A block of a reply takes these colors once it is complete; text still streaming
-has Claude Code's own look. Claude Code also keeps drawing:
+In the fullscreen layout a code block has a `copy` button; the classic layout
+takes no clicks. A block of a reply takes these colors once it is complete; text
+still streaming has Claude Code's own look. Claude Code also keeps drawing:
 
-- tables, quotes and any markdown the mod can't read with certainty, and in the
-  fullscreen layout blocks that name a file, which keeps the path clickable
+- any markdown neither can read with certainty, and in the fullscreen layout
+  blocks that name a file, which keeps the path clickable
 - code in a language the mod doesn't bundle, or longer than 400 lines
 - calls folded into one line (reads, searches), errors, output that has colors
   of its own, and the call rows of the `ctrl+o` view
+- your earlier prompts in a resumed session, where it no longer says who wrote
+  them
 
-A new session picks both up. To go without, set `"claude:outputStyle" =
+C++ is slow once: its first block in a session takes about 2 s to color, and
+resuming a session that holds one about 5 s, with Claude Code's own look until
+then. Any other language takes at most 0.25 s the first time.
+
+Every apply puts prismantis back at its pinned release, enabled, with these
+options ([options.json](features/agents.claude.theme/prismantis/options.json)).
+Any other option set in `/plugin` stays this machine's own:
+
+| Option | Value | Why |
+| --- | --- | --- |
+| `theme` | `dracula` | The colors of everything else here |
+| `promptStyle`, `replyStyle` | `off` | dracula-stream draws prompts and replies |
+| `toolRows` | `false` | dracula-stream draws commands and edits |
+| `diagramHints` | `false` | Its note adds about 630 tokens to each prompt; the output style says the same in a line |
+| `issueHint` | `false` | Its note has Claude offer to file issues on prismantis |
+
+To move to a new release, change `version`, the URL and `sha256` (`shasum -a
+256` of the zip) in `marketplace.json` together, read the release's changes, and
+run `dotfiles apply`.
+
+A new session picks all of this up. To go without, set `"claude:outputStyle" =
 "default"` under `[prefs]` in `machine.toml`, or disable `agents.claude.theme`,
-which also removes the theme. If replies lose their colors after a Claude Code
-update, run `claude plugin validate ~/.claude/skills/dracula-stream`, then
-`claude --debug` and look for `dracula-stream` in the log. After a change to the
-mod, run `claude plugin test` on its folder here.
+which also removes the theme and prismantis. If replies lose their colors:
 
-`hooks/highlighter.mjs` is generated: [Shiki](https://shiki.style) with VS Code's
-grammars and its Dracula theme, in one file because a mod can't import packages.
-To change its version or its languages, edit
-[highlighter/](features/agents.claude.theme/highlighter/highlighter.ts) and run
-`npm ci --ignore-scripts && npm run build && npm run check` there. The check
-compares every bundled language with VS Code's own regular expression engine.
+1. Run `dotfiles doctor`. Claude Code turns the mod off while prismantis is
+   missing or disabled, and `dotfiles apply` puts it back.
+2. After a Claude Code update, run `claude plugin validate
+   ~/.claude/skills/dracula-stream`.
+3. Run `claude --debug` and look for `dracula-stream` in the log. `starting
+   onig.wasm` there means only C++ lost its colors.
+
+After a change to the mod, run `claude plugin test` on its folder here.
+
+`hooks/highlighter.mjs`, `hooks/languages/` and `hooks/onig.wasm` are generated:
+[Shiki](https://shiki.style) with VS Code's grammars and its Dracula theme, as
+files of the mod because it can't import packages. A grammar is loaded when its
+language first appears. `onig.wasm` is VS Code's own regular expression engine,
+which only C++ needs; JavaScript's starts faster and gives the rest the same
+colors. To change the version or the languages, edit
+[languages.mjs](features/agents.claude.theme/highlighter/languages.mjs) and run
+`npm ci --ignore-scripts && npm run build && npm run check` in its folder. The
+check compares every language with VS Code's engine. The build refuses a grammar
+whose licence doesn't allow a copy, which leaves out `nginx` and `glsl`.
 
 ### Agent shells
 

@@ -1,10 +1,12 @@
-import type { PromptOrigin, Register } from 'claude-code'
+import type { ButtonProps, EngineInterface, PromptOrigin, Register, RenderElement } from 'claude-code'
 
 import {
   expandTabs, isDrawable, isRecord, languageOf, readCall, readCommand, readOutput, shortenCommand, shortenOutput, shortenPath,
 } from './calls.js'
 import { readCreated, readDiff } from './diff.js'
 import { drawBlock, drawCodeBlock, drawCommand, drawDiff, drawFile } from './draw.js'
+import { findEmbedded } from './embedded.js'
+import { prepareLanguages } from './engine.js'
 import { readBlocks } from './markdown.js'
 import type { Block } from './markdown.js'
 import { palette } from './palette.js'
@@ -23,6 +25,26 @@ const OUTPUT_TAB = 8
 // How much of a new file shows before ctrl+o.
 const SHORT_FILE_LINES = 10
 const PATH = /[\w.~-]*\/[\w./~-]+|\b[\w-]+\.[a-z]{1,5}:\d+/i
+// Fences that hold a picture, which the prismantis mod draws.
+const PICTURES: ReadonlySet<string> = new Set(['mermaid', 'figure', 'math', 'latex', 'tex'])
+
+/** A table, quote or picture as prismantis draws it, or null without that mod. */
+const drawRich = async ($: EngineInterface, text: string, columns: number): Promise<RenderElement | null> => {
+  try {
+    return (await $.prismantis!.markdown({ surface: 'terminal', text, columns })) ?? null
+  } catch {
+    return null
+  }
+}
+
+// A press on a copy button, which takes a click: only the fullscreen layout has those.
+const copyOf =
+  ($: EngineInterface) =>
+  (text: string): ButtonProps['onPress'] =>
+  async press => {
+    const { isCopied } = await $.ui.copy({ text, surface: press.surface })
+    await $.ui.toast(isCopied ? 'Copied' : 'Could not copy here')
+  }
 
 export const register: Register = on => {
   on('ui.render', { component: 'AssistantMessage', surface: 'terminal' }, async ($, e, next) => {
@@ -33,30 +55,41 @@ export const register: Register = on => {
 
     const table = $.ui.resolve(e)
     const { Box } = table
-    const proseWidth = await $.settings.read({ key: 'maxProseWidth' })
+    const read = readBlocks(text)
+    const languages = read.flatMap(block => (block.kind === 'code' ? [block.language] : []))
+    const [proseWidth] = await Promise.all([
+      $.settings.read({ key: 'maxProseWidth' }),
+      prepareLanguages($, languages),
+    ])
     const room = (e.viewport?.columns ?? 80) - GUTTER
     const width = typeof proseWidth === 'number' && proseWidth < room ? proseWidth : undefined
     // In the fullscreen layout a click on a path opens the file, which only the
     // engine's own Markdown does.
     const isClickable = e.viewport?.isFullscreen === true
-    const blocks = readBlocks(text).map((block): Block => {
-      const { source } = block
-      const isProse = block.kind !== 'code'
-      return isClickable && isProse && PATH.test(source) ? { kind: 'source', source } : block
-    })
+    const blocks = await Promise.all(
+      read.map(async (block): Promise<{ block: Block; rich: RenderElement | null }> => {
+        const { source } = block
+        const isRich = block.kind === 'source' || (block.kind === 'code' && PICTURES.has(block.language))
+        if (isRich) {
+          return { block, rich: await drawRich($, source, room) }
+        }
+        const isOpened = isClickable && block.kind !== 'code' && PATH.test(source)
+        return { block: isOpened ? { kind: 'source', source } : block, rich: null }
+      }),
+    )
 
     return (
       <Box flexDirection="column" marginTop={1} paddingLeft={GUTTER}>
         <Box position="absolute" top={0} bottom={0} left={0} width={1} backgroundColor={palette.bar} />
-        {blocks.map((block, index) => {
-          const isTight = index === 0 || blocks[index - 1]?.kind === 'heading'
+        {blocks.map(({ block, rich }, index) => {
+          const isTight = index === 0 || blocks[index - 1]?.block.kind === 'heading'
           return (
             <Box
               flexDirection="column"
               marginTop={isTight ? 0 : 1}
               {...(block.kind === 'source' || block.kind === 'code' || width === undefined ? {} : { width })}
             >
-              {drawBlock(table, block)}
+              {rich ?? drawBlock(table, block, isClickable ? { key: `copy-${index}`, onPress: copyOf($) } : undefined)}
             </Box>
           )
         })}
@@ -105,9 +138,13 @@ export const register: Register = on => {
   })
 
   // A block that closes while the reply is still streaming.
-  on('ui.render', { component: 'CodeBlock', surface: 'terminal' }, ($, e, next) => {
+  on('ui.render', { component: 'CodeBlock', surface: 'terminal' }, async ($, e, next) => {
     const { isClosed, language, source } = e.props
-    const block = isClosed ? drawCodeBlock($.ui.resolve(e), source, language) : null
+    if (isClosed) {
+      await prepareLanguages($, [language])
+    }
+    const copy = e.viewport?.isFullscreen === true ? { key: 'copy', onPress: copyOf($) } : undefined
+    const block = isClosed ? drawCodeBlock($.ui.resolve(e), source, language, copy) : null
     return block ?? next(e)
   })
 
@@ -128,7 +165,8 @@ export const register: Register = on => {
       if (command === null) {
         return next(e)
       }
-      detail = drawCommand(table, shortenCommand(command))
+      await prepareLanguages($, findEmbedded(command).map(({ language }) => language))
+      detail = drawCommand(table, command)
     } else {
       const call = readCall(tool, input)
       const { argument = '', path = '' } = call ?? {}
@@ -206,7 +244,7 @@ export const register: Register = on => {
     )
   })
 
-  on('ui.render', { component: 'ToolResult', surface: 'terminal', props: { tool: ['Edit', 'Write'] } }, ($, e, next) => {
+  on('ui.render', { component: 'ToolResult', surface: 'terminal', props: { tool: ['Edit', 'Write'] } }, async ($, e, next) => {
     const { isErrored, isExpanded, output } = e.props
     if (isErrored || !isRecord(output) || typeof output.filePath !== 'string') {
       return next(e)
@@ -214,6 +252,7 @@ export const register: Register = on => {
     const table = $.ui.resolve(e)
     const { Box, Text } = table
     const language = languageOf(output.filePath)
+    await prepareLanguages($, [language])
     const created = readCreated(output)
     const diff = created === null ? readDiff(output) : null
     const shown = isExpanded === true ? created : (created?.slice(0, SHORT_FILE_LINES) ?? null)

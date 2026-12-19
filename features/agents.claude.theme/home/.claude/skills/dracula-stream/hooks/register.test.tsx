@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { readBlocks, readSpans } from './markdown.js'
+import { readBlocks, readSpans, splitAccents } from './markdown.js'
 import { findChange, readDiff } from './diff.js'
+import { findEmbedded } from './embedded.js'
 import { expandTabs, languageOf, readCall, readOutput, shortenCommand, shortenOutput, shortenPath } from './calls.js'
 
 describe('readBlocks', () => {
@@ -292,4 +293,84 @@ describe('diffs', () => {
     expect(await result.find({ type: 'Text', text: /^… \+4 lines/ })).toBeDefined()
     await result.unmount()
   })
+})
+
+describe('findEmbedded', () => {
+  for (const [name, command, expected] of [
+    ['a one-line script', `python3 -c 'print(1)' | cat`, [['python', 'print(1)']]],
+    ['a script behind a wrapper', `FOO=1 uv run python -c "print(1)"`, [['python', 'print(1)']]],
+    ['a program given as the first argument', `ls | awk -F, '{ print $1 }'`, [['awk', '{ print $1 }']]],
+    ['a query', `psql -h db -c 'select 1' && echo 'select 2'`, [['sql', 'select 1']]],
+    ['a heredoc to an interpreter', `python3 - <<'EOF' | head\nprint("a; b")\nEOF\necho done`, [['python', 'print("a; b")\n']]],
+    ['a heredoc to a file', `cat > a/b.go <<EOF\npackage a\nEOF`, [['go', 'package a\n']]],
+    ['an indented closing mark', `python3 <<-EOF\n\tprint(1)\n\tEOF`, [['python', '\tprint(1)\n']]],
+    ['a heredoc that is cut short', `node <<EOF\nlet a = 1`, [['typescript', 'let a = 1']]],
+    ['two commands', `node -e 'a()'; ruby -e 'b'`, [['typescript', 'a()'], ['ruby', 'b']]],
+    ['a shell variable in double quotes', `python3 -c "print($x)"`, []],
+    ['a plain string', `echo 'python3 -c x' "a"`, []],
+    ['a heredoc of text', `cat <<EOF\nhello\nEOF`, []],
+    ['an unclosed quote', `python3 -c 'print(1)`, []],
+  ] as const) {
+    test(`reads ${name}`, () => {
+      const found = findEmbedded(command).map(({ from, language, to }) => [language, command.slice(from, to)])
+      expect(found).toEqual(expected as unknown as string[][])
+    })
+  }
+})
+
+describe('splitAccents', () => {
+  for (const [text, expected] of [
+    ['cut 41.2 s to 12.8 s, -69%', ['number 41.2 s', 'number 12.8 s', 'number -69%']],
+    ['in ~/.claude and ./a/b.ts:12.', ['path ~/.claude', 'path ./a/b.ts:12']],
+    ['see internal/sync/batch.go:88', ['path internal/sync/batch.go:88']],
+    ['at 14:05, $1,200 or 8 GB', ['number 14:05', 'number $1,200', 'number 8 GB']],
+    ['and/or v2 sha256 x86-64 C++17 3rd', []],
+  ] as const) {
+    test(`reads "${text}"`, () => {
+      const parts = splitAccents(text)
+      expect(parts.map(part => part.text).join('')).toBe(text)
+      const found = parts.filter(part => part.kind !== 'plain').map(part => `${part.kind} ${part.text}`)
+      expect(found).toEqual([...expected] as string[])
+    })
+  }
+})
+
+test('reads the boxes of a task list', () => {
+  const list = readBlocks('- [x] one\n- [ ] two\n- three')[0]
+  expect(list?.kind === 'list' ? list.items.map(item => item.isDone) : []).toEqual([true, false, undefined])
+})
+
+test('copies a code block where a click can press its button', async ($, on) => {
+  on('settings.read', () => ({ value: {} }))
+  const copied: string[] = []
+  on('ui.copy', (_, e) => {
+    copied.push(e.text)
+    return { value: { isCopied: true } }
+  })
+  on('ui.toast', () => ({ value: undefined }))
+  for (const isFullscreen of [true, false]) {
+    const ui = await $.ui.mount({
+      ...REPLY,
+      surface: 'terminal',
+      viewport: { columns: 100, rows: 40, isFullscreen },
+      props: { text: '```go\nreturn 1\n```', isFirstOfReply: true },
+    })
+    expect(await ui.findAll({ type: 'Button' })).toHaveLength(isFullscreen ? 1 : 0)
+    if (isFullscreen) {
+      await ui.press({ key: 'copy-0' })
+    }
+    await ui.unmount()
+  }
+  expect(copied).toEqual(['return 1'])
+})
+
+test('draws a table with prismantis when it is installed, else with the engine', async ($, on) => {
+  on('settings.read', () => ({ value: {} }))
+  const ui = await $.ui.mount({
+    ...REPLY,
+    surface: 'terminal',
+    props: { text: '| a | b |\n|---|---|\n| 1 | 2 |', isFirstOfReply: true },
+  })
+  expect(await ui.findAll({ type: 'Markdown' })).toHaveLength(1)
+  await ui.unmount()
 })

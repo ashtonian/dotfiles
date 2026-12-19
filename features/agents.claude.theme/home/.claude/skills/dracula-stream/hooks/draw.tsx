@@ -1,17 +1,23 @@
-import type { Elements } from 'claude-code'
+import type { ButtonProps, Elements } from 'claude-code'
 
-import { expandTabs, isDrawable } from './calls.js'
+import { expandTabs, isDrawable, shortenCommand } from './calls.js'
 import type { Change, Diff, DiffLine } from './diff.js'
+import { findEmbedded } from './embedded.js'
 import { highlight } from './highlighter.mjs'
 import type { Token } from './highlighter.mjs'
-import type { Block, Span } from './markdown.js'
+import { splitAccents } from './markdown.js'
+import type { Block, ListItem, Span } from './markdown.js'
 import { palette } from './palette.js'
 
 export type Table = Elements['terminal']
 
+/** A block's copy button: an address of its own, and what a press runs. */
+export type Copy = { key: string; onPress: (text: string) => ButtonProps['onPress'] }
+
 // Longer code is left to the engine, which draws it without a tree.
 const LONGEST_CODE = { characters: 20_000, lines: 400 }
 const CODE_TAB = 4
+const LINE_BREAK: Token = { text: '\n', color: palette.foreground, isItalic: false, isBold: false }
 // Fence names and extensions of text without a syntax.
 const PLAIN: ReadonlySet<string> = new Set(['', 'text', 'txt', 'plain', 'plaintext', 'log', 'output'])
 
@@ -25,13 +31,24 @@ const headingColor = (level: number): string => {
 const plainText = (spans: readonly Span[]): string =>
   spans.map(span => ('spans' in span ? plainText(span.spans) : span.text)).join('')
 
-const drawSpans = (table: Table, spans: readonly Span[]): JSX.Element[] => {
+const ACCENTS = { number: palette.number, path: palette.path } as const
+
+const drawText = ({ Text }: Table, text: string): JSX.Element => (
+  <Text>
+    {splitAccents(text).map(part =>
+      part.kind === 'plain' ? part.text : <Text color={ACCENTS[part.kind]}>{part.text}</Text>,
+    )}
+  </Text>
+)
+
+/** `isNested` is for spans that have the color of the one around them. */
+const drawSpans = (table: Table, spans: readonly Span[], isNested = false): JSX.Element[] => {
   const { Link, Text } = table
 
   return spans.map(span => {
     switch (span.kind) {
       case 'text':
-        return <Text>{span.text}</Text>
+        return isNested ? <Text>{span.text}</Text> : drawText(table, span.text)
       case 'code':
         return <Text color={palette.code}>{span.text}</Text>
       case 'link':
@@ -43,17 +60,17 @@ const drawSpans = (table: Table, spans: readonly Span[]): JSX.Element[] => {
       case 'strong':
         return (
           <Text color={palette.strong} weight="bold">
-            {drawSpans(table, span.spans)}
+            {drawSpans(table, span.spans, true)}
           </Text>
         )
       case 'emphasis':
         return (
           <Text color={palette.emphasis} italic>
-            {drawSpans(table, span.spans)}
+            {drawSpans(table, span.spans, true)}
           </Text>
         )
       case 'strike':
-        return <Text strikethrough>{drawSpans(table, span.spans)}</Text>
+        return <Text strikethrough>{drawSpans(table, span.spans, true)}</Text>
     }
   })
 }
@@ -75,24 +92,50 @@ const isTooLong = (lines: readonly string[]): boolean => {
   return lines.length > LONGEST_CODE.lines || characters > LONGEST_CODE.characters
 }
 
+const readPlain = (code: string): Token[][] =>
+  code.split('\n').map(text => [{ text, color: palette.foreground, isItalic: false, isBold: false }])
+
 /** Code's lines in VS Code's Dracula colors, or null for a language not bundled. */
-const readTokens = (code: string, language: string): Token[][] | null => {
-  if (!PLAIN.has(language)) {
-    return highlight(code, language)
-  }
-  return code.split('\n').map(text => [{ text, color: palette.foreground, isItalic: false, isBold: false }])
-}
+const readTokens = (code: string, language: string): Token[][] | null =>
+  PLAIN.has(language) ? readPlain(code) : highlight(code, language)
 
 const drawLines = (table: Table, lines: readonly (readonly Token[])[]): JSX.Element => {
   const { Text } = table
   return <Text>{lines.flatMap((line, index) => [index === 0 ? '' : '\n', ...drawTokens(table, line)])}</Text>
 }
 
-export const drawCommand = (table: Table, command: string): JSX.Element =>
-  drawLines(table, readTokens(expandTabs(command, CODE_TAB), 'shellscript') ?? [])
+/** The part of some tokens from one character to another. */
+const cutTokens = (tokens: readonly Token[], from: number, to: number): Token[] => {
+  let at = 0
+  return tokens.flatMap(token => {
+    const text = token.text.slice(Math.max(0, from - at), Math.max(0, to - at))
+    at += token.text.length
+    return text === '' ? [] : [{ ...token, text }]
+  })
+}
+
+const joinLines = (lines: readonly (readonly Token[])[]): Token[] =>
+  lines.flatMap((line, index) => [...(index === 0 ? [] : [{ ...LINE_BREAK }]), ...line])
+
+/** A command's first lines, the code inside it colored as its own language. */
+export const drawCommand = (table: Table, command: string): JSX.Element => {
+  const { Text } = table
+  const full = expandTabs(command, CODE_TAB)
+  const shown = shortenCommand(full)
+  let tokens = joinLines(highlight(shown, 'shellscript') ?? readPlain(shown))
+  for (const { from, language, to } of findEmbedded(full)) {
+    const code = shown.slice(from, to)
+    const lines = code === '' ? null : highlight(code, language)
+    if (lines !== null) {
+      const end = from + code.length
+      tokens = [...cutTokens(tokens, 0, from), ...joinLines(lines), ...cutTokens(tokens, end, Infinity)]
+    }
+  }
+  return <Text>{drawTokens(table, tokens)}</Text>
+}
 
 /** A code block on the editor's background, or null for one left to the engine. */
-export const drawCodeBlock = (table: Table, code: string, language: string): JSX.Element | null => {
+export const drawCodeBlock = (table: Table, code: string, language: string, copy?: Copy): JSX.Element | null => {
   if (code.trim() === '' || !isDrawable(code) || isTooLong(code.split('\n'))) {
     return null
   }
@@ -100,9 +143,15 @@ export const drawCodeBlock = (table: Table, code: string, language: string): JSX
   if (lines === null) {
     return null
   }
-  const { Box } = table
+  const { Box, Button, Text } = table
   return (
-    <Box backgroundColor={palette.editor} paddingX={1}>
+    <Box flexDirection="column" backgroundColor={palette.editor} paddingX={1}>
+      {copy === undefined ? null : (
+        <Box flexDirection="row" justifyContent="space-between">
+          <Text color={palette.divider}>{language}</Text>
+          <Button key={copy.key} label="copy" plain dimColor onPress={copy.onPress(code)} />
+        </Box>
+      )}
       {drawLines(table, lines)}
     </Box>
   )
@@ -115,15 +164,7 @@ const splitTokens = (line: readonly Token[], { from, to }: Change): { tokens: To
     { start: from, end: to, isChanged: true },
     { start: to, end: Infinity, isChanged: false },
   ]
-  return parts.map(({ start, end, isChanged }) => {
-    let at = 0
-    const tokens = line.flatMap(token => {
-      const text = token.text.slice(Math.max(0, start - at), Math.max(0, end - at))
-      at += token.text.length
-      return text === '' ? [] : [{ ...token, text }]
-    })
-    return { tokens, isChanged }
-  })
+  return parts.map(({ start, end, isChanged }) => ({ tokens: cutTokens(line, start, end), isChanged }))
 }
 
 const LINE_LOOKS = {
@@ -195,14 +236,26 @@ export const drawFile = (table: Table, lines: readonly string[], language: strin
   )
 }
 
-export const drawBlock = (table: Table, block: Block): JSX.Element => {
+const TASKS = {
+  done: { marker: '✓', color: palette.success },
+  open: { marker: '☐', color: palette.divider },
+} as const
+
+const markerOf = ({ isDone, marker }: ListItem): { marker: string; color: string } => {
+  if (isDone === undefined) {
+    return { marker, color: palette.marker }
+  }
+  return isDone ? TASKS.done : TASKS.open
+}
+
+export const drawBlock = (table: Table, block: Block, copy?: Copy): JSX.Element => {
   const { Box, Markdown, Text } = table
 
   switch (block.kind) {
     case 'source':
       return <Markdown text={block.source} />
     case 'code':
-      return drawCodeBlock(table, block.code, block.language) ?? <Markdown text={block.source} />
+      return drawCodeBlock(table, block.code, block.language, copy) ?? <Markdown text={block.source} />
     case 'heading':
       return (
         <Text color={headingColor(block.level)} weight="bold" underline={block.level === 1}>
@@ -214,16 +267,19 @@ export const drawBlock = (table: Table, block: Block): JSX.Element => {
     case 'list':
       return (
         <Box flexDirection="column">
-          {block.items.map(item => (
-            <Box flexDirection="row" paddingLeft={item.depth * 2}>
-              <Box flexShrink={0} width={item.marker.length + 1}>
-                <Text color={palette.marker}>{item.marker}</Text>
+          {block.items.map(item => {
+            const { color, marker } = markerOf(item)
+            return (
+              <Box flexDirection="row" paddingLeft={item.depth * 2}>
+                <Box flexShrink={0} width={marker.length + 1}>
+                  <Text color={color}>{marker}</Text>
+                </Box>
+                <Box flexGrow={1} flexShrink={1}>
+                  <Text>{drawSpans(table, item.spans)}</Text>
+                </Box>
               </Box>
-              <Box flexGrow={1} flexShrink={1}>
-                <Text>{drawSpans(table, item.spans)}</Text>
-              </Box>
-            </Box>
-          ))}
+            )
+          })}
         </Box>
       )
   }

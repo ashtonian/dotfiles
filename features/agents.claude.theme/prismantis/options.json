@@ -1,0 +1,8 @@
+{
+  "theme": "dracula",
+  "promptStyle": "off",
+  "replyStyle": "off",
+  "toolRows": false,
+  "diagramHints": false,
+  "issueHint": false
+}

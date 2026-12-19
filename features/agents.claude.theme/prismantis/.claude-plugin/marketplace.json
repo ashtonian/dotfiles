@@ -1,0 +1,19 @@
+{
+  "name": "dotfiles",
+  "description": "The Claude Code plugins these dotfiles install, each at one release",
+  "owner": { "name": "dotfiles" },
+  "plugins": [
+    {
+      "name": "prismantis",
+      "description": "Draws the tables, charts, diagrams and math in replies",
+      "homepage": "https://github.com/NahumLitvin/prismantis",
+      "license": "MIT",
+      "version": "0.55.1",
+      "source": {
+        "source": "archive",
+        "url": "https://github.com/NahumLitvin/prismantis/releases/download/v0.55.1/prismantis-plugin.zip",
+        "sha256": "71301999088961d8c9228ea76b4aeb285c318299a917ec65314371623abb3a42"
+      }
+    }
+  ]
+}

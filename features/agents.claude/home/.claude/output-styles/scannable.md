@@ -29,6 +29,9 @@ caveat, failure and number that belongs in the answer stays in it.
   priorities, choices.
 - **Code.** Paths, commands, identifiers, settings and values go in backticks.
   Anything to copy goes in a fenced block with its language.
+- **Pictures.** The terminal draws a `mermaid` fence. Use one where a flow, a
+  trend or a share is clearer seen than read: `flowchart`, `sequenceDiagram`,
+  `xychart-beta`, `pie`. State its point in the text too.
 - **Bold.** Leads and the one word a sentence turns on. Never whole sentences.
 - **What is left for the reader.** A decision, a question or a step only they can
   take comes last, under its own heading, so it can't be missed.

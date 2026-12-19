@@ -8,6 +8,7 @@ export const palette = {
   emphasis: '#f1fa8c',
   code: '#50fa7b',
   link: '#8be9fd',
+  number: '#bd93f9',
   marker: '#ff79c6',
   divider: '#6272a4',
   prompt: '#f1fa8c',

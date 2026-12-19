@@ -8,7 +8,10 @@ export type Span =
   | { kind: 'link'; href: string; spans: Span[] }
   | { kind: 'strong' | 'emphasis' | 'strike'; spans: Span[] }
 
-export type ListItem = { depth: number; marker: string; spans: Span[] }
+/** `isDone` is set on an item of a task list. */
+export type ListItem = { depth: number; marker: string; spans: Span[]; isDone?: boolean }
+
+export type Accent = { kind: 'plain' | 'number' | 'path'; text: string }
 
 type Content =
   | { kind: 'heading'; level: number; spans: Span[] }
@@ -42,6 +45,29 @@ const TABLE_RULE = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)+\|?[ \t
 const OPAQUE_START = /^(?: {4}|\t| {0,3}(?:>|\||<))/
 const ITEM_OPAQUE = /^(?:>|\||<|`{3}|~{3}|#{1,6} |[-*+] |\d+[.)] )/
 const REFERENCE = /^ {0,3}\[[^\]]+\]:/m
+const TASK = /^\[([ xX])\] +(?=\S)/
+
+// A path from the root, the home folder or a dot, or one that ends in a file's
+// name; a number with its sign and unit, which no word or path holds.
+const ACCENTS =
+  /(?<path>(?<![\w./~-])(?:(?:~|\.{1,2})?\/[\w.@~-]+(?:\/[\w.@~-]+)*\/?|[\w.@-]+(?:\/[\w.@-]+)+\.\w{1,5})(?::\d+)*(?<![.-]))|(?<number>(?<![\w./+-])[+-]?[$€£]?\d+(?:[.,:]\d+)*(?:%| ?(?:ms|[KMG]i?B|s|min|h)\b)?(?![\w/]))/g
+
+/** Cuts text into its paths, its numbers and what stands between them. */
+export const splitAccents = (text: string): Accent[] => {
+  const parts: Accent[] = []
+  let at = 0
+  for (const found of text.matchAll(ACCENTS)) {
+    if (found.index > at) {
+      parts.push({ kind: 'plain', text: text.slice(at, found.index) })
+    }
+    parts.push({ kind: found.groups?.path === undefined ? 'number' : 'path', text: found[0] })
+    at = found.index + found[0].length
+  }
+  if (at < text.length) {
+    parts.push({ kind: 'plain', text: text.slice(at) })
+  }
+  return parts
+}
 
 const match = (pattern: RegExp, text: string, at: number): RegExpExecArray | null => {
   pattern.lastIndex = at
@@ -199,11 +225,13 @@ const readList = (lines: readonly string[]): ListItem[] | null => {
 
   const items: ListItem[] = []
   for (const draft of drafts) {
-    const spans = readSpans(draft.text)
+    const task = TASK.exec(draft.text)
+    const spans = readSpans(draft.text.slice(task?.[0].length ?? 0))
     if (spans === null) {
       return null
     }
-    items.push({ depth: draft.depth, marker: draft.marker, spans })
+    const item = { depth: draft.depth, marker: draft.marker, spans }
+    items.push(task === null ? item : { ...item, isDone: task[1] !== ' ' })
   }
   return items
 }
