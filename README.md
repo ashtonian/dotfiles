@@ -662,7 +662,7 @@ shares ([features/agents.claude/claude.toml](features/agents.claude/claude.toml)
 | `effortLevel` | `xhigh` | The launchers' effort, for a plain `claude` too |
 | `autoCompactEnabled`, `autoCompactWindow` | `true`, `335000` | Compact near 300K tokens, long before the 1M window fills (Claude Code starts about 35K below the window). A window saved for one model with `/autocompact` wins over this key, so the launchers pass the same number as `--autocompact`, which subagents inherit |
 | `bashOutputMaxChars` | `10000` | Longer command output goes to a file, and the session gets a preview and its path (Claude Code's default is 30000) |
-| `statusLine` | `bash ~/.claude/statusline-p10k.sh` | The linked status line |
+| `statusLine` | `bash ~/.claude/statusline-p10k.sh` | The linked status line: folder, branch, model, and how full the context window, the 5-hour limit and the weekly limit are (yellow from 60%, red from 85%) |
 | `outputStyle` | `scannable` | Replies laid out for skimming ([Reply layout](#reply-layout)) |
 | `maxProseWidth` | `100` | Prose wraps at 100 columns; tables and code keep the full width |
 | `skipDangerousModePermissionPrompt` | `true` | The launchers start in bypass mode |

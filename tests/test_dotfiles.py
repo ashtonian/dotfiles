@@ -3492,6 +3492,29 @@ class LocalNetwork(Fixture):
         self.assertEqual((again.returncode, again.stdout, again.stderr), (0, '', ''))
 
 
+class ClaudeStatusLine(Fixture):
+    """~/.claude/statusline-p10k.sh, given the JSON Claude Code writes to it."""
+
+    def line(self, **fields):
+        status = json.dumps({'workspace': {'current_dir': str(self.path)}, 'model': {'display_name': 'Opus'}} | fields)
+        p = subprocess.run(['bash', str(FEATURES / 'agents.claude/home/.claude/statusline-p10k.sh')], input=status,
+                           env=dict(self.env, TZ='UTC'), capture_output=True, text=True, timeout=20)
+        self.assertEqual((p.returncode, p.stderr), (0, ''))
+        return re.sub(r'\x1b\[[0-9;]*m', '', p.stdout), p.stdout
+
+    def test_it_shows_how_full_the_context_and_the_limits_are(self):
+        text, drawn = self.line(context_window={'used_percentage': 42.4},
+                                rate_limits={'five_hour': {'used_percentage': 63.2, 'resets_at': 52200},
+                                             'seven_day': {'used_percentage': 91}})
+        self.assertTrue(text.endswith('Opus  context ━━╌╌╌ 42%  5h ━━━╌╌ 63% until 14:30  week ━━━━━ 91%'), text)
+        for color, percent in ((76, 42), (178, 63), (203, 91)):
+            self.assertRegex(drawn, rf'\x1b\[38;5;{color}m[━╌]+ {percent}%')
+
+    def test_it_leaves_out_what_claude_code_does_not_report(self):
+        text, _ = self.line(context_window={'used_percentage': None})
+        self.assertTrue(text.endswith(' Opus'), text)
+
+
 class ClaudeLaunchers(Fixture):
     """claudemore and claudemax from the agents.claude fragment, with a stub claude."""
 
