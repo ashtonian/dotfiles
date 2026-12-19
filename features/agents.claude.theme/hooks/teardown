@@ -1,0 +1,10 @@
+#!/bin/sh
+# hooks.teardown: remove the plugin list, which takes its plugins and their
+# options with it.
+set -eu
+PATH="$PATH:$HOME/.local/bin"
+unset CLAUDE_CONFIG_DIR
+command -v claude >/dev/null || exit 0
+case "$(claude plugin marketplace list --json)" in
+*'"dracula-stream"'*) claude plugin marketplace remove dracula-stream ;;
+esac

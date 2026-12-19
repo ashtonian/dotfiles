@@ -22,6 +22,12 @@ bashOutputMaxChars = 10000
 
 statusLine = { type = "command", command = "bash ~/.claude/statusline-p10k.sh" }
 
+# Replies laid out for skimming (home/.claude/output-styles/scannable.md). A
+# session reads its style files when it starts.
+outputStyle = "scannable"
+# Prose wraps at this many columns; tables and code keep the full width.
+maxProseWidth = 100
+
 # The launchers start in bypass mode, so the confirmation prompt is noise.
 skipDangerousModePermissionPrompt = true
 agentPushNotifEnabled = true

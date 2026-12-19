@@ -662,7 +662,9 @@ shares ([features/agents.claude/claude.toml](features/agents.claude/claude.toml)
 | `effortLevel` | `xhigh` | The launchers' effort, for a plain `claude` too |
 | `autoCompactEnabled`, `autoCompactWindow` | `true`, `335000` | Compact near 300K tokens, long before the 1M window fills (Claude Code starts about 35K below the window). A window saved for one model with `/autocompact` wins over this key, so the launchers pass the same number as `--autocompact`, which subagents inherit |
 | `bashOutputMaxChars` | `10000` | Longer command output goes to a file, and the session gets a preview and its path (Claude Code's default is 30000) |
-| `statusLine` | `bash ~/.claude/statusline-p10k.sh` | The linked status line |
+| `statusLine` | `bash ~/.claude/statusline-p10k.sh` | The linked status line: folder, branch, model, and how full the context window, the 5-hour limit and the weekly limit are (yellow from 60%, red from 85%) |
+| `outputStyle` | `scannable` | Replies laid out for skimming ([Reply layout](#reply-layout)) |
+| `maxProseWidth` | `100` | Prose wraps at 100 columns; tables and code keep the full width |
 | `skipDangerousModePermissionPrompt` | `true` | The launchers start in bypass mode |
 | `agentPushNotifEnabled` | `true` | Push notifications for agent sessions |
 | `skillOverrides` | `name-only` for each claude.ai skill (`anthropic-skills:*`) | Their descriptions, about 4K tokens, would ride on every request; listed by name, they stay invocable |
@@ -677,6 +679,67 @@ The short launchers in `lib_sh/claude.sh` (`c`, `ccont` for `claude --continue`,
 zoxide's `cd`, its `z`/`j` aliases and `AUTO_CD`. Agent and tool shells keep the
 plain commands, so a model-written `cd build` cannot jump to another tree and
 `cc` stays the C compiler.
+
+### Reply layout
+
+Two parts make Claude Code's replies quick to skim:
+
+- **What Claude writes.** `agents.claude` links the output style
+  [scannable.md](features/agents.claude/home/.claude/output-styles/scannable.md):
+  the answer first, short titled sections, bullets with a bold lead, little
+  narration between tool calls. It keeps Claude Code's own coding instructions.
+- **How the terminal draws it.** `agents.claude.theme` installs the mod
+  [dracula-stream](https://github.com/ashtonian/dracula-stream). Shell commands,
+  code blocks and the diffs of edits have the colors VS Code gives them in its
+  Dracula theme, in 69 languages. What you type is yellow, a command's output
+  grey (errors red), and a reply white beside a purple bar, with Dracula colors
+  for its headings, bold, inline code, links, paths and numbers. A theme file
+  can't do this: it has one color for all of that text, and none for code.
+- **Tables, charts and diagrams.** The mod hands these to the plugin
+  [prismantis](https://github.com/NahumLitvin/prismantis) (MIT), which the
+  mod's plugin list pins by SHA-256.
+
+- **Codex.** It has no mods, so `agents.codex.bash` gives it a theme file in the
+  same colors, `~/.codex/themes/dracula-stream.tmTheme`, and names it in the
+  system config. A theme picked with `/theme` wins. Codex has
+  [no setting for some parts](https://github.com/ashtonian/dracula-stream#codex).
+
+The mod only draws: the stored conversation, `/copy` and token use are
+unchanged. The output style does add its own text, about 700 tokens, to every
+request. The mod's README lists
+[what Claude Code keeps drawing itself](https://github.com/ashtonian/dracula-stream#limits).
+
+[plugins.json](features/agents.claude.theme/plugins.json) pins the commit the
+plugins come from, their versions and their options. Every apply puts both back
+at it, enabled. Any other option set in `/plugin` stays this machine's own. The
+pin needs Claude Code 2.1.324 or later. The prismantis options:
+
+| Option | Value | Why |
+| --- | --- | --- |
+| `theme` | `dracula` | The colors of everything else here |
+| `promptStyle`, `replyStyle` | `off` | dracula-stream draws prompts and replies |
+| `toolRows` | `false` | dracula-stream draws commands and edits |
+| `diagramHints` | `false` | Its note adds about 630 tokens to each prompt; the output style says the same in a line |
+| `issueHint` | `false` | Its note has Claude offer to file issues on prismantis |
+
+To move to a new release, read its changes, set `ref` and the versions in
+`plugins.json` together, and run `dotfiles apply`. Claude Code fetches a plugin
+again only when its version changes, so a change to the mod needs a new version.
+Copy `codex/dracula-stream.tmTheme` from the same commit over the one in
+`features/agents.codex.bash`.
+
+Colors, symbols and lengths can be changed on one machine in
+`~/.claude/dracula-stream.json`, or for one session in `DRACULA_STREAM_`
+variables: see [the mod's options](https://github.com/ashtonian/dracula-stream#config).
+
+A new session picks all of this up. To go without, set `"claude:outputStyle" =
+"default"` under `[prefs]` in `machine.toml`, or disable `agents.claude.theme`,
+which also removes the theme and both plugins. If replies lose their colors:
+
+1. Run `dotfiles doctor`. Claude Code turns the mod off while prismantis is
+   missing or disabled, and `dotfiles apply` puts it back.
+2. Follow the mod's
+   [troubleshooting steps](https://github.com/ashtonian/dracula-stream#troubleshooting).
 
 ### Agent shells
 
@@ -704,7 +767,7 @@ hand.
 | File | Effect |
 | ---- | ------ |
 | `/Library/Application Support/ClaudeCode/managed-settings.d/50-dotfiles.json` (`/etc/claude-code/...` on Linux) | Sets `CLAUDE_CODE_SHELL` to Homebrew bash, and `"attribution": false`, which hides Claude Code's commit trailer, PR line and session link (Claude Code 2.1.281 or later). Managed settings outrank user and project settings, a CLAUDE.md rule cannot override their attribution, and `env` merges per variable. Its `SessionStart` hook prints the delegation policy (see [Subagents and the delegation policy](#subagents-and-the-delegation-policy)); managed hooks run beside the user's own, and `disableAllHooks` outside managed settings cannot turn them off |
-| `/etc/codex/config.toml` | Codex's system config layer: turns shell snapshots off and sets `AGENT_SHELL` in every command shell. Codex always starts the passwd login shell (`zsh -lc <command>`), and `~/.zshenv` hands a marked command to bash. It also registers the delegation policy's managed `SessionStart` hook, sets `project_doc_max_bytes = 65536` and sets `project_doc_fallback_filenames = ["CLAUDE.md"]` so a repository without an AGENTS.md gives Codex its CLAUDE.md (see Agent rules, above) |
+| `/etc/codex/config.toml` | Codex's system config layer: turns shell snapshots off and sets `AGENT_SHELL` in every command shell. Codex always starts the passwd login shell (`zsh -lc <command>`), and `~/.zshenv` hands a marked command to bash. It also names the Dracula theme, registers the delegation policy's managed `SessionStart` hook, sets `project_doc_max_bytes = 65536` and sets `project_doc_fallback_filenames = ["CLAUDE.md"]` so a repository without an AGENTS.md gives Codex its CLAUDE.md (see Agent rules, above) |
 
 `dotfiles-agents` never overwrites a file it did not write (exit 73), and
 `~/.codex/config.toml` can still override any Codex key for one user (hooks

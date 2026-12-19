@@ -1,13 +1,23 @@
 id = "agents.claude.theme"
-description = "Claude Code in the Dracula theme"
+description = "Claude Code in the Dracula theme, with the dracula-stream mod for code, commands, diffs and replies, and the prismantis plugin for tables, charts and diagrams"
 category = "agents"
 
 # home/.claude/themes/dracula.json is the theme from dracula/claude-code pull
 # request 2 (commit 4df05e6), MIT licensed (LICENSE.dracula). Once that merges,
 # the theme can come from its plugin instead.
 [provides]
-# A copy: Claude Code rewrites the file when the theme is edited in /theme.
+# A copy: Claude Code rewrites the theme when it is edited in /theme.
 copy = [".claude/themes/dracula.json"]
 
 [provides.prefs]
 claude = "claude.toml"
+
+# A theme file has one color for prompts, commands, output and replies, and none
+# for code, so a mod draws them. plugins.json pins it and the plugin it needs.
+[hooks]
+apply = "hooks/apply"
+teardown = "hooks/teardown"
+
+[check]
+script = "hooks/check"
+timeout = "1m"

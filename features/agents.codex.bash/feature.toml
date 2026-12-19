@@ -1,9 +1,15 @@
 id = "agents.codex.bash"
-description = "Codex's system config: bash for agent commands, the delegation policy as a managed hook, and CLAUDE.md as project instructions where a repository has no AGENTS.md (README: Agent shells)"
+description = "Codex's system config: bash for agent commands, the delegation policy as a managed hook, CLAUDE.md as project instructions where a repository has no AGENTS.md, and the Dracula colors Claude Code has (README: Agent shells)"
 category = "agents"
 platforms = ["darwin", "linux"]
 # No requires: agents.codex is the macOS launchers and service, and Codex on
 # Linux reads this file too.
+
+[provides]
+# The theme the system config names. It is codex/dracula-stream.tmTheme at the
+# commit agents.claude.theme's plugins.json pins; move both together. Its code
+# colors are MIT licensed (LICENSE.dracula).
+link = [".codex/themes/dracula-stream.tmTheme"]
 
 # The system config is root's, so no agent can turn off the hooks that bind
 # it. Every apply and doctor runs the check; `dotfiles apply --sudo` installs

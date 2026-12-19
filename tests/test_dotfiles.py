@@ -18,6 +18,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 FEATURES = ROOT / 'features'
+CLAUDE_PLUGINS = FEATURES / 'agents.claude.theme/plugins.json'
 ZSH_DIR = FEATURES / 'shell.zsh/home/.config/zsh'
 
 
@@ -2095,6 +2096,7 @@ class RealFeatures(Fixture):
         # Nor this computer's Spotlight exclusion list, which macos.spotlight's
         # hooks read and change.
         self.env['SPOTLIGHT_EXCLUSIONS_STORE'] = str(self.path / 'spotlight-exclusions.json')
+        self.stub_claude()
         # Never this computer's root-owned agent configs either: a system
         # root of the test's own, set up as `apply --sudo` leaves a Mac.
         self.system = self.path / 'system'
@@ -2104,6 +2106,63 @@ class RealFeatures(Fixture):
         if p.returncode == 69:
             self.skipTest('bash 4 or later required by dotfiles-agents')
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def stub_claude(self):
+        """A `claude plugin` that downloads nothing: it keeps the settings the
+        real one writes and, in a file of its own, the version it installed."""
+        cli = self.bin / 'claude'
+        cli.write_text(f'''#!{sys.executable}
+import json, pathlib, sys
+home = pathlib.Path.home() / '.claude'
+settings, versions = home / 'settings.json', home / 'stub-plugins.json'
+config = json.loads(settings.read_text()) if settings.exists() else {{}}
+installed = json.loads(versions.read_text()) if versions.exists() else {{}}
+enabled = config.setdefault('enabledPlugins', {{}})
+marketplaces = config.setdefault('extraKnownMarketplaces', {{}})
+options = config.setdefault('pluginConfigs', {{}})
+command, args = sys.argv[2], sys.argv[3:]
+if command == 'marketplace':
+    command, args = 'marketplace ' + args[0], args[1:]
+pin = json.loads(pathlib.Path({str(CLAUDE_PLUGINS)!r}).read_text())
+def pinned(plugin):
+    name, marketplace = plugin.split('@')
+    if marketplaces[marketplace]['source'] != pin['source']:
+        sys.exit('claude: not the pinned plugin list')
+    return pin['plugins'][name]['version']
+if command == 'list':
+    print(json.dumps([dict(id=p, version=v, scope='user', enabled=enabled[p]) for p, v in installed.items()]))
+    sys.exit()
+elif command == 'marketplace list':
+    print(json.dumps([dict(name=name) for name in marketplaces]))
+    sys.exit()
+elif command == 'marketplace add':
+    repo, ref = args[0].split('#')
+    source = dict(source='github', repo=repo, ref=ref)
+    if marketplaces.setdefault(pin['marketplace'], dict(source=source))['source'] != source:
+        sys.exit("claude: its source doesn't match its extraKnownMarketplaces entry")
+elif command == 'marketplace remove':
+    del marketplaces[args[0]]
+    for kept in (installed, enabled, options):
+        for plugin in [p for p in kept if p.endswith('@' + args[0])]:
+            del kept[plugin]
+elif command == 'install':
+    installed.setdefault(args[0], pinned(args[0]))
+    enabled.setdefault(args[0], True)
+    for option in args[2::2]:
+        key, value = option.split('=', 1)
+        value = dict(true=True, false=False).get(value, value)
+        options.setdefault(args[0], dict(options={{}}))['options'][key] = value
+elif command == 'update':
+    installed[args[0]] = pinned(args[0])
+elif command == 'enable':
+    enabled[args[0]] = True
+else:
+    sys.exit('claude: unknown command')
+home.mkdir(exist_ok=True)
+settings.write_text(json.dumps(config, indent=2) + chr(10))
+versions.write_text(json.dumps(installed))
+''')
+        cli.chmod(0o755)
 
     def install_muxy(self):
         """A stand-in for Muxy under the fresh home's ~/Applications, where the
@@ -2617,13 +2676,21 @@ else:
         settings.write_text('{\n  "hooks": {\n    "Stop": []\n  },\n  "theme": "dark-ansi"\n}\n')
         self.converge('base,dev')
         shared = tomllib.loads((FEATURES / 'agents.claude/claude.toml').read_text())
-        self.assertEqual(json.loads(settings.read_text()), {'hooks': {'Stop': []}, 'theme': 'custom:dracula'} | shared,
-                         "the shared keys are set and the machine's own hooks stay")
+        pin = json.loads(CLAUDE_PLUGINS.read_text())
+        options = pin['plugins']['prismantis']['options']
+        plugins = {'enabledPlugins': {'prismantis@dracula-stream': True, 'dracula-stream@dracula-stream': True},
+                   'extraKnownMarketplaces': {'dracula-stream': {'source': pin['source']}},
+                   'pluginConfigs': {'prismantis@dracula-stream': {'options': options}}}
+        self.assertEqual(json.loads(settings.read_text()),
+                         {'hooks': {'Stop': []}, 'theme': 'custom:dracula'} | shared | plugins,
+                         "the shared keys and the theme's plugins are set and the machine's own hooks stay")
         self.assertTrue(settings.read_text().startswith('{\n  "hooks": {\n    "Stop": []\n  },\n  "theme": "custom:dracula",\n'),
                         'keys already there keep their order and formatting')
         theme = self.home / '.claude/themes/dracula.json'
         self.assertFalse(theme.is_symlink(), 'Claude Code rewrites its themes, so the theme is a managed copy')
         self.assertEqual(json.loads(theme.read_text())['name'], 'Dracula')
+        style = self.home / f'.claude/output-styles/{shared["outputStyle"]}.md'
+        self.assertIn(f'name: {shared["outputStyle"]}\n', style.read_text(), 'outputStyle names an installed style')
 
         machine = self.home / '.config/dotfiles/machine.toml'
         machine.write_text(machine.read_text() + '[features]\ndisable = ["agents.claude.theme"]\n')
@@ -2632,6 +2699,47 @@ else:
         self.assertIn('restore-pref claude:theme -> "dark-ansi"', p.stdout)
         self.assertEqual(json.loads(settings.read_text())['theme'], 'dark-ansi', 'disabling it puts back what was there')
         self.assertFalse(theme.exists())
+        for key in plugins:
+            self.assertEqual(json.loads(settings.read_text())[key], {}, 'and takes the plugins with it')
+
+    def test_the_theme_puts_its_plugins_back_at_the_pinned_commit_versions_and_options(self):
+        self.converge('base,dev')
+        versions = self.home / '.claude/stub-plugins.json'
+        settings = self.home / '.claude/settings.json'
+        mod, painter = 'dracula-stream@dracula-stream', 'prismantis@dracula-stream'
+        pinned = json.loads(versions.read_text())
+        wanted = json.loads(settings.read_text())
+        source = wanted['extraKnownMarketplaces']['dracula-stream']['source']
+
+        def older():
+            versions.write_text(json.dumps(pinned | {mod: '0.1.0'}))
+
+        def disabled():
+            settings.write_text(json.dumps(wanted | {'enabledPlugins': {mod: True, painter: False}}))
+
+        def elsewhere():
+            moved = {'dracula-stream': {'source': source | {'ref': '0' * 40}}}
+            settings.write_text(json.dumps(wanted | {'extraKnownMarketplaces': moved}))
+
+        def restyled():
+            own = wanted['pluginConfigs'][painter]['options'] | {'theme': 'nord', 'latex': True}
+            settings.write_text(json.dumps(wanted | {'pluginConfigs': {painter: {'options': own}}}))
+
+        for change, detail in ((older, f'is 0.1.0, not {pinned[mod]}'), (disabled, 'is disabled'),
+                               (elsewhere, f"does not come from {source['repo']}"),
+                               (restyled, 'options differ: theme')):
+            with self.subTest(change.__name__):
+                change()
+                p = self.dotfiles('apply')
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertIn(detail, p.stdout)
+                self.assertEqual(json.loads(versions.read_text()), pinned)
+                now = json.loads(settings.read_text())
+                self.assertEqual(now['enabledPlugins'], {mod: True, painter: True})
+                self.assertEqual(now['extraKnownMarketplaces'], wanted['extraKnownMarketplaces'])
+                options = now['pluginConfigs'][painter]['options']
+                self.assertEqual(options, options | wanted['pluginConfigs'][painter]['options'])
+        self.assertTrue(options['latex'], "an option the feature doesn't set is the machine's own")
 
 
 class Install(Fixture):
@@ -3219,6 +3327,10 @@ class DotfilesAgents(Fixture):
         self.assertEqual(codex['project_doc_fallback_filenames'], ['CLAUDE.md'],
                          'a repository without an AGENTS.md gives Codex its CLAUDE.md')
         self.assertEqual(codex['project_doc_max_bytes'], 65536)
+        theme = f".codex/themes/{codex['tui']['theme']}.tmTheme"
+        feature = tomllib.loads((FEATURES / 'agents.codex.bash/feature.toml').read_text())
+        self.assertIn(theme, feature['provides']['link'], 'Codex warns at every start about a theme it cannot find')
+        plistlib.loads((FEATURES / 'agents.codex.bash/home' / theme).read_bytes())
         self.assertEqual(set(codex['hooks']), {'SessionStart'})
         self.assertEqual(stat.S_IMODE(self.codex.stat().st_mode), 0o644)
         [claude_start] = claude['hooks']['SessionStart']
@@ -3373,6 +3485,29 @@ class LocalNetwork(Fixture):
         self.assertEqual(self.domain(), {'Unrelated': 'kept'})
         again = self.tool('uninstall')
         self.assertEqual((again.returncode, again.stdout, again.stderr), (0, '', ''))
+
+
+class ClaudeStatusLine(Fixture):
+    """~/.claude/statusline-p10k.sh, given the JSON Claude Code writes to it."""
+
+    def line(self, **fields):
+        status = json.dumps({'workspace': {'current_dir': str(self.path)}, 'model': {'display_name': 'Opus'}} | fields)
+        p = subprocess.run(['bash', str(FEATURES / 'agents.claude/home/.claude/statusline-p10k.sh')], input=status,
+                           env=dict(self.env, TZ='UTC'), capture_output=True, text=True, timeout=20)
+        self.assertEqual((p.returncode, p.stderr), (0, ''))
+        return re.sub(r'\x1b\[[0-9;]*m', '', p.stdout), p.stdout
+
+    def test_it_shows_how_full_the_context_and_the_limits_are(self):
+        text, drawn = self.line(context_window={'used_percentage': 42.4},
+                                rate_limits={'five_hour': {'used_percentage': 63.2, 'resets_at': 52200},
+                                             'seven_day': {'used_percentage': 91}})
+        self.assertTrue(text.endswith('Opus  context ━━╌╌╌ 42%  5h ━━━╌╌ 63% until 14:30  week ━━━━━ 91%'), text)
+        for color, percent in ((76, 42), (178, 63), (203, 91)):
+            self.assertRegex(drawn, rf'\x1b\[38;5;{color}m[━╌]+ {percent}%')
+
+    def test_it_leaves_out_what_claude_code_does_not_report(self):
+        text, _ = self.line(context_window={'used_percentage': None})
+        self.assertTrue(text.endswith(' Opus'), text)
 
 
 class ClaudeLaunchers(Fixture):
