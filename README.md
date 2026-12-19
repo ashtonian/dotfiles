@@ -699,6 +699,11 @@ Two parts make Claude Code's replies quick to skim:
   [prismantis](https://github.com/NahumLitvin/prismantis) (MIT), which the
   mod's plugin list pins by SHA-256.
 
+- **Codex.** It has no mods, so `agents.codex.bash` gives it a theme file in the
+  same colors, `~/.codex/themes/dracula-stream.tmTheme`, and names it in the
+  system config. A theme picked with `/theme` wins. Codex has
+  [no setting for some parts](https://github.com/ashtonian/dracula-stream#codex).
+
 The mod only draws: the stored conversation, `/copy` and token use are
 unchanged. The output style does add its own text, about 700 tokens, to every
 request. The mod's README lists
@@ -720,6 +725,12 @@ pin needs Claude Code 2.1.324 or later. The prismantis options:
 To move to a new release, read its changes, set `ref` and the versions in
 `plugins.json` together, and run `dotfiles apply`. Claude Code fetches a plugin
 again only when its version changes, so a change to the mod needs a new version.
+Copy `codex/dracula-stream.tmTheme` from the same commit over the one in
+`features/agents.codex.bash`.
+
+Colors, symbols and lengths can be changed on one machine in
+`~/.claude/dracula-stream.json`, or for one session in `DRACULA_STREAM_`
+variables: see [the mod's options](https://github.com/ashtonian/dracula-stream#config).
 
 A new session picks all of this up. To go without, set `"claude:outputStyle" =
 "default"` under `[prefs]` in `machine.toml`, or disable `agents.claude.theme`,
@@ -756,7 +767,7 @@ hand.
 | File | Effect |
 | ---- | ------ |
 | `/Library/Application Support/ClaudeCode/managed-settings.d/50-dotfiles.json` (`/etc/claude-code/...` on Linux) | Sets `CLAUDE_CODE_SHELL` to Homebrew bash, and `"attribution": false`, which hides Claude Code's commit trailer, PR line and session link (Claude Code 2.1.281 or later). Managed settings outrank user and project settings, a CLAUDE.md rule cannot override their attribution, and `env` merges per variable. Its `SessionStart` hook prints the delegation policy (see [Subagents and the delegation policy](#subagents-and-the-delegation-policy)); managed hooks run beside the user's own, and `disableAllHooks` outside managed settings cannot turn them off |
-| `/etc/codex/config.toml` | Codex's system config layer: turns shell snapshots off and sets `AGENT_SHELL` in every command shell. Codex always starts the passwd login shell (`zsh -lc <command>`), and `~/.zshenv` hands a marked command to bash. It also registers the delegation policy's managed `SessionStart` hook, sets `project_doc_max_bytes = 65536` and sets `project_doc_fallback_filenames = ["CLAUDE.md"]` so a repository without an AGENTS.md gives Codex its CLAUDE.md (see Agent rules, above) |
+| `/etc/codex/config.toml` | Codex's system config layer: turns shell snapshots off and sets `AGENT_SHELL` in every command shell. Codex always starts the passwd login shell (`zsh -lc <command>`), and `~/.zshenv` hands a marked command to bash. It also names the Dracula theme, registers the delegation policy's managed `SessionStart` hook, sets `project_doc_max_bytes = 65536` and sets `project_doc_fallback_filenames = ["CLAUDE.md"]` so a repository without an AGENTS.md gives Codex its CLAUDE.md (see Agent rules, above) |
 
 `dotfiles-agents` never overwrites a file it did not write (exit 73), and
 `~/.codex/config.toml` can still override any Codex key for one user (hooks

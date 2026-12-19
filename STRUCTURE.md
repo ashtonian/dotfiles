@@ -65,7 +65,7 @@ A feature's `hooks/` holds the scripts its `[hooks]` and `[check]` tables name
 | `agents.claude.theme` | dev | all | copies `~/.claude/themes/dracula.json`; hooks that install the Claude Code plugins in `plugins.json` at its commit: the mod [dracula-stream](https://github.com/ashtonian/dracula-stream), which colors code, commands, diffs, prompts and replies as VS Code's Dracula does, and prismantis, for tables, charts and diagrams; Claude Code setting `theme` |
 | `agents.codex` | dev | darwin | `~/.codex/AGENTS.md` (a link to `generated/AGENTS.md`); `agent_rules` fragment `codex-rules.md`; LaunchAgent `com.ashtonian.codex-remote-control` (with the codex cask); setting `codex.remote_control`; zshrc fragment: `gptmore`, `gptmax`; requires `agents.delegation` and `agents.rules` |
 | `agents.claude.bash` | dev | darwin, linux | Root-owned `managed-settings.d/50-dotfiles.json` through `bin/dotfiles-agents` hooks (`sudo`): checked by every apply, installed by `dotfiles apply --sudo`, removed when off |
-| `agents.codex.bash` | dev | darwin, linux | Root-owned `/etc/codex/config.toml`, the same way |
+| `agents.codex.bash` | dev | darwin, linux | Root-owned `/etc/codex/config.toml`, the same way; links `~/.codex/themes/dracula-stream.tmTheme`, the theme it names |
 | `agents.rules` | dev (required) | all | `~/.claude/CLAUDE.md`; the first `agent_rules` fragment |
 | `agents.skills` | dev | all | Skills Claude Code and Codex share, linked once into `~/.claude/skills/<name>` and once as `~/.codex/skills/<name>` pointing at the same folder: `domain-research` |
 | `agents.delegation` | dev (required) | all | `~/.local/bin/agent-spend`, `~/.config/agent-delegation/policy.md`, `~/.claude/agents/{scout,reader}.md`, `~/.codex/agents/{scout,reader}.toml` |

@@ -3327,6 +3327,10 @@ class DotfilesAgents(Fixture):
         self.assertEqual(codex['project_doc_fallback_filenames'], ['CLAUDE.md'],
                          'a repository without an AGENTS.md gives Codex its CLAUDE.md')
         self.assertEqual(codex['project_doc_max_bytes'], 65536)
+        theme = f".codex/themes/{codex['tui']['theme']}.tmTheme"
+        feature = tomllib.loads((FEATURES / 'agents.codex.bash/feature.toml').read_text())
+        self.assertIn(theme, feature['provides']['link'], 'Codex warns at every start about a theme it cannot find')
+        plistlib.loads((FEATURES / 'agents.codex.bash/home' / theme).read_bytes())
         self.assertEqual(set(codex['hooks']), {'SessionStart'})
         self.assertEqual(stat.S_IMODE(self.codex.stat().st_mode), 0o644)
         [claude_start] = claude['hooks']['SessionStart']

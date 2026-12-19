@@ -3,7 +3,7 @@
   "source": {
     "source": "github",
     "repo": "ashtonian/dracula-stream",
-    "ref": "f33c3a5b81dfe49e4c7fbd3bf5c81190de936344"
+    "ref": "e9d8bb2d828d1998e68cd45bd01fa119716eb6d7"
   },
   "plugins": {
     "prismantis": {
@@ -18,7 +18,7 @@
       }
     },
     "dracula-stream": {
-      "version": "0.2.0",
+      "version": "0.3.0",
       "options": {}
     }
   }

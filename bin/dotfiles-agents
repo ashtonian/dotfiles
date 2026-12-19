@@ -125,6 +125,10 @@ project_doc_fallback_filenames = ["CLAUDE.md"]
 # Keep the end of longer repository rules in the prompt, including nested files.
 project_doc_max_bytes = 65536
 
+[tui]
+# ~/.codex/themes/dracula-stream.tmTheme, from agents.codex.bash.
+theme = "dracula-stream"
+
 [features]
 # A snapshot re-runs the login shell after ~/.zshenv has handed the command
 # to bash, so snapshots stay off.
