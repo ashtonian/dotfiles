@@ -1,0 +1,13 @@
+{
+  "name": "dracula-stream-highlighter",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node check.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "shiki": "4.6.1"
+  }
+}

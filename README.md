@@ -663,6 +663,8 @@ shares ([features/agents.claude/claude.toml](features/agents.claude/claude.toml)
 | `autoCompactEnabled`, `autoCompactWindow` | `true`, `335000` | Compact near 300K tokens, long before the 1M window fills (Claude Code starts about 35K below the window). A window saved for one model with `/autocompact` wins over this key, so the launchers pass the same number as `--autocompact`, which subagents inherit |
 | `bashOutputMaxChars` | `10000` | Longer command output goes to a file, and the session gets a preview and its path (Claude Code's default is 30000) |
 | `statusLine` | `bash ~/.claude/statusline-p10k.sh` | The linked status line |
+| `outputStyle` | `scannable` | Replies laid out for skimming ([Reply layout](#reply-layout)) |
+| `maxProseWidth` | `100` | Prose wraps at 100 columns; tables and code keep the full width |
 | `skipDangerousModePermissionPrompt` | `true` | The launchers start in bypass mode |
 | `agentPushNotifEnabled` | `true` | Push notifications for agent sessions |
 | `skillOverrides` | `name-only` for each claude.ai skill (`anthropic-skills:*`) | Their descriptions, about 4K tokens, would ride on every request; listed by name, they stay invocable |
@@ -677,6 +679,49 @@ The short launchers in `lib_sh/claude.sh` (`c`, `ccont` for `claude --continue`,
 zoxide's `cd`, its `z`/`j` aliases and `AUTO_CD`. Agent and tool shells keep the
 plain commands, so a model-written `cd build` cannot jump to another tree and
 `cc` stays the C compiler.
+
+### Reply layout
+
+Two parts make Claude Code's replies quick to skim:
+
+- **What Claude writes.** `agents.claude` links the output style
+  [scannable.md](features/agents.claude/home/.claude/output-styles/scannable.md):
+  the answer first, short titled sections, bullets with a bold lead, little
+  narration between tool calls. It keeps Claude Code's own coding instructions.
+- **How the terminal draws it.** `agents.claude.theme` installs the mod
+  [dracula-stream](features/agents.claude.theme/home/.claude/skills/dracula-stream/hooks/register.tsx)
+  in `~/.claude/skills`, where Claude Code loads it by itself. Shell commands,
+  code blocks and the diffs of edits have the colors VS Code gives them in its
+  Dracula theme. What you type is yellow, a command's output grey (errors red),
+  and a reply white beside a purple bar, with Dracula colors for its headings,
+  bold, inline code, links and list markers. A line closes each turn. A theme
+  file can't do this: it has one color for all of that text, and none for code.
+
+The mod only draws: the stored conversation, `/copy` and token use are
+unchanged. The output style does add its own text, about 600 tokens, to every request.
+
+A block of a reply takes these colors once it is complete; text still streaming
+has Claude Code's own look. Claude Code also keeps drawing:
+
+- tables, quotes and any markdown the mod can't read with certainty, and in the
+  fullscreen layout blocks that name a file, which keeps the path clickable
+- code in a language the mod doesn't bundle, or longer than 400 lines
+- calls folded into one line (reads, searches), errors, output that has colors
+  of its own, and the call rows of the `ctrl+o` view
+
+A new session picks both up. To go without, set `"claude:outputStyle" =
+"default"` under `[prefs]` in `machine.toml`, or disable `agents.claude.theme`,
+which also removes the theme. If replies lose their colors after a Claude Code
+update, run `claude plugin validate ~/.claude/skills/dracula-stream`, then
+`claude --debug` and look for `dracula-stream` in the log. After a change to the
+mod, run `claude plugin test` on its folder here.
+
+`hooks/highlighter.mjs` is generated: [Shiki](https://shiki.style) with VS Code's
+grammars and its Dracula theme, in one file because a mod can't import packages.
+To change its version or its languages, edit
+[highlighter/](features/agents.claude.theme/highlighter/highlighter.ts) and run
+`npm ci --ignore-scripts && npm run build && npm run check` there. The check
+compares every bundled language with VS Code's own regular expression engine.
 
 ### Agent shells
 

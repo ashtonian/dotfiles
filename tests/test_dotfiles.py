@@ -2624,6 +2624,20 @@ else:
         theme = self.home / '.claude/themes/dracula.json'
         self.assertFalse(theme.is_symlink(), 'Claude Code rewrites its themes, so the theme is a managed copy')
         self.assertEqual(json.loads(theme.read_text())['name'], 'Dracula')
+        mod = self.home / '.claude/skills/dracula-stream'
+        modules = json.loads((mod / 'hooks/hooks.json').read_text())['modules']
+        unread, read = [mod / 'hooks' / module for module in modules], set()
+        while unread:
+            module = unread.pop()
+            read.add(module)
+            for name, kind in re.findall(r"^(?:import|\}).* from '\./(\w+)\.(js|mjs)'", module.read_text(), re.MULTILINE):
+                candidates = [f'{name}.mjs'] if kind == 'mjs' else [f'{name}.ts', f'{name}.tsx']
+                found = [mod / 'hooks' / file for file in candidates if (mod / 'hooks' / file).is_file()]
+                self.assertEqual(len(found), 1, f'{module.name} imports {name}, which is not installed')
+                unread += [file for file in found if file not in read]
+        self.assertIn(mod / 'hooks/highlighter.mjs', read)
+        style = self.home / f'.claude/output-styles/{shared["outputStyle"]}.md'
+        self.assertIn(f'name: {shared["outputStyle"]}\n', style.read_text(), 'outputStyle names an installed style')
 
         machine = self.home / '.config/dotfiles/machine.toml'
         machine.write_text(machine.read_text() + '[features]\ndisable = ["agents.claude.theme"]\n')
@@ -2632,6 +2646,7 @@ else:
         self.assertIn('restore-pref claude:theme -> "dark-ansi"', p.stdout)
         self.assertEqual(json.loads(settings.read_text())['theme'], 'dark-ansi', 'disabling it puts back what was there')
         self.assertFalse(theme.exists())
+        self.assertFalse((mod / 'hooks/register.tsx').exists())
 
 
 class Install(Fixture):

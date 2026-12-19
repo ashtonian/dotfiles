@@ -1,0 +1,5 @@
+{
+  "name": "dracula-stream",
+  "version": "0.1.0",
+  "description": "Draws Claude's replies in Dracula markdown colors, with a side bar on prose and a divider after each turn"
+}

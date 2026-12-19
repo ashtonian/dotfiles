@@ -56,6 +56,7 @@ secrets.*
 # What tools write next to their config. apply links each file on its own, so
 # these land in $HOME, never here; ignored in case a link ever folds again.
 features/tool.gh/home/.config/gh/hosts.yml
+features/agents.claude.theme/highlighter/node_modules/
 features/agents.opencode/home/.config/opencode/node_modules/
 features/agents.opencode/home/.config/opencode/package.json
 features/agents.opencode/home/.config/opencode/bun.lock
