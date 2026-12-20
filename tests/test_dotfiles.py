@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import plistlib
@@ -94,6 +95,8 @@ class Fixture(unittest.TestCase):
         self.cli('launchctl', LAUNCHCTL_STUB)
         self.env.update(DOTFILES_LAUNCHCTL=str(self.bin / 'launchctl'), DOTFILES_TEST_LAUNCHD=str(self.launchd))
         self.env.pop('XPC_SERVICE_NAME', None)
+        # Nor this computer's drives: drive-exec sees none mounted, so its jobs start.
+        self.env['DRIVE_EXEC_DRIVES'] = ''
 
     def launchctl_calls(self):
         audit = self.launchd / '.audit'
@@ -2073,6 +2076,7 @@ class RealFeatures(Fixture):
         cls.engine = Path(cls.build.name) / 'dotfiles'
         subprocess.run(['go', 'build', '-trimpath', '-o', str(cls.engine), './cmd/dotfiles'],
                        cwd=ROOT, check=True, env=dict(os.environ, GOTOOLCHAIN='local'), timeout=300)
+        cls.drive_exec = build_drive_exec(Path(cls.build.name) / 'drive-exec') if sys.platform == 'darwin' else None
 
     @classmethod
     def tearDownClass(cls):
@@ -2104,6 +2108,10 @@ class RealFeatures(Fixture):
         if p.returncode == 69:
             self.skipTest('bash 4 or later required by dotfiles-agents')
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        # drive-exec as a Mac has it once built from this checkout, so each
+        # apply's hook finds it current instead of building it again.
+        if self.drive_exec:
+            shutil.copytree(self.drive_exec, self.home / '.local/libexec/drive-exec')
 
     def install_muxy(self):
         """A stand-in for Muxy under the fresh home's ~/Applications, where the
@@ -2447,6 +2455,28 @@ else:
             self.assertEqual((self.launchd / label).read_text(), installed, label + ' is loaded from it')
         self.assertTrue((self.home / 'Library/Logs/disk-hygiene').is_dir(), 'launchd does not create log directories')
         self.assertFalse(self.agent('com.ashtonian.codex-remote-control').exists(), 'agents.codex is a dev feature')
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'drive-exec is macOS only')
+    def test_a_fresh_mac_builds_drive_exec_and_starts_the_drive_jobs_under_it(self):
+        shutil.rmtree(self.home / '.local/libexec/drive-exec')
+        # This computer's build cache, so the hook's build is not a cold one.
+        self.env['GOCACHE'] = subprocess.run(['go', 'env', 'GOCACHE'], capture_output=True, text=True,
+                                             check=True, timeout=30).stdout.strip()
+        self.install_muxy()
+        self.assertEqual(self.dotfiles('init', '--profiles', 'base').returncode, 0)
+        p = self.dotfiles('apply')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        exe = self.home / '.local/libexec/drive-exec/drive-exec'
+        self.assertIn('hook        macos.drive-access -> missing', p.stdout)
+        self.assertTrue(os.access(exe, os.X_OK))
+
+        args = json.loads(subprocess.run(
+            ['plutil', '-extract', 'ProgramArguments', 'json', '-o', '-', str(self.agent('com.ashtonian.disk-hygiene'))],
+            capture_output=True, text=True, check=True, timeout=30).stdout)
+        self.assertEqual(args, [str(exe), f'{self.home}/.dotfiles/bin/disk-hygiene'],
+                         'the job starts under drive-exec, installed in the same run')
+        again = self.dotfiles('apply')
+        self.assertEqual((again.returncode, again.stdout), (0, ''), 'the build is current, so the hook does nothing')
 
     def test_an_agent_waits_for_its_setup_and_goes_with_it(self):
         self.converge('base,dev,desktop')
@@ -4530,6 +4560,258 @@ class AgentMcp(Fixture):
         out = self.run_mcp('kubernetes').stdout
         for flag in ('--read-only', '--disable-destructive', '--disable-multi-cluster'):
             self.assertIn(flag, out)
+
+
+DRIVE_ACCESS = ROOT / 'features/macos.drive-access/bin/dotfiles-drive-access'
+
+
+def build_drive_exec(target, repo=ROOT):
+    """Install drive-exec from repo's sources into target with
+    dotfiles-drive-access, and return target."""
+    p = subprocess.run(['/bin/bash', str(DRIVE_ACCESS), 'install'],
+                       env=dict(os.environ, DOTFILES_DIR=str(repo), DRIVE_EXEC_DIR=str(target)),
+                       capture_output=True, text=True, timeout=300)
+    if p.returncode != 0:
+        raise AssertionError('dotfiles-drive-access install failed: ' + p.stdout + p.stderr)
+    return target
+
+
+# launchctl for the grant job: bootstrap runs it at once, as RunAtLoad does,
+# from / as launchd does, and keeps its exit status for print. drive-exec
+# probes only as launchd's own child, which no stand-in can be, so the job runs
+# $DOTFILES_TEST_PROBE with the program's arguments instead (the Go tests
+# cover the probe itself). DOTFILES_TEST_GRANT_HANG set: the job never
+# finishes, like one waiting on a prompt nobody answers.
+# DOTFILES_TEST_GRANT_CRASH set: it ends with a reason and no exit code, as
+# launchd prints a crash. bootout keeps the plist as <label>.booted-out.
+GRANT_LAUNCHCTL_STUB = r"""dir=${DOTFILES_TEST_LAUNCHD:?}
+printf '%s\n' "$*" >> "$dir/.audit"
+case $1 in
+bootstrap)
+    plist=$3
+    label=$(plutil -extract Label raw -o - "$plist")
+    [ ! -f "$dir/$label" ] || { echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; }
+    cp "$plist" "$dir/$label"
+    [ -z "${DOTFILES_TEST_GRANT_HANG:-}" ] || exit 0
+    if [ -n "${DOTFILES_TEST_GRANT_CRASH:-}" ]; then : > "$dir/$label.crashed"; exit 0; fi
+    log=$(plutil -extract StandardOutPath raw -o - "$plist")
+    set --
+    i=1
+    while arg=$(plutil -extract "ProgramArguments.$i" raw -o - "$plist" 2>/dev/null); do
+        set -- "$@" "$arg"
+        i=$((i + 1))
+    done
+    (cd / && "${DOTFILES_TEST_PROBE:?}" "$@") > "$log" 2>&1
+    echo $? > "$dir/$label.exit" ;;
+print)
+    job=$dir/${2##*/}
+    [ -f "$job" ] || { echo "Could not find service" >&2; exit 113; }
+    if [ -f "$job.exit" ]; then
+        printf '%s = {\n\tstate = not running\n\tlast exit code = %s\n}\n' "$2" "$(cat "$job.exit")"
+    elif [ -f "$job.crashed" ]; then
+        printf '%s = {\n\tstate = not running\n\tlast exit reason = OS_REASON_SIGNAL | Killed: 9\n}\n' "$2"
+    else
+        printf '%s = {\n\tstate = running\n\tlast exit code = (never exited)\n}\n' "$2"
+    fi ;;
+bootout)
+    job=$dir/${2##*/}
+    [ -f "$job" ] || { echo "Boot-out failed: 3: No such process" >&2; exit 3; }
+    mv "$job" "$job.booted-out"
+    rm -f "$job.exit" "$job.crashed" ;;
+esac"""
+
+
+@unittest.skipUnless(sys.platform == 'darwin', 'drive-exec is macOS only')
+class DriveAccess(Fixture):
+    """dotfiles-drive-access: builds drive-exec from its own sources only, says
+    whether its jobs start, and records the grant once drive-exec, run as the
+    grant job, has read each drive."""
+
+    LABEL = 'com.ashtonian.drive-access-grant'
+
+    @classmethod
+    def setUpClass(cls):
+        cls.build = tempfile.TemporaryDirectory(prefix='drive-exec-')
+        cls.built = build_drive_exec(Path(cls.build.name) / 'drive-exec')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.build.cleanup()
+
+    def setUp(self):
+        super().setUp()
+        self.dir = self.path / 'libexec/drive-exec'
+        shutil.copytree(self.built, self.dir)
+        self.exe = self.dir / 'drive-exec'
+        (self.path / 'drive').mkdir()
+        # A real path, as macOS gives a mount point (/var is a link).
+        self.drive = (self.path / 'drive').resolve()
+        self.env.update(DOTFILES_DIR=str(ROOT), DRIVE_EXEC_DIR=str(self.dir), DRIVE_EXEC_DRIVES=str(self.drive))
+        self.cli('launchctl', GRANT_LAUNCHCTL_STUB)
+        # The grant job's stand-in: it answers as $PROBE_EXIT says (0, Allow).
+        self.cli('probe', 'echo "probe $*"; exit "${PROBE_EXIT:-0}"')
+        self.env['DOTFILES_TEST_PROBE'] = str(self.bin / 'probe')
+
+    def access(self, *args, cwd=None):
+        return subprocess.run(['/bin/bash', str(DRIVE_ACCESS), *args], env=self.env, cwd=cwd,
+                              capture_output=True, text=True, timeout=120)
+
+    def check(self):
+        p = self.access('check', '--json')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        return json.loads(p.stdout)
+
+    def build_sha(self):
+        return hashlib.sha256(self.exe.read_bytes()).hexdigest()
+
+    def grant_job_args(self):
+        job = self.launchd / f'{self.LABEL}.booted-out'
+        self.assertTrue(job.exists(), 'the grant job is gone once it has answered')
+        return json.loads(subprocess.run(['plutil', '-extract', 'ProgramArguments', 'json', '-o', '-', str(job)],
+                                         capture_output=True, text=True, check=True, timeout=30).stdout)
+
+    def starts(self):
+        """Whether drive-exec starts a command now, with this test's drives."""
+        marker = self.path / 'ran'
+        marker.unlink(missing_ok=True)
+        run = subprocess.run([str(self.exe), '/usr/bin/touch', str(marker)], env=self.env,
+                             capture_output=True, text=True, timeout=30)
+        self.assertIn(run.returncode, (0, 77), run.stderr)
+        return marker.exists()
+
+    def test_install_builds_from_its_own_sources_and_again_only_when_they_change(self):
+        repo = self.path / 'repo'
+        for path in ('go.mod', 'go.sum', 'cmd/drive-exec', 'internal/driveexec'):
+            source = ROOT / path
+            if source.is_dir():
+                shutil.copytree(source, repo / path)
+            else:
+                repo.mkdir(exist_ok=True)
+                shutil.copy2(source, repo / path)
+        fresh = self.path / 'fresh'
+        self.env.update(DOTFILES_DIR=str(repo), DRIVE_EXEC_DIR=str(fresh))
+        exe = fresh / 'drive-exec'
+
+        p = self.access('install')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(p.stdout, f'built      {exe}\n')
+        signature = subprocess.run(['codesign', '-dv', str(exe)], capture_output=True, text=True, timeout=30)
+        self.assertIn('Identifier=com.ashtonian.drive-exec', signature.stderr, 'its own name, not the linker\'s a.out')
+        (fresh / 'granted').write_text(hashlib.sha256(exe.read_bytes()).hexdigest() + '\nremovable\n')
+        self.assertEqual(self.check()['state'], 'ok', 'granted')
+        built = exe.stat().st_mtime_ns
+
+        with open(repo / 'internal/driveexec/driveexec_test.go', 'a') as test:
+            test.write('\n// A test changes nothing macOS sees.\n')
+        p = self.access('install')
+        self.assertEqual((p.returncode, p.stdout), (0, ''), 'a current build is kept, and with it its grant')
+        self.assertEqual(exe.stat().st_mtime_ns, built)
+        self.assertEqual(self.check()['state'], 'ok')
+
+        source = repo / 'internal/driveexec/driveexec.go'
+        source.write_text(source.read_text().replace('so its jobs start"', 'so its jobs start."'))
+        self.assertIn('built from other sources', self.check()['detail'])
+        killed = fresh / '.drive-exec.Kd9xQ2'
+        killed.write_bytes(b'what a build stopped by KILL left')
+        p = self.access('install')
+        self.assertEqual(p.stdout, f'built      {exe}\n', p.stderr)
+        self.assertEqual(self.check()['state'], 'drift', 'a new build is a new program to macOS: not granted')
+        self.assertFalse(killed.exists(), 'the next build removes what a killed one left')
+
+    def test_check_says_whether_its_jobs_start(self):
+        self.assertEqual(self.check()['state'], 'drift', 'a drive is mounted, and this build has no grant')
+        self.assertIn(f'holds no grant for {self.drive} (removable), so its jobs do not start', self.check()['detail'])
+        self.assertIn('run `dotfiles-drive-access grant`', self.check()['detail'])
+        human = self.access('check')
+        self.assertEqual(human.returncode, 1)
+        self.assertTrue(human.stdout.startswith('drift      '), human.stdout)
+
+        self.env['DRIVE_EXEC_DRIVES'] = ''
+        self.assertEqual(self.check()['state'], 'ok', 'with no drive mounted its jobs start')
+
+        self.env['DRIVE_EXEC_DIR'] = str(self.path / 'nothing-here')
+        self.assertEqual(self.check()['state'], 'missing')
+
+    def test_grant_starts_drive_exec_as_the_grant_job_and_reports_its_answer(self):
+        p = self.access('grant', '--timeout', '30')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('allow "drive-exec" to access files on each volume macOS asks about', p.stdout)
+        self.assertIn(f'probe --probe {self.drive}', p.stdout, "the job's output")
+        self.assertIn(f'granted    {self.exe}', p.stdout)
+        self.assertEqual(self.grant_job_args(), [str(self.exe), '--probe', str(self.drive)])
+
+    def test_grant_reads_every_mounted_drive_by_default(self):
+        (self.path / 'other drive').mkdir()
+        other = (self.path / 'other drive').resolve()
+        self.env['DRIVE_EXEC_DRIVES'] = f'{self.drive}:{other}'
+        p = self.access('grant', '--timeout', '30')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.grant_job_args(), [str(self.exe), '--probe', str(self.drive), str(other)])
+
+    def test_grant_resolves_a_relative_directory_for_the_job_launchd_starts_in_root(self):
+        (self.drive / 'src').mkdir()
+        link = self.path / 'link-to-drive'
+        link.symlink_to(self.drive)
+        p = self.access('grant', '--timeout', '30', 'src', cwd=link)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.grant_job_args(), [str(self.exe), '--probe', str(self.drive.resolve() / 'src')],
+                         'the physical path')
+
+    def test_grant_reports_a_refusal(self):
+        self.env['PROBE_EXIT'] = '77'
+        p = self.access('grant', '--timeout', '30')
+        self.assertEqual(p.returncode, 77, p.stdout + p.stderr)
+        self.assertIn('drive-exec was refused. Turn it on under System Settings', p.stderr)
+
+    def test_grant_gives_up_when_nobody_answers_and_says_the_prompt_may_still_wait(self):
+        self.env['DOTFILES_TEST_GRANT_HANG'] = '1'
+        p = self.access('grant', '--timeout', '2')
+        self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
+        self.assertIn('If a prompt is still on the screen, answer it', p.stderr)
+        self.assertIn(f'bootout gui/{os.getuid()}/{self.LABEL}', self.launchctl_calls()[-1], 'the job goes')
+
+    def test_grant_reports_a_job_that_ended_without_an_exit_code_at_once(self):
+        self.env['DOTFILES_TEST_GRANT_CRASH'] = '1'
+        started = time.monotonic()
+        p = self.access('grant', '--timeout', '60')
+        self.assertEqual(p.returncode, 70, p.stdout + p.stderr)
+        self.assertIn('ended abnormally', p.stderr)
+        self.assertLess(time.monotonic() - started, 30, 'not after the whole timeout')
+
+    def test_grant_needs_a_mounted_drive_and_a_current_build(self):
+        self.env['DRIVE_EXEC_DRIVES'] = ''
+        p = self.access('grant')
+        self.assertEqual(p.returncode, 69, p.stdout + p.stderr)
+        self.assertIn('no drive that can show the grant is mounted', p.stderr)
+
+        self.env['DRIVE_EXEC_DRIVES'] = str(self.drive)
+        (self.dir / 'source.sha256').write_text('0' * 64 + '\n')
+        p = self.access('grant')
+        self.assertEqual(p.returncode, 69, p.stdout + p.stderr)
+        self.assertIn('run `dotfiles apply` first, then grant the new build', p.stderr)
+        self.assertNotIn('bootstrap', '\n'.join(self.launchctl_calls()))
+
+    def test_a_probe_outside_the_grant_job_records_nothing(self):
+        # As from a terminal, which macOS would judge instead of drive-exec,
+        # also with the grant job's name set in the environment.
+        for env in (self.env, dict(self.env, XPC_SERVICE_NAME=self.LABEL)):
+            p = subprocess.run([str(self.exe), '--probe', str(self.drive)], env=env,
+                               capture_output=True, text=True, timeout=30)
+            self.assertEqual(p.returncode, 64, p.stderr)
+            self.assertIn(f'runs only as the main program of the launchd job {self.LABEL}', p.stderr)
+            self.assertFalse((self.dir / 'granted').exists())
+
+    def test_drive_exec_starts_nothing_without_the_grant_while_a_drive_is_mounted(self):
+        self.assertFalse(self.starts())
+        self.env['DRIVE_EXEC_DRIVES'] = ''
+        self.assertTrue(self.starts())
+
+    def test_the_teardown_removes_drive_exec_and_its_grant(self):
+        (self.dir / 'granted').write_text(self.build_sha() + '\nremovable\n')
+        p = subprocess.run([str(ROOT / 'features/macos.drive-access/hooks/uninstall')], env=self.env,
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertFalse(self.dir.exists())
 
 
 @unittest.skipUnless(sys.platform == 'darwin', 'go-cache-trim uses BSD stat and find')
