@@ -94,11 +94,16 @@ case $server in
 		export "GIT_CONFIG_KEY_$n=diff.renames" "GIT_CONFIG_VALUE_$n=false"
 		export GIT_CONFIG_COUNT=$((n + 1)) GIT_NO_LAZY_FETCH=1
 		# Its settings live in its cache, which bin/disk-hygiene deletes after two
-		# unused weeks. The defaults then index nothing and serve a graph UI.
-		for setting in "auto_index true" "ui_enabled false"; do
-			# shellcheck disable=SC2086 # a key and its value
-			"$cbm" config set $setting >/dev/null 2>&1 ||
-				echo "agent-mcp: codebase-memory: could not set $setting" >&2
+		# unused weeks, and a new machine has none. The defaults index nothing and
+		# serve a graph UI. They are saved before the server starts because the
+		# daemon reads them when the first session starts it; auto_index has no
+		# flag or environment variable, and --ui=false is saved only once the
+		# daemon, already serving the UI, is up. A failure leaves the saved or
+		# default value, so the server still starts.
+		for setting in auto_index=true ui_enabled=false; do
+			if ! out=$("$cbm" config set "${setting%%=*}" "${setting#*=}" 2>&1); then
+				echo "agent-mcp: codebase-memory: could not set $setting: $out" >&2
+			fi
 		done
 		if [ "$harness" = codex ]; then
 			run "$cbm" --tool-profile=analysis

@@ -4500,7 +4500,7 @@ class AgentMcp(Fixture):
         server.chmod(0o755)
         p = self.run_mcp('codebase-memory', 'claude')
         self.assertEqual((p.returncode, p.stdout), (0, ''), 'a setting that fails must not stop the server or reach its stdout')
-        self.assertIn('could not set auto_index true', p.stderr)
+        self.assertIn('could not set auto_index=true: noise', p.stderr, 'the warning carries the cause')
         self.assertEqual((self.home / 'calls').read_text().splitlines(),
                          ['config set auto_index true', 'config set ui_enabled false', ''])
 
