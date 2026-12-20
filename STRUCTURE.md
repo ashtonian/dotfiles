@@ -70,7 +70,7 @@ A feature's `hooks/` holds the scripts its `[hooks]` and `[check]` tables name
 | `agents.codex.bash` | dev | darwin, linux | Root-owned `/etc/codex/config.toml`, the same way |
 | `agents.rules` | dev (required) | all | `~/.claude/CLAUDE.md`; the first `agent_rules` fragment |
 | `agents.skills` | dev | all | Skills Claude Code and Codex share, linked once into `~/.claude/skills/<name>` and once as `~/.codex/skills/<name>` pointing at the same folder: `domain-research` |
-| `agents.delegation` | dev (required) | all | `~/.config/agent-delegation/policy.md`, `~/.claude/agents/{scout,reader}.md`, `~/.codex/agents/{scout,reader}.toml` |
+| `agents.delegation` | dev (required) | all | `~/.local/bin/agent-spend`, `~/.config/agent-delegation/policy.md`, `~/.claude/agents/{scout,reader}.md`, `~/.codex/agents/{scout,reader}.toml` |
 | `agents.gascity` | opt-in | darwin | [Gas City fleet](features/agents.gascity/README.md), its Homebrew dependencies, reviewer and planning prompts, `fleet-slot-check` and `fleet-plan` |
 | `agents.opencode` | desktop | all | `~/.config/opencode`; on macOS LaunchAgent `com.ashtonian.opencode` (after its local setup); its teardown hook removes that setup |
 | `agents.otel-agent` | desktop | darwin | `~/.config/otel-agent`; LaunchAgent `com.ashtonian.otel-agent` (after `otel-agent enroll`); its teardown hook removes the enrollment, collector and queue |
@@ -78,7 +78,7 @@ A feature's `hooks/` holds the scripts its `[hooks]` and `[check]` tables name
 | `browser.passkeys-off` | desktop | darwin | `~/.local/share/browser-extensions/passkeys-off` (copy), `~/.local/bin/passkeys-off` |
 | `browser.stopthemadness` | opt-in | darwin | [StopTheMadness Pro](features/browser.stopthemadness/README.md) for Firefox (a user policy for the App Store app's signed add-on) and Brave and Chrome (native messaging hosts, `~/.local/bin/stopthemadness-setup`); requires `brew.mas` |
 | `brew.activity-trackers` | desktop | darwin | Brewfile: 1 brew, 1 cask, 2 vscode |
-| `brew.apps` | desktop | darwin | Brewfile: 26 cask |
+| `brew.apps` | desktop | darwin | Brewfile: 27 cask |
 | `brew.base` | base | darwin, linux | Brewfile: 5 tap, 90 brew |
 | `brew.desktop` | desktop | darwin | Brewfile: 1 tap, 1 brew, 7 cask (personal) |
 | `brew.dev-apps` | dev | darwin | Brewfile: 9 cask |
@@ -107,6 +107,7 @@ A feature's `hooks/` holds the scripts its `[hooks]` and `[check]` tables name
 | `tool.gitstead` | dev | darwin | copies `~/.config/gitstead/config.yaml` (settings shared by every Mac; the overlays add `config.d` fragments); zshrc fragment: `_gitstead_route_here`, `_gitstead_run`, which the agent launchers call; setting `gitstead.route_agents`; LaunchAgent `com.ashtonian.gitstead` (with gitstead and the gate lock's `gate-lock`), under drive-exec; Brewfile: 1 cask; requires `macos.drive-access` |
 | `tool.go-cache-trim` | base | darwin | LaunchAgent `com.ashtonian.go-cache-trim` (with Homebrew's go), under drive-exec; requires `macos.drive-access` |
 | `tool.gpg-agent` | base | darwin | LaunchAgent `com.ashtonian.gpg-agent` (with Homebrew's gnupg) |
+| `tool.helm` | base | darwin, linux | `~/.config/helm/registry/config.json`, created once by its apply hook (0600, a placeholder entry) and never linked, copied or changed after, since `helm registry login` writes to it; its check reports one that names no registry or that other users can read; setting `helm.registry_config` (`HELM_REGISTRY_CONFIG`) |
 | `tool.htop` | base | darwin, linux | copies `~/.config/htop/htoprc` |
 | `tool.karabiner` | desktop | darwin | copies `~/.config/karabiner/karabiner.json`; Brewfile: 1 cask |
 | `tool.mise` | base | all | `~/.config/mise/conf.d/dotfiles.toml` (the pinned Go and default Node); settings `go.toolchain` (`GOTOOLCHAIN`) and `mise.canary` |
@@ -132,6 +133,7 @@ remove or move files, then run `dotfiles apply`; a file in the way is reported, 
 | `30-plugins.zsh` | Theme, completions, compinit (one dump per zsh version under `$XDG_CACHE_HOME/zsh`; full security check once a day, `-C` otherwise); deferred autosuggestions, plugins and selected OMZ snippets; syntax highlighting last |
 | `40-keybindings.zsh` | Emacs keys, navigation/history keys, then cached Atuin initialization when installed |
 | `50-aliases.zsh` | Convenience aliases; command-replacing and safety aliases gated to real sessions; eza listings as `ll`/`la`/`lt`; git aliases re-applied after the OMZ git plugin |
+| `55-finder.zsh` | macOS only: Finder navigation, Quick Look, hidden files and clipboard |
 | `60-functions.zsh` | Libraries, cached Helm completion, git-extras completion, cached zoxide (real sessions), direnv, mise activation (real sessions, uncached: it embeds the PATH) and gitstead |
 | `70-greeting.zsh` | Define optional greeting; called after local overrides |
 
@@ -197,6 +199,7 @@ respect `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`.
 | [bin/aws-profile](bin/aws-profile) | assume PROFILE REGION reads credential JSON on stdin; rename OLD NEW renames sections |
 | [bin/dotfiles-update.sh](bin/dotfiles-update.sh) | Weekly stages that each run and report on their own: Homebrew (update, upgrades retried item by item after a failed run, cleanup, advisory doctor), uv tools, the Go pin on the canary, Zinit, full sync; all under the sync lock |
 | [bin/dotfiles-agents](bin/dotfiles-agents) | Install, check (`--json` for the `agents.*.bash` feature checks) or uninstall the Claude Code managed-settings drop-in (bash for agent commands, attribution off, the delegation policy at session start) and the Codex system config (bash for agent commands and the delegation policy as a managed hook) |
+| [features/agents.delegation/bin/agent-spend](features/agents.delegation/bin/agent-spend) | [What sessions and subagents cost and why, and matched quality checks](docs/AGENT-SPEND.md) for Claude Code and Codex; `--days`, `--root`, `--json`, `--compare` |
 | [features/agents.claude/bin/claude-subagent-economics](features/agents.claude/bin/claude-subagent-economics) | Price recent subagent runs from Claude Code transcripts and the break-even size of re-reading what they cited; `--days`, `--projects` |
 | [features/agents.claude/zshrc.zsh](features/agents.claude/zshrc.zsh) | `claudemore`, `claudemax`: named Remote Control sessions without claude.ai connectors (unless `CLAUDE_CONNECTORS=1`) and with drive-local scratch; `claudefleet` opens gitstead's `fleet`; `claudeclean` drops session files of exited sessions |
 | [features/agents.codex/zshrc.zsh](features/agents.codex/zshrc.zsh) | `gptmore`, `gptmax`: Codex sessions on the local app-server in the current directory, without ChatGPT apps unless `CODEX_CONNECTORS=1` |
@@ -221,6 +224,8 @@ respect `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`.
 | [features/tool.muxy/home/.local/bin/muxy](features/tool.muxy/home/.local/bin/muxy) | Run the `muxy` inside the installed Muxy app (`DOTFILES_MUXY_APP`, else `~/Applications`, else `/Applications`); what Muxy on another Mac starts over SSH |
 | [features/tool.muxy/home/.local/bin/muxy-reconcile](features/tool.muxy/home/.local/bin/muxy-reconcile) | Bring Muxy's `[[servers]]` in step with `~/.config/muxy/servers.d/*.toml`, leaving out this Mac; logs the change and writes nothing while `muxy.reconcile` is `report` (`--mode` for one run) |
 | [bin/gpg-agent-supervisor](bin/gpg-agent-supervisor) | Start gpg-agent in the GUI login and replace any agent started elsewhere every `GPG_AGENT_SUPERVISOR_SECONDS` (10) |
+| [bin/configure-desktop](bin/configure-desktop) | Optional Dock (dockutil), Finder defaults and checks, sidebar and duti associations |
+| [bin/finder-tools](bin/finder-tools) | [Developer Tools Quick Action](docs/FINDER.md) for Finder selections |
 | [bin/disable-aerials](bin/disable-aerials) | Rewrite the wallpaper store to a still desktop picture and the Floating Message screen saver, then restart WallpaperAgent; `--dry-run` reports only. `config.sh` runs it |
 
 ## Automation and data boundaries

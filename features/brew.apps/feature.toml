@@ -30,6 +30,7 @@ cask = [
   "slack",
   "soundsource",
   "suspicious-package",
+  "syntax-highlight",
   "uhk-agent",
   "zoom",
 ]

@@ -1,0 +1,20 @@
+id = "tool.helm"
+description = "A registry config of helm's own, which never sends OCI chart pulls to the keychain (README: Helm OCI charts)"
+category = "tools"
+platforms = ["darwin", "linux"]
+
+# A setting rather than an env fragment, so the hooks get the same path that
+# every shell and agent exports.
+[settings."helm.registry_config"]
+type = "path"
+default = "~/.config/helm/registry/config.json"
+env = "HELM_REGISTRY_CONFIG"
+doc = "The registry config helm reads and `helm registry login` writes, for every shell and agent and the helm kustomize runs; an absolute or ~/ path. apply creates it once, 0600, with a placeholder entry, and never changes it after"
+
+# The file is never a link or a managed copy: helm writes logins into it.
+# Turning the feature off leaves it, with any logins it holds.
+[hooks]
+apply = "hooks/apply"
+
+[check]
+script = "hooks/check"
