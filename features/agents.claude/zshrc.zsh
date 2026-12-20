@@ -83,14 +83,35 @@ print(mx)
 
   # Every session started here runs with permissions bypassed, so claude.ai
   # connector content (mail, Drive, Docs) stays out unless this launch opts in.
-  local -a session_env=()
-  [[ ${CLAUDE_CONNECTORS:-0} == 1 ]] || session_env+=(ENABLE_CLAUDEAI_MCP_SERVERS=false)
+  # A shell under a session that did not opt in inherits its switch, so an
+  # opt-in clears it.
+  local -a session_unset=() session_env=()
+  if [[ ${CLAUDE_CONNECTORS:-0} == 1 ]]; then
+    session_unset+=(-u ENABLE_CLAUDEAI_MCP_SERVERS)
+  else
+    session_env+=(ENABLE_CLAUDEAI_MCP_SERVERS=false)
+  fi
+  # Artifacts (pages published to claude.ai) put about 8K tokens of tools and
+  # instructions on every request of the session and of most of its subagents.
+  # Off unless this launch opts in. Not `enableArtifact = false` in claude.toml:
+  # once a settings file says that, no flag or later file turns them back on.
+  # Not a permissions deny rule: with its MCP tools denied, Claude Code falls
+  # back to a built-in Artifact tool twice their size.
+  if [[ ${CLAUDE_ARTIFACTS:-0} == 1 ]]; then
+    session_unset+=(-u CLAUDE_CODE_DISABLE_ARTIFACT)
+  else
+    session_env+=(CLAUDE_CODE_DISABLE_ARTIFACT=1)
+  fi
   local -a reply
   _claude_drive_env /Volumes
   session_env+=("${reply[@]}")
   # Setting claude.remote_control (env.sh); a machine whose policy disallows it turns it off.
   local -a remote=(--remote-control "$name")
   [[ ${DOTFILES_CLAUDE_REMOTE_CONTROL:-true} != false ]] || remote=()
+  # ScheduleWakeup only paces a /loop given no interval, and its description is
+  # about 1.6K tokens on every request. A launch that will run one opts in.
+  local -a denied=(--disallowedTools ScheduleWakeup)
+  [[ ${CLAUDE_WAKEUPS:-0} != 1 ]] || denied=()
   # In a gitstead run, Claude Code's worktrees (a subagent's isolation,
   # --worktree) are replicas claimed from gitstead: counted against the
   # workspace's max_agents, and released when the run ends.
@@ -100,9 +121,9 @@ print(mx)
   fi
 
   echo "Session: ${name}"
-  env "${session_env[@]}" claude --model "$model" --effort xhigh --autocompact 335000 \
+  env "${session_unset[@]}" "${session_env[@]}" claude --model "$model" --effort xhigh --autocompact 335000 \
     --dangerously-skip-permissions --permission-mode bypassPermissions \
-    --name "$name" "${remote[@]}" "${worktrees[@]}" "$@"
+    "${denied[@]}" --name "$name" "${remote[@]}" "${worktrees[@]}" "$@"
   local rc=$?
   command rm -f "$resvdir/$name" 2>/dev/null
   return $rc

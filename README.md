@@ -527,7 +527,7 @@ leftover cask: `brew uninstall --cask claude-code`.
 | --------- | ------- | -------- | ---------- |
 | `gptmore [args...]` | GPT-6.1 Sol | `xhigh` | Connects to the local remote-control server in the current directory (`-C "$PWD"`; without it the session runs in the server's `~`) and skips Codex approvals and sandboxing. Leaves out the ChatGPT connectors (`--disable apps`) unless the launch sets `CODEX_CONNECTORS=1`. The server gives the session the delegation policy |
 | `gptmax [args...]` | GPT-6 Astra | `max` | Same, with Astra |
-| `claudemore [args...]` | `opus[1m]` | `xhigh` | Names the session, enables Remote Control, skips Claude permission checks, and compacts near 300K tokens (`--autocompact 335000`). Leaves out the claude.ai connectors (`ENABLE_CLAUDEAI_MCP_SERVERS=false`) unless the launch sets `CLAUDE_CONNECTORS=1`, and appends the delegation policy (`--append-system-prompt-file ~/.config/agent-delegation/policy.md`). Started on a drive under `/Volumes`, the session keeps its scratch and its commands' caches on that drive (`CLAUDE_CODE_TMPDIR`, `DOTFILES_CACHE_HOME`; docs/OPERATIONS.md) |
+| `claudemore [args...]` | `opus[1m]` | `xhigh` | Names the session, enables Remote Control, skips Claude permission checks, and compacts near 300K tokens (`--autocompact 335000`). Leaves out the claude.ai connectors (`ENABLE_CLAUDEAI_MCP_SERVERS=false`) unless the launch sets `CLAUDE_CONNECTORS=1`, artifacts (`CLAUDE_CODE_DISABLE_ARTIFACT=1`) unless it sets `CLAUDE_ARTIFACTS=1`, and the `ScheduleWakeup` tool (`--disallowedTools`) unless it sets `CLAUDE_WAKEUPS=1`. Started on a drive under `/Volumes`, the session keeps its scratch and its commands' caches on that drive (`CLAUDE_CODE_TMPDIR`, `DOTFILES_CACHE_HOME`; docs/OPERATIONS.md) |
 | `claudemax [args...]` | `fable[1m]` | `xhigh` | Same behavior with the Fable alias |
 
 Started in a gitstead workspace's folder or one of its replicas, each launcher
@@ -547,7 +547,21 @@ not appropriate.
 Every session these launchers start bypasses permissions, so connector content
 (mail, calendar, Drive, Docs, and for ChatGPT also GitHub) stays out of it by
 default. `CLAUDE_CONNECTORS=1 claudemore` brings the claude.ai connectors back
-for that one launch, and `CODEX_CONNECTORS=1 gptmore` the ChatGPT apps. Codex
+for that one launch, and `CODEX_CONNECTORS=1 gptmore` the ChatGPT apps.
+Artifacts (pages Claude Code publishes to claude.ai) are off in these sessions
+too: their tools and instructions are about 8K tokens on every request of a
+session and of most of its subagents, and publishing sends content to a hosted
+service. The launchers set `CLAUDE_CODE_DISABLE_ARTIFACT=1`, and
+`CLAUDE_ARTIFACTS=1 claudemore` leaves it out for that one launch. The switch
+is the launcher's and not `enableArtifact = false` in `settings.json`, because
+once any settings file says that, no flag or later file turns artifacts back
+on. A `permissions.deny` rule for the artifact MCP tools is worse than nothing:
+Claude Code then falls back to a built-in `Artifact` tool twice their size.
+The launchers also pass `--disallowedTools ScheduleWakeup`: that tool only
+paces a `/loop` given no interval, and its description is about 1.6K tokens on
+every request. `CLAUDE_WAKEUPS=1 claudemore` keeps it for a launch that will
+run one; `/loop` with an interval does not need it. A plain `claude` gets
+neither change. Codex
 receives `--disable apps` from an attached client as a thread setting, so it
 holds for that session only. The server and launchers use
 `$CODEX_HOME/dotfiles-app-server.sock` (`CODEX_HOME` defaults to `~/.codex`),

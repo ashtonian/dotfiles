@@ -3826,7 +3826,8 @@ class ClaudeLaunchers(Fixture):
         self.out.mkdir()
         self.cli('claude', f'printf "%s\\n" "$@" > {self.out}/argv\nenv > {self.out}/env')
         self.env.update(HOME=str(self.home))
-        for name in ('CLAUDE_CONNECTORS', 'ENABLE_CLAUDEAI_MCP_SERVERS'):
+        for name in ('CLAUDE_CONNECTORS', 'ENABLE_CLAUDEAI_MCP_SERVERS', 'CLAUDE_ARTIFACTS',
+                     'CLAUDE_CODE_DISABLE_ARTIFACT', 'CLAUDE_WAKEUPS'):
             self.env.pop(name, None)
 
     def launch(self, launcher, *args, **env):
@@ -3851,6 +3852,29 @@ class ClaudeLaunchers(Fixture):
     def test_connectors_are_opt_in_per_launch(self):
         _, _, env = self.launch('claudemore', CLAUDE_CONNECTORS='1')
         self.assertNotIn('ENABLE_CLAUDEAI_MCP_SERVERS', env)
+        _, _, env = self.launch('claudemore', CLAUDE_CONNECTORS='1', ENABLE_CLAUDEAI_MCP_SERVERS='false')
+        self.assertNotIn('ENABLE_CLAUDEAI_MCP_SERVERS', env, 'also from a shell under a session without them')
+
+    def test_artifacts_are_opt_in_per_launch(self):
+        for launcher in ('claudemore', 'claudemax'):
+            _, _, env = self.launch(launcher)
+            self.assertEqual(env.get('CLAUDE_CODE_DISABLE_ARTIFACT'), '1', launcher)
+        _, _, env = self.launch('claudemore', CLAUDE_ARTIFACTS='1')
+        self.assertNotIn('CLAUDE_CODE_DISABLE_ARTIFACT', env)
+        _, _, env = self.launch('claudemore', CLAUDE_ARTIFACTS='1', CLAUDE_CODE_DISABLE_ARTIFACT='1')
+        self.assertNotIn('CLAUDE_CODE_DISABLE_ARTIFACT', env, 'also from a shell under a session without them')
+        shared = tomllib.loads((FEATURES / 'agents.claude/claude.toml').read_text())
+        self.assertNotIn('enableArtifact', shared, 'false in settings.json could not be opted out of per launch')
+
+    def test_self_paced_loops_are_opt_in_per_launch(self):
+        for launcher in ('claudemore', 'claudemax'):
+            _, argv, _ = self.launch(launcher, 'a prompt')
+            at = argv.index('--disallowedTools')
+            self.assertEqual(argv[at + 1], 'ScheduleWakeup', launcher)
+            self.assertTrue(argv[at + 2].startswith('--'), 'the flag takes a list, so another flag ends it')
+            self.assertEqual(argv[-1], 'a prompt', 'arguments still pass through last')
+        _, argv, _ = self.launch('claudemore', CLAUDE_WAKEUPS='1')
+        self.assertNotIn('--disallowedTools', argv)
 
     def test_sessions_compact_at_the_shared_window(self):
         shared = tomllib.loads((FEATURES / 'agents.claude/claude.toml').read_text())
