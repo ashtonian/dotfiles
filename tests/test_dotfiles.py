@@ -4232,6 +4232,52 @@ class CodexUpdate(CaskFlags, Fixture):
         self.assertIn('WARN reading the codex cask version', p.stdout)
         self.assertEqual(self.brew_calls(), [])
 
+    def hanging_brew(self):
+        """A brew whose update starts a child and waits on it; returns the file
+        that names the child."""
+        child = self.path / 'brew-child.pid'
+        self.cli('brew', f'if [ "$1" = update ]; then sleep 300 & echo $! > "{child}"; wait; fi')
+        return child
+
+    def assert_gone(self, child):
+        pid = int(child.read_text())
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.1)
+        os.kill(pid, signal.SIGKILL)
+        self.fail(f"brew's child {pid} outlived the run")
+
+    def test_a_brew_that_times_out_is_stopped_with_what_it_started(self):
+        self.api.write_text(json.dumps({'token': 'codex', 'version': '0.3.0'}))
+        child = self.hanging_brew()
+        self.serve('0.2.0')
+        p = self.run_update(CODEX_UPDATE_BREW_TIMEOUT='1')
+        self.assert_gone(child)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('ERROR brew timed out; stopped it with what it started command=update --quiet', p.stdout)
+
+    def test_a_stopped_run_stops_brew_before_it_gives_the_sync_lock_back(self):
+        import fcntl
+        self.api.write_text(json.dumps({'token': 'codex', 'version': '0.3.0'}))
+        child = self.hanging_brew()
+        self.serve('0.2.0')
+        run = subprocess.Popen([str(ROOT / 'bin/codex-update')], env=self.env, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True)
+        for _ in range(200):
+            if child.exists() and child.read_text().strip():
+                break
+            time.sleep(0.05)
+        run.terminate()
+        out, err = run.communicate(timeout=30)
+        self.assert_gone(child)
+        self.assertEqual(run.returncode, 143, out + err)
+        self.assertIn('ERROR stopped; ended what it had started signal=SIGTERM', out)
+        with open(self.path / 'logs/sync.flock', 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
     def test_a_failed_upgrade_fails_the_run_and_waits_for_the_next_check(self):
         self.api.write_text(json.dumps({'token': 'codex', 'version': '0.3.0'}))
         self.cli('brew', 'echo "Error: Download failed" >&2; exit 1')

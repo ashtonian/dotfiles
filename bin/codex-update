@@ -61,10 +61,16 @@ Logs go to stdout, one line per action or problem; a run with nothing to do
 writes nothing. The LaunchAgent sends them to
 ~/Library/Logs/CodexHomebrew/update.log, which bin/disk-hygiene caps.
 
+Each command (brew, bin/unquarantine, launchctl) runs in a process group of its
+own. When its timeout passes, or a signal (launchd stopping the job) stops the
+run, the group gets TERM, and KILL 10 seconds later, before the run gives the
+sync lock back, so nothing brew started outlives it.
+
 Exit status: 0 nothing to do, done, deferred, or the server not answering; 1 a
 command failed (brew, launchctl, codex-app-server --print-endpoint), the
 installed release failed the check, or the restarted server did not come back
-on it; 2 usage or a bad setting; 69 codex is not the Homebrew cask.
+on it; 2 usage or a bad setting; 69 codex is not the Homebrew cask; 128 plus
+the signal's number (143 for TERM) when a signal stopped the run.
 See docs/OPERATIONS.md, Codex service.
 """
 import base64
@@ -74,6 +80,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import socket
 import struct
 import subprocess
@@ -98,6 +105,10 @@ WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 # gave, for every later client too, and may hold spaces or slashes.
 SERVER_VERSION = re.compile(r'^.*?/([0-9]+(?:\.[0-9]+)+\S*) \(', re.DOTALL)
 SCRIPT_DIR = Path(__file__).resolve().parent
+# Seconds a stopped command's process group has between TERM and KILL, as
+# lib_sh/deadline.sh gives a run's.
+STOP_GRACE_SECONDS = 10
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 
 
 class UsageError(Exception):
@@ -114,6 +125,16 @@ class ServerUnavailable(Exception):
 
 class RpcError(ValueError):
     """The server answered a request with a JSON-RPC error."""
+
+
+class Stopped(BaseException):
+    """This run was told to stop. A BaseException, so that no handler meant for
+    a failed step catches it on its way out."""
+
+    def __init__(self, status, reason):
+        super().__init__(reason)
+        self.status = status
+        self.reason = reason
 
 
 @dataclasses.dataclass(frozen=True)
@@ -177,6 +198,71 @@ def log(level, message, **fields):
 def local_time(epoch):
     text = time.strftime('%Y-%m-%d %H:%M %Z', time.localtime(epoch))
     return text
+
+
+# --- Commands -----------------------------------------------------------------
+
+def stop_on_signals():
+    """Make TERM, HUP and INT raise Stopped, so the command running is stopped
+    with its process group before this process exits. launchd stops a job by
+    signalling this process alone, and each command runs in a group of its own."""
+    def stop(signum, frame):
+        # A second signal must not cut the first one's cleanup short.
+        for name in STOP_SIGNALS:
+            signal.signal(name, signal.SIG_IGN)
+        raise Stopped(128 + signum, signal.Signals(signum).name)
+
+    for signum in STOP_SIGNALS:
+        signal.signal(signum, stop)
+
+
+def run_command(command, timeout, env=None):
+    """COMMAND's CompletedProcess, with its output as text.
+
+    COMMAND runs in a session of its own, so that its whole process group, what
+    it started included, is stopped when TIMEOUT passes (TimeoutExpired) or this
+    run is stopped (Stopped). Stopping the command alone would leave brew's
+    children (git, curl) running after this run gives the sync lock back.
+    """
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, env=env, start_new_session=True) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except BaseException:
+            stop_group(process)
+            raise
+    done = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+    return done
+
+
+def stop_group(process):
+    """TERM PROCESS's process group, then KILL whatever of it is left
+    STOP_GRACE_SECONDS later, with no signal to this run in between."""
+    blocked = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+    try:
+        signal_group(process.pid, signal.SIGTERM)
+        deadline = time.monotonic() + STOP_GRACE_SECONDS
+        while time.monotonic() < deadline:
+            # Reap the leader once it exits: until then it is a member.
+            process.poll()
+            if not signal_group(process.pid, 0):
+                break
+            time.sleep(0.1)
+        signal_group(process.pid, signal.SIGKILL)
+        process.wait()
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
+
+
+def signal_group(pgid, signum):
+    """Whether the signal reached a live member of process group PGID. macOS
+    refuses (EPERM) a group left with only zombies, as one with only another
+    user's processes; neither has anything left to signal."""
+    try:
+        os.killpg(pgid, signum)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
 
 
 # --- The installed cask -------------------------------------------------------
@@ -263,10 +349,13 @@ def take_sync_lock(config):
 def run_brew(config, *args):
     env = dict(os.environ, HOMEBREW_NO_AUTO_UPDATE='1', HOMEBREW_NO_SUDO='1', HOMEBREW_NO_ENV_HINTS='1')
     try:
-        done = subprocess.run(['brew', *args], env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                              text=True, timeout=config.brew_timeout)
+        done = run_command(['brew', *args], config.brew_timeout, env=env)
     except subprocess.TimeoutExpired:
-        log('ERROR', 'brew timed out', command=' '.join(args), seconds=config.brew_timeout)
+        log('ERROR', 'brew timed out; stopped it with what it started', command=' '.join(args),
+            seconds=config.brew_timeout)
+        return False
+    except OSError as err:
+        log('ERROR', 'running brew', command=' '.join(args), error=repr(str(err)))
         return False
     if done.returncode != 0:
         tail = ' | '.join((done.stdout + done.stderr).strip().splitlines()[-5:])
@@ -316,8 +405,7 @@ def unquarantine(config, release):
     """Clear RELEASE's quarantine flag once it passes bin/unquarantine. False if it fails."""
     command = [str(SCRIPT_DIR / 'unquarantine'), 'codex', str(release.path)]
     try:
-        done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                              timeout=config.verify_timeout)
+        done = run_command(command, config.verify_timeout)
     except (OSError, subprocess.SubprocessError) as err:
         log('ERROR', 'checking the installed codex', version=release.version, error=repr(str(err)))
         return False
@@ -477,9 +565,11 @@ class ServerState:
 def server_endpoint(config):
     command = [str(SCRIPT_DIR / 'codex-app-server'), '--print-endpoint']
     try:
-        done = subprocess.run(command, capture_output=True, text=True, timeout=config.timeout, check=True)
+        done = run_command(command, config.timeout)
     except (OSError, subprocess.SubprocessError) as err:
         raise CommandFailed(f'{command[0]} --print-endpoint: {err}') from err
+    if done.returncode != 0:
+        raise CommandFailed(f'{command[0]} --print-endpoint exited {done.returncode}: {done.stderr.strip()!r}')
     endpoint = done.stdout.strip()
     if not endpoint.startswith('unix://'):
         raise CommandFailed(f'{command[0]} --print-endpoint printed {endpoint!r}, not a unix:// endpoint')
@@ -558,8 +648,7 @@ def server_state(path, timeout):
 def restart_service(config):
     target = f'gui/{os.getuid()}/{SERVICE_LABEL}'
     try:
-        done = subprocess.run(['launchctl', 'kickstart', '-k', target], capture_output=True, text=True,
-                              timeout=config.timeout)
+        done = run_command(['launchctl', 'kickstart', '-k', target], config.timeout)
     except (OSError, subprocess.SubprocessError) as err:
         log('ERROR', 'restarting the app-server', service=target, error=repr(str(err)))
         return False
@@ -638,6 +727,7 @@ def main(argv):
     if argv not in ([], ['--status']):
         print(__doc__.split('\n\n', 2)[1], file=sys.stderr)
         return 2
+    stop_on_signals()
     try:
         config = Config.from_env(os.environ)
         if argv == ['--status']:
@@ -658,6 +748,9 @@ def main(argv):
     except CommandFailed as err:
         log('ERROR', 'finding the app-server socket', error=repr(str(err)))
         return 1
+    except Stopped as stopped:
+        log('ERROR', 'stopped; ended what it had started', signal=stopped.reason)
+        return stopped.status
     return 0 if ok else 1
 
 

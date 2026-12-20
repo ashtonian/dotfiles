@@ -554,12 +554,18 @@ The restart follows whatever installed codex: this agent, the weekly update,
 Codex's own update prompt (`brew upgrade --cask codex`) or a hand upgrade. A
 run with nothing to do logs nothing; each action, deferral or problem is one
 line in `~/Library/Logs/CodexHomebrew/update.log`, which `bin/disk-hygiene`
-caps with the other LaunchAgent logs. Exit status: 0 nothing to do, done or
-deferred, or the server not answering; 1 brew, launchctl or
-`codex-app-server --print-endpoint` failed, the installed release failed the
+caps with the other LaunchAgent logs. Each command it runs (brew,
+`bin/unquarantine`, launchctl) runs in a process group of its own: when the
+command's timeout passes, or launchd stops the job, the whole group gets TERM
+and, 10 seconds later, KILL, before the run gives the sync lock back, so no
+`git` or `curl` that brew started goes on beside the next sync. Exit status: 0
+nothing to do, done or deferred, or the server not answering; 1 brew, launchctl
+or `codex-app-server --print-endpoint` failed, the installed release failed the
 check, or the restarted server did not come back on it; 2 a bad setting; 69
-codex is not the Homebrew cask. A server that answers but whose thread states cannot be read
-(`reading the app-server state` in the log) is not restarted until they can.
+codex is not the Homebrew cask; 128 plus the signal's number (143 for TERM)
+when a signal stopped the run. A server that answers but whose thread states
+cannot be read (`reading the app-server state` in the log) is not restarted
+until they can.
 
 ```sh
 ~/.dotfiles/bin/codex-update --status             # installed and served versions, active threads; changes nothing
