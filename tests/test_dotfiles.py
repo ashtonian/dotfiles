@@ -4021,7 +4021,7 @@ class CodexUpdate(CaskFlags, Fixture):
                         CODEX_UPDATE_API_URL=self.api.as_uri(), CODEX_UPDATE_RESTART_WAIT='5',
                         CODEX_UPDATE_TIMEOUT='5', XDG_STATE_HOME=str(self.path / 'state'))
         for name in ('CODEX_UPDATE_CHECK_SECONDS', 'CODEX_UPDATE_FORCE_HOURS', 'CODEX_UPDATE_STAMP',
-                     'CODEX_UPDATE_VERIFY_TIMEOUT'):
+                     'CODEX_UPDATE_VERIFY_TIMEOUT', 'CODEX_UPDATE_RUN_TIMEOUT', 'CODEX_UPDATE_BREW_TIMEOUT'):
             self.env.pop(name, None)
 
     def install(self, version):
@@ -4274,9 +4274,20 @@ class CodexUpdate(CaskFlags, Fixture):
         out, err = run.communicate(timeout=30)
         self.assert_gone(child)
         self.assertEqual(run.returncode, 143, out + err)
-        self.assertIn('ERROR stopped; ended what it had started signal=SIGTERM', out)
+        self.assertIn("ERROR stopped; ended what it had started reason='SIGTERM'", out)
         with open(self.path / 'logs/sync.flock', 'a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_a_run_that_reaches_its_deadline_is_stopped_with_what_it_started(self):
+        self.api.write_text(json.dumps({'token': 'codex', 'version': '0.3.0'}))
+        child = self.hanging_brew()
+        self.serve('0.2.0')
+        started = time.monotonic()
+        p = self.run_update(CODEX_UPDATE_RUN_TIMEOUT='2')
+        self.assertLess(time.monotonic() - started, 15)
+        self.assert_gone(child)
+        self.assertEqual(p.returncode, 124, p.stdout + p.stderr)
+        self.assertIn("ERROR stopped; ended what it had started reason='CODEX_UPDATE_RUN_TIMEOUT passed'", p.stdout)
 
     def test_a_failed_upgrade_fails_the_run_and_waits_for_the_next_check(self):
         self.api.write_text(json.dumps({'token': 'codex', 'version': '0.3.0'}))
@@ -4295,7 +4306,8 @@ class CodexUpdate(CaskFlags, Fixture):
 
     def test_bad_settings_are_usage_errors(self):
         for name, value in (('CODEX_UPDATE_FORCE_HOURS', '-1'), ('CODEX_UPDATE_CHECK_SECONDS', '1h'),
-                            ('CODEX_UPDATE_TIMEOUT', '0'), ('CODEX_UPDATE_VERIFY_TIMEOUT', '0')):
+                            ('CODEX_UPDATE_TIMEOUT', '0'), ('CODEX_UPDATE_VERIFY_TIMEOUT', '0'),
+                            ('CODEX_UPDATE_RUN_TIMEOUT', '0')):
             with self.subTest(name=name):
                 p = self.run_update(**{name: value})
                 self.assertEqual(p.returncode, 2, p.stdout + p.stderr)

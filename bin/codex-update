@@ -39,6 +39,8 @@ restart it waits up to CODEX_UPDATE_RESTART_WAIT seconds for the new version
 to answer.
 
 Environment (all optional):
+  CODEX_UPDATE_RUN_TIMEOUT    seconds for a whole run, --status included
+                              (1800); each step's own timeout fits inside it
   CODEX_UPDATE_CHECK_SECONDS  seconds between cask version checks (3600)
   CODEX_UPDATE_FORCE_HOURS    hours after the install before a restart cuts
                               active turns (24; 0 restarts at once)
@@ -62,15 +64,19 @@ writes nothing. The LaunchAgent sends them to
 ~/Library/Logs/CodexHomebrew/update.log, which bin/disk-hygiene caps.
 
 Each command (brew, bin/unquarantine, launchctl) runs in a process group of its
-own. When its timeout passes, or a signal (launchd stopping the job) stops the
-run, the group gets TERM, and KILL 10 seconds later, before the run gives the
-sync lock back, so nothing brew started outlives it.
+own. When its timeout passes, a signal (launchd stopping the job) stops the
+run, or the run reaches CODEX_UPDATE_RUN_TIMEOUT, the group gets TERM, and KILL
+10 seconds later, before the run gives the sync lock back, so nothing brew
+started outlives it. launchd starts no run of the job while one is running, so
+the run's own bound is what keeps a hung one (a server that answers each
+request just in time, one thread after another) from stopping every later run.
 
 Exit status: 0 nothing to do, done, deferred, or the server not answering; 1 a
 command failed (brew, launchctl, codex-app-server --print-endpoint), the
 installed release failed the check, or the restarted server did not come back
-on it; 2 usage or a bad setting; 69 codex is not the Homebrew cask; 128 plus
-the signal's number (143 for TERM) when a signal stopped the run.
+on it; 2 usage or a bad setting; 69 codex is not the Homebrew cask; 124 the
+run reached CODEX_UPDATE_RUN_TIMEOUT; 128 plus the signal's number (143 for
+TERM) when a signal stopped the run.
 See docs/OPERATIONS.md, Codex service.
 """
 import base64
@@ -108,7 +114,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 # Seconds a stopped command's process group has between TERM and KILL, as
 # lib_sh/deadline.sh gives a run's.
 STOP_GRACE_SECONDS = 10
-STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+# SIGALRM is the run's own deadline (CODEX_UPDATE_RUN_TIMEOUT).
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGALRM)
 
 
 class UsageError(Exception):
@@ -139,6 +146,7 @@ class Stopped(BaseException):
 
 @dataclasses.dataclass(frozen=True)
 class Config:
+    run_timeout: int
     check_seconds: int
     force_hours: float
     restart_wait: int
@@ -155,6 +163,7 @@ class Config:
         state = Path(env.get('XDG_STATE_HOME') or Path.home() / '.local/state')
         dotfiles = Path(env.get('DOTFILES_DIR') or SCRIPT_DIR.parent)
         config = cls(
+            run_timeout=whole_seconds(env, 'CODEX_UPDATE_RUN_TIMEOUT', 1800, minimum=1),
             check_seconds=whole_seconds(env, 'CODEX_UPDATE_CHECK_SECONDS', 3600),
             force_hours=hours(env, 'CODEX_UPDATE_FORCE_HOURS', 24),
             restart_wait=whole_seconds(env, 'CODEX_UPDATE_RESTART_WAIT', 120),
@@ -203,13 +212,16 @@ def local_time(epoch):
 # --- Commands -----------------------------------------------------------------
 
 def stop_on_signals():
-    """Make TERM, HUP and INT raise Stopped, so the command running is stopped
-    with its process group before this process exits. launchd stops a job by
-    signalling this process alone, and each command runs in a group of its own."""
+    """Make TERM, HUP and INT, and the run's deadline (SIGALRM, set by main),
+    raise Stopped, so the command running is stopped with its process group
+    before this process exits. launchd stops a job by signalling this process
+    alone, and each command runs in a group of its own."""
     def stop(signum, frame):
         # A second signal must not cut the first one's cleanup short.
         for name in STOP_SIGNALS:
             signal.signal(name, signal.SIG_IGN)
+        if signum == signal.SIGALRM:
+            raise Stopped(124, 'CODEX_UPDATE_RUN_TIMEOUT passed')
         raise Stopped(128 + signum, signal.Signals(signum).name)
 
     for signum in STOP_SIGNALS:
@@ -730,6 +742,7 @@ def main(argv):
     stop_on_signals()
     try:
         config = Config.from_env(os.environ)
+        signal.alarm(config.run_timeout)
         if argv == ['--status']:
             return status(config)
         release = installed_release(config.prefix)
@@ -749,7 +762,7 @@ def main(argv):
         log('ERROR', 'finding the app-server socket', error=repr(str(err)))
         return 1
     except Stopped as stopped:
-        log('ERROR', 'stopped; ended what it had started', signal=stopped.reason)
+        log('ERROR', 'stopped; ended what it had started', reason=repr(stopped.reason))
         return stopped.status
     return 0 if ok else 1
 

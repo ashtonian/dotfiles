@@ -75,6 +75,7 @@ relocate the installer or rewrite LaunchAgent templates.
 | `ENABLE_CLAUDEAI_MCP_SERVERS` | `false` or unset | `false` in every session `claudemore`/`claudemax` start without `CLAUDE_CONNECTORS=1` | Claude Code fetches no claude.ai connectors. A running session keeps what it started with |
 | `CODEX_CONNECTORS` | `1` or unset | unset | `gptmore`/`gptmax`: `1` keeps the ChatGPT apps (connectors) for that launch. Otherwise the launcher passes `--disable apps`, which the app-server applies to that session |
 | `CODEX_HOME` | Directory path | `~/.codex` | Codex's config and state directory. `bin/codex-app-server` and the GPT launchers use its `dotfiles-app-server.sock`; a custom value must match in the service and client environments |
+| `CODEX_UPDATE_RUN_TIMEOUT` | Whole seconds, at least 1 | `1800` | `bin/codex-update`: the bound on a whole run, `--status` included. At it the command running is stopped with its process group and the run exits 124; launchd starts no other run of the job while one runs. Each timeout below fits inside it |
 | `CODEX_UPDATE_CHECK_SECONDS` | Whole seconds | `3600` | `bin/codex-update`: how often it reads the codex cask's version from Homebrew's API; a failed read or upgrade waits this long too |
 | `CODEX_UPDATE_FORCE_HOURS` | Hours, 0 or more, decimals allowed | `24` | `bin/codex-update`: how long after a codex release is installed the app-server restart waits for its threads to go idle; after it, the restart cuts active turns. `0` restarts at once |
 | `CODEX_UPDATE_RESTART_WAIT` | Whole seconds | `120` | `bin/codex-update`: how long the restarted app-server has to answer on the installed release before the run fails |
@@ -556,14 +557,15 @@ run with nothing to do logs nothing; each action, deferral or problem is one
 line in `~/Library/Logs/CodexHomebrew/update.log`, which `bin/disk-hygiene`
 caps with the other LaunchAgent logs. Each command it runs (brew,
 `bin/unquarantine`, launchctl) runs in a process group of its own: when the
-command's timeout passes, or launchd stops the job, the whole group gets TERM
-and, 10 seconds later, KILL, before the run gives the sync lock back, so no
-`git` or `curl` that brew started goes on beside the next sync. Exit status: 0
-nothing to do, done or deferred, or the server not answering; 1 brew, launchctl
-or `codex-app-server --print-endpoint` failed, the installed release failed the
+command's timeout passes, launchd stops the job, or the run reaches
+`CODEX_UPDATE_RUN_TIMEOUT` (30 minutes), the whole group gets TERM and, 10
+seconds later, KILL, before the run gives the sync lock back, so no `git` or
+`curl` that brew started goes on beside the next sync. Exit status: 0 nothing
+to do, done or deferred, or the server not answering; 1 brew, launchctl or
+`codex-app-server --print-endpoint` failed, the installed release failed the
 check, or the restarted server did not come back on it; 2 a bad setting; 69
-codex is not the Homebrew cask; 128 plus the signal's number (143 for TERM)
-when a signal stopped the run. A server that answers but whose thread states
+codex is not the Homebrew cask; 124 the run reached `CODEX_UPDATE_RUN_TIMEOUT`;
+128 plus the signal's number (143 for TERM) when a signal stopped the run. A server that answers but whose thread states
 cannot be read (`reading the app-server state` in the log) is not restarted
 until they can.
 
