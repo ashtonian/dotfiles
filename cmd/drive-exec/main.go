@@ -23,8 +23,9 @@
 //
 // Exit status: COMMAND's own, or 128+n when signal n ended it; 64 usage, or
 // --probe outside the grant job or of a directory on no drive; 66 DIR does not
-// exist; 74 an I/O failure; 77 no grant (a drive is mounted, or --probe was
-// refused); 126 COMMAND cannot run; 127 COMMAND was not found.
+// exist, or its permissions keep this user out; 74 an I/O failure; 77 no grant
+// (a drive is mounted, or macOS refused --probe's read); 126 COMMAND cannot
+// run; 127 COMMAND was not found.
 package main
 
 import (
@@ -76,6 +77,7 @@ func run(args []string) int {
 		Job:     job,
 		Parent:  parent,
 		Volumes: volumes,
+		ReadDir: driveexec.ReadDir,
 		Stdin:   os.Stdin,
 		Stdout:  os.Stdout,
 		Stderr:  os.Stderr,

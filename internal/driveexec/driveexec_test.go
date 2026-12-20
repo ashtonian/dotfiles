@@ -9,8 +9,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -37,6 +39,7 @@ func launcher(t *testing.T, build string, volumes ...Volume) (*Launcher, *bytes.
 		Job:     GrantJob,
 		Parent:  launchdPID,
 		Volumes: func() ([]Volume, error) { return volumes, nil },
+		ReadDir: ReadDir,
 		Stdin:   strings.NewReader(""),
 		Stdout:  stdout,
 		Stderr:  stderr,
@@ -51,6 +54,21 @@ func realDir(t *testing.T) string {
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	return dir
+}
+
+// refusing reads directories as ReadDir does, except that macOS refuses the
+// reads of dirs, as it does once someone clicks Don't Allow: no test can raise
+// the real prompt.
+func refusing(dirs ...string) func(string) error {
+	read := func(dir string) error {
+		if slices.Contains(dirs, dir) {
+			err := &fs.PathError{Op: "open", Path: dir, Err: syscall.EPERM}
+			return err
+		}
+		err := ReadDir(dir)
+		return err
+	}
+	return read
 }
 
 func removable(path string) Volume {
@@ -282,21 +300,36 @@ func TestTheAdviceFitsWhatAGrantCanCover(t *testing.T) {
 
 // Allow for one kind and Don't Allow for another keeps the first.
 func TestAProbeKeepsWhatItReadBeforeARefusal(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root reads any directory")
-	}
 	drive := realDir(t)
 	share := realDir(t)
-	locked := filepath.Join(share, "locked")
-	err := os.Mkdir(locked, 0o000)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
 	l, _, _ := launcher(t, "build", removable(drive), Volume{Path: share, Kind: Network, Proves: true})
+	l.ReadDir = refusing(share)
 
-	assert.Equal(t, ExitNotGranted, l.Probe([]string{drive, locked}))
+	assert.Equal(t, ExitNotGranted, l.Probe([]string{drive, share}))
 	recorded, err := os.ReadFile(l.Record)
 	require.NoError(t, err)
 	assert.Equal(t, sha("build")+"\nremovable\n", string(recorded))
+}
+
+// A grant turned off in System Settings makes macOS refuse the probe's read.
+// The record must not keep claiming it, or the check reports ok while every
+// job's read of that kind of drive fails.
+func TestARefusalWithdrawsTheGrantAnEarlierProbeRecorded(t *testing.T) {
+	drive := realDir(t)
+	share := realDir(t)
+	l, stdout, stderr := launcher(t, "build", removable(drive), Volume{Path: share, Kind: Network, Proves: true})
+	require.Equal(t, 0, l.Probe([]string{drive, share}))
+	assert.True(t, runs(t, l))
+
+	stdout.Reset()
+	l.ReadDir = refusing(drive)
+	assert.Equal(t, ExitNotGranted, l.Probe([]string{drive}))
+	recorded, err := os.ReadFile(l.Record)
+	require.NoError(t, err)
+	assert.Equal(t, sha("build")+"\nnetwork\n", string(recorded))
+	assert.Contains(t, stdout.String(), "no longer holds the grant for removable volumes")
+	assert.Contains(t, stderr.String(), "this build has no removable-volume grant")
+	assert.False(t, runs(t, l), "the jobs wait for the removable grant again")
 }
 
 func TestProbeMatchesALinkToADriveToTheDrive(t *testing.T) {
@@ -319,19 +352,23 @@ func TestProbeReportsWhatKeptItFromReading(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(unreadable, 0o755) })
 
 	tests := []struct {
-		name string
-		dirs []string
-		want int
+		name   string
+		dirs   []string
+		want   int
+		reason string
 	}{
-		{"refused", []string{unreadable}, ExitNotGranted},
-		{"missing", []string{filepath.Join(drive, "missing")}, ExitNoInput},
-		{"on no drive", []string{t.TempDir()}, ExitUsage},
-		{"beside a drive with its name as a prefix", []string{drive + "-other"}, ExitUsage},
+		{"refused by macOS", []string{drive}, ExitNotGranted, "this build has no removable-volume grant"},
+		{"kept out by its permissions", []string{unreadable}, ExitNoInput, "which no grant changes"},
+		{"missing", []string{filepath.Join(drive, "missing")}, ExitNoInput, "no such file or directory"},
+		{"on no drive", []string{t.TempDir()}, ExitUsage, "is on no mounted drive"},
+		{"beside a drive with its name as a prefix", []string{drive + "-other"}, ExitUsage, "is on no mounted drive"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			l, _, _ := launcher(t, "build", removable(drive))
+			l, _, stderr := launcher(t, "build", removable(drive))
+			l.ReadDir = refusing(drive)
 			assert.Equal(t, tt.want, l.Probe(tt.dirs))
+			assert.Contains(t, stderr.String(), tt.reason)
 			assert.NoFileExists(t, l.Record)
 		})
 	}

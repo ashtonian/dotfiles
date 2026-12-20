@@ -518,7 +518,11 @@ whether "drive-exec" may access files on a removable volume (and on a network
 volume, when one is mounted). Click Allow: the probe reads each drive, records
 the build's SHA-256 and the kinds granted in
 `~/.local/libexec/drive-exec/granted`, and the command prints `granted`. A
-kind read before a refusal of another stays granted. Only a physical drive or
+kind read before a refusal of another stays granted, and a kind macOS refuses
+(`Operation not permitted`) leaves the record, so its jobs wait for a grant
+instead of failing on every read. A directory whose own permissions keep you
+out (`Permission denied`) shows nothing about the grant: name one you can read.
+Only a physical drive or
 a network share can show a grant: macOS may not protect a disk image or a
 volume `diskutil` cannot classify, so reading one proves nothing, and grant
 leaves them out. They are covered once the removable-volume grant is. A probe

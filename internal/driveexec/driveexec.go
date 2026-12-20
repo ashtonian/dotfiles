@@ -111,6 +111,9 @@ type Launcher struct {
 	// Volumes returns the mounted volumes a job needs a grant for
 	// (MountedVolumes).
 	Volumes func() ([]Volume, error)
+	// ReadDir reads a directory the way a job does, the access macOS
+	// decides (ReadDir).
+	ReadDir func(dir string) error
 	Stdin   io.Reader
 	Stdout  io.Writer
 	Stderr  io.Writer
@@ -182,9 +185,10 @@ func (l Launcher) Run(args []string) int {
 
 // Probe reads each of dirs, which must be on mounted drives that can show a
 // grant (Volume.Proves), as this process and records this build as holding
-// the grant for the kinds it could read, also when a later one is refused. It
-// must run as the grant job's main program (GrantJob): the read is then the
-// job's own, macOS asks on the screen, and the read waits for the answer.
+// the grant for the kinds it could read, also when a later one is refused. A
+// kind macOS refuses is withdrawn from the record. It must run as the grant
+// job's main program (GrantJob): the read is then the job's own, macOS asks on
+// the screen, and the read waits for the answer.
 func (l Launcher) Probe(dirs []string) int {
 	if l.Job != GrantJob || l.Parent != launchdPID {
 		fmt.Fprintf(l.Stderr, "drive-exec: --probe runs only as the main program of the launchd job %s, which "+
@@ -204,7 +208,7 @@ func (l Launcher) Probe(dirs []string) int {
 		fmt.Fprintf(l.Stderr, "drive-exec: %v\n", err)
 		return ExitIOError
 	}
-	kinds, err := l.grantedKinds(build)
+	recorded, err := l.grantedKinds(build)
 	if err != nil {
 		fmt.Fprintf(l.Stderr, "drive-exec: %v\n", err)
 		return ExitIOError
@@ -212,6 +216,8 @@ func (l Launcher) Probe(dirs []string) int {
 
 	status := 0
 	var read []string
+	var readKinds []string
+	refused := ""
 	for _, dir := range dirs {
 		volume, found := volumeOf(dir, volumes)
 		if !found {
@@ -226,10 +232,19 @@ func (l Launcher) Probe(dirs []string) int {
 			status = ExitUsage
 			break
 		}
-		err = readDir(dir)
-		if errors.Is(err, fs.ErrPermission) {
+		err = l.ReadDir(dir)
+		// macOS refuses a read it decides against with EPERM. EACCES is the
+		// directory's own permissions, which no grant changes.
+		if errors.Is(err, syscall.EPERM) {
 			fmt.Fprintf(l.Stderr, "drive-exec: reading %s: %v; this build has no %s-volume grant\n", dir, err, volume.Kind)
+			refused = volume.Kind
 			status = ExitNotGranted
+			break
+		}
+		if errors.Is(err, syscall.EACCES) {
+			fmt.Fprintf(l.Stderr, "drive-exec: reading %s: %v; its permissions keep this user out, which no grant "+
+				"changes: name a directory on the drive that this user can read\n", dir, err)
+			status = ExitNoInput
 			break
 		}
 		if errors.Is(err, fs.ErrNotExist) {
@@ -242,25 +257,38 @@ func (l Launcher) Probe(dirs []string) int {
 			status = ExitIOError
 			break
 		}
-		kinds = append(kinds, volume.Kind)
+		readKinds = append(readKinds, volume.Kind)
 		read = append(read, dir)
 	}
-	if len(read) == 0 {
+
+	// What was read stays granted even when a later directory was refused. A
+	// kind macOS refuses is granted no longer, whatever an earlier probe read,
+	// so its jobs wait for a grant instead of failing on every read.
+	withdrawn := refused != "" && slices.Contains(recorded, refused) && !slices.Contains(readKinds, refused)
+	if len(read) == 0 && !withdrawn {
 		return status
 	}
-
-	// What was read stays granted even when a later directory was refused.
+	kinds := slices.Concat(recorded, readKinds)
+	if withdrawn {
+		kinds = slices.DeleteFunc(kinds, func(kind string) bool { return kind == refused })
+	}
 	slices.Sort(kinds)
 	kinds = slices.Compact(kinds)
-	record := build + "\n" + strings.Join(kinds, "\n") + "\n"
+	lines := append([]string{build}, kinds...)
+	record := strings.Join(lines, "\n") + "\n"
 	err = writeAtomically(l.Record, []byte(record))
 	if err != nil {
 		fmt.Fprintf(l.Stderr, "drive-exec: recording the grant: %v\n", err)
 		return ExitIOError
 	}
-	readList := strings.Join(read, ", ")
-	kindList := strings.Join(kinds, " and ")
-	fmt.Fprintf(l.Stdout, "drive-exec: read %s; build %s holds the grant for %s volumes\n", readList, build[:12], kindList)
+	if withdrawn {
+		fmt.Fprintf(l.Stdout, "drive-exec: build %s no longer holds the grant for %s volumes\n", build[:12], refused)
+	}
+	if len(read) > 0 {
+		readList := strings.Join(read, ", ")
+		kindList := strings.Join(kinds, " and ")
+		fmt.Fprintf(l.Stdout, "drive-exec: read %s; build %s holds the grant for %s volumes\n", readList, build[:12], kindList)
+	}
 	return status
 }
 
@@ -457,8 +485,8 @@ func resolved(path string) string {
 	}
 }
 
-// readDir opens dir and reads one entry: the access macOS decides.
-func readDir(dir string) error {
+// ReadDir opens dir and reads one entry: the access macOS decides.
+func ReadDir(dir string) error {
 	f, err := os.Open(dir)
 	if err != nil {
 		return err
