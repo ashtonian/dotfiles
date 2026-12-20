@@ -1,0 +1,793 @@
+#!/usr/bin/env -S python3 -I
+"""codex-update - keep the codex cask and the gptmore/gptmax app-server current
+
+usage:
+  codex-update             one run: upgrade the cask if Homebrew has a newer
+                           codex, then restart the app-server onto it
+  codex-update --status    print the installed and served versions and the
+                           active threads as JSON; changes nothing
+
+The com.ashtonian.codex-update LaunchAgent (feature agents.codex) runs it every
+5 minutes.
+
+Upgrade. At most once every CODEX_UPDATE_CHECK_SECONDS it reads the codex
+cask's version from Homebrew's API (a ~4 KB JSON document). When that is newer
+than the installed release it runs `brew update` and `brew upgrade --cask
+codex`, holding the dotfiles sync lock (logs/sync.flock) so no sync's `brew
+bundle` or `dotfiles apply`, and no weekly update, runs beside it, and keeps
+holding it through the release check below. A run that finds the lock held
+leaves the upgrade to the next run.
+
+Release check. Every run then hands the installed release, however it was
+installed (this run, the weekly update, Codex's own update prompt, a `brew
+upgrade` by hand), to bin/unquarantine: once it passes the check Gatekeeper
+makes (every program notarized and signed by OpenAI's Developer ID team), its
+quarantine flag is cleared, so no launchd job that runs codex (the app-server,
+bin/disk-hygiene, sync's github-mcp step) waits on a Gatekeeper dialog. A release with nothing flagged
+costs one directory scan. A release that fails is left flagged, logged as an
+error every run, and never restarted onto.
+
+Restart. The app-server (bin/codex-app-server, LaunchAgent
+com.ashtonian.codex-remote-control) runs a private copy of codex and keeps the
+release it started with. Each run asks it, on its own socket, which version it
+serves and which loaded threads are active (a turn running, or waiting on an
+approval or the user's input). When it serves another version than the
+installed cask, the run restarts it with `launchctl kickstart -k` once no
+thread is active; restarting cuts an active turn, while attached clients
+reconnect on their own. When threads are still active CODEX_UPDATE_FORCE_HOURS
+after the cask release was installed, the run restarts it anyway. After a
+restart it waits up to CODEX_UPDATE_RESTART_WAIT seconds for the new version
+to answer.
+
+Environment (all optional):
+  CODEX_UPDATE_RUN_TIMEOUT    seconds for a whole run, --status included
+                              (1800); each step's own timeout fits inside it
+  CODEX_UPDATE_CHECK_SECONDS  seconds between cask version checks (3600)
+  CODEX_UPDATE_FORCE_HOURS    hours after the install before a restart cuts
+                              active turns (24; 0 restarts at once)
+  CODEX_UPDATE_RESTART_WAIT   seconds to wait for the restarted server (120)
+  CODEX_UPDATE_TIMEOUT        seconds for the API request, each request to the
+                              server and its answer, and launchctl (30)
+  CODEX_UPDATE_VERIFY_TIMEOUT seconds for checking a flagged release (600)
+  CODEX_UPDATE_BREW_TIMEOUT   seconds for `brew update` and the upgrade
+                              together (900); with the release check after
+                              them, the most a run holds the sync lock
+  CODEX_UPDATE_API_URL        the cask's API document
+                              (https://formulae.brew.sh/api/cask/codex.json)
+  CODEX_UPDATE_STAMP          file whose mtime records the last check
+                              ($XDG_STATE_HOME/codex-update/checked, under
+                              ~/.local/state when XDG_STATE_HOME is unset)
+  HOMEBREW_PREFIX             (/opt/homebrew)
+  DOTFILES_DIR                the checkout whose logs/sync.flock it takes
+                              (the one this script is in)
+
+Logs go to stdout, one line per action or problem; a run with nothing to do
+writes nothing. The LaunchAgent sends them to
+~/Library/Logs/CodexHomebrew/update.log, which bin/disk-hygiene caps.
+
+Each command (brew, bin/unquarantine, launchctl) runs in a process group of its
+own. When its timeout passes, a signal (launchd stopping the job) stops the
+run, or the run reaches CODEX_UPDATE_RUN_TIMEOUT, the group gets TERM, and KILL
+10 seconds later, before the run gives the sync lock back, so nothing brew
+started outlives it. launchd starts no run of the job while one is running, so
+the run's own bound is what keeps a hung one (a server that answers each
+request just in time, one thread after another) from stopping every later run.
+
+Exit status: 0 nothing to do, done, deferred, or the server not answering; 1 a
+command failed (brew, launchctl, codex-app-server --print-endpoint), the
+installed release failed the check, or the restarted server did not come back
+on it; 2 usage or a bad setting; 69 codex is not the Homebrew cask; 124 the
+run reached CODEX_UPDATE_RUN_TIMEOUT; 128 plus the signal's number (143 for
+TERM) when a signal stopped the run.
+See docs/OPERATIONS.md, Codex service.
+"""
+import base64
+import dataclasses
+import fcntl
+import hashlib
+import json
+import os
+import re
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+SERVICE_LABEL = 'com.ashtonian.codex-remote-control'
+CLIENT_NAME = 'dotfiles-codex-update'
+DEFAULT_API_URL = 'https://formulae.brew.sh/api/cask/codex.json'
+# The cask's API document is ~4 KB; anything far larger is not it.
+API_MAX_BYTES = 1 << 20
+# The server announces 16 MiB as its largest message; thread metadata is small.
+WS_MAX_MESSAGE_BYTES = 16 << 20
+# Bound a server whose pagination never ends: by pages, since a page may be empty.
+MAX_LIST_PAGES = 1_000
+MAX_LOADED_THREADS = 10_000
+WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+# The server's user agent is "<originator>/<version> (<os>; <arch>) ...". The
+# originator is the name the first client to initialize this server process
+# gave, for every later client too, and may hold spaces or slashes.
+SERVER_VERSION = re.compile(r'^.*?/([0-9]+(?:\.[0-9]+)+\S*) \(', re.DOTALL)
+SCRIPT_DIR = Path(__file__).resolve().parent
+# Seconds a stopped command's process group has between TERM and KILL, as
+# lib_sh/deadline.sh gives a run's.
+STOP_GRACE_SECONDS = 10
+# SIGALRM is the run's own deadline (CODEX_UPDATE_RUN_TIMEOUT).
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGALRM)
+
+
+class UsageError(Exception):
+    pass
+
+
+class CommandFailed(Exception):
+    pass
+
+
+class ServerUnavailable(Exception):
+    """The server is not there, closed the connection or did not answer in time."""
+
+
+class RpcError(ValueError):
+    """The server answered a request with a JSON-RPC error."""
+
+
+class Stopped(BaseException):
+    """This run was told to stop. A BaseException, so that no handler meant for
+    a failed step catches it on its way out."""
+
+    def __init__(self, status, reason):
+        super().__init__(reason)
+        self.status = status
+        self.reason = reason
+
+
+@dataclasses.dataclass(frozen=True)
+class Config:
+    run_timeout: int
+    check_seconds: int
+    force_hours: float
+    restart_wait: int
+    timeout: int
+    verify_timeout: int
+    brew_timeout: int
+    api_url: str
+    stamp: Path
+    prefix: Path
+    lock_file: Path
+
+    @classmethod
+    def from_env(cls, env):
+        state = Path(env.get('XDG_STATE_HOME') or Path.home() / '.local/state')
+        dotfiles = Path(env.get('DOTFILES_DIR') or SCRIPT_DIR.parent)
+        config = cls(
+            run_timeout=whole_seconds(env, 'CODEX_UPDATE_RUN_TIMEOUT', 1800, minimum=1),
+            check_seconds=whole_seconds(env, 'CODEX_UPDATE_CHECK_SECONDS', 3600),
+            force_hours=hours(env, 'CODEX_UPDATE_FORCE_HOURS', 24),
+            restart_wait=whole_seconds(env, 'CODEX_UPDATE_RESTART_WAIT', 120),
+            timeout=whole_seconds(env, 'CODEX_UPDATE_TIMEOUT', 30, minimum=1),
+            verify_timeout=whole_seconds(env, 'CODEX_UPDATE_VERIFY_TIMEOUT', 600, minimum=1),
+            brew_timeout=whole_seconds(env, 'CODEX_UPDATE_BREW_TIMEOUT', 900, minimum=1),
+            api_url=env.get('CODEX_UPDATE_API_URL') or DEFAULT_API_URL,
+            stamp=Path(env.get('CODEX_UPDATE_STAMP') or state / 'codex-update/checked'),
+            prefix=Path(env.get('HOMEBREW_PREFIX') or '/opt/homebrew'),
+            lock_file=dotfiles / 'logs/sync.flock',
+        )
+        return config
+
+
+def whole_seconds(env, name, default, minimum=0):
+    raw = env.get(name)
+    if raw is None or raw == '':
+        return default
+    if not re.fullmatch(r'[0-9]+', raw) or int(raw) < minimum:
+        raise UsageError(f'{name} must be a whole number of seconds, at least {minimum}, not {raw!r}')
+    value = int(raw)
+    return value
+
+
+def hours(env, name, default):
+    raw = env.get(name)
+    if raw is None or raw == '':
+        return default
+    if not re.fullmatch(r'[0-9]+(\.[0-9]+)?', raw):
+        raise UsageError(f'{name} must be a number of hours, 0 or more, not {raw!r}')
+    value = float(raw)
+    return value
+
+
+def log(level, message, **fields):
+    stamp = time.strftime('%Y-%m-%d %H:%M:%S %Z')
+    attrs = ''.join(f' {key}={value}' for key, value in fields.items())
+    print(f'{stamp} {level} {message}{attrs}', flush=True)
+
+
+def local_time(epoch):
+    text = time.strftime('%Y-%m-%d %H:%M %Z', time.localtime(epoch))
+    return text
+
+
+# --- Commands -----------------------------------------------------------------
+
+def stop_on_signals():
+    """Make TERM, HUP and INT, and the run's deadline (SIGALRM, set by main),
+    raise Stopped, so the command running is stopped with its process group
+    before this process exits. launchd stops a job by signalling this process
+    alone, and each command runs in a group of its own."""
+    def stop(signum, frame):
+        # A second signal must not cut the first one's cleanup short.
+        for name in STOP_SIGNALS:
+            signal.signal(name, signal.SIG_IGN)
+        if signum == signal.SIGALRM:
+            raise Stopped(124, 'CODEX_UPDATE_RUN_TIMEOUT passed')
+        raise Stopped(128 + signum, signal.Signals(signum).name)
+
+    for signum in STOP_SIGNALS:
+        signal.signal(signum, stop)
+
+
+def run_command(command, timeout, env=None):
+    """COMMAND's CompletedProcess, with its output as text.
+
+    COMMAND runs in a session of its own, so that its whole process group, what
+    it started included, is stopped when TIMEOUT passes (TimeoutExpired) or this
+    run is stopped (Stopped). Stopping the command alone would leave brew's
+    children (git, curl) running after this run gives the sync lock back.
+    """
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, env=env, start_new_session=True) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except BaseException:
+            stop_group(process)
+            raise
+    done = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+    return done
+
+
+def stop_group(process):
+    """TERM PROCESS's process group, then KILL whatever of it is left
+    STOP_GRACE_SECONDS later, with no signal to this run in between."""
+    blocked = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+    try:
+        signal_group(process.pid, signal.SIGTERM)
+        deadline = time.monotonic() + STOP_GRACE_SECONDS
+        while time.monotonic() < deadline:
+            # Reap the leader once it exits: until then it is a member.
+            process.poll()
+            if not signal_group(process.pid, 0):
+                break
+            time.sleep(0.1)
+        signal_group(process.pid, signal.SIGKILL)
+        process.wait()
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
+
+
+def signal_group(pgid, signum):
+    """Whether the signal reached a live member of process group PGID. macOS
+    refuses (EPERM) a group left with only zombies, as one with only another
+    user's processes; neither has anything left to signal."""
+    try:
+        os.killpg(pgid, signum)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
+
+
+# --- The installed cask -------------------------------------------------------
+
+@dataclasses.dataclass(frozen=True)
+class Release:
+    version: str
+    path: Path
+    installed_at: float
+
+
+def installed_release(prefix):
+    """The cask release /opt/homebrew/bin/codex runs, or None."""
+    link = prefix / 'bin/codex'
+    try:
+        target = link.resolve(strict=True)
+    except OSError:
+        return None
+    caskroom = prefix.resolve() / 'Caskroom/codex'
+    release_dir = target.parent.parent
+    if target.name != 'codex' or target.parent.name != 'bin' or release_dir.parent != caskroom:
+        return None
+    info = release_dir.stat()
+    # The release directory is created by the install; its birth time is when.
+    installed_at = getattr(info, 'st_birthtime', info.st_mtime)
+    release = Release(version=release_dir.name, path=release_dir, installed_at=installed_at)
+    return release
+
+
+def version_key(version):
+    """0.177.3 -> (0, 177, 3); a stable release is dotted numbers."""
+    if not re.fullmatch(r'[0-9]+(\.[0-9]+)*', version):
+        raise ValueError(f'{version!r} is not a dotted release number')
+    key = tuple(int(part) for part in version.split('.'))
+    return key
+
+
+# --- Upgrading the cask -------------------------------------------------------
+
+def check_due(config):
+    try:
+        checked = config.stamp.stat().st_mtime
+    except FileNotFoundError:
+        return True
+    due = time.time() - checked >= config.check_seconds
+    return due
+
+
+def mark_checked(config):
+    config.stamp.parent.mkdir(parents=True, exist_ok=True)
+    config.stamp.touch()
+
+
+def cask_version(config):
+    request = urllib.request.Request(config.api_url, headers={'User-Agent': CLIENT_NAME})
+    with urllib.request.urlopen(request, timeout=config.timeout) as response:
+        body = response.read(API_MAX_BYTES + 1)
+    if len(body) > API_MAX_BYTES:
+        raise ValueError(f'{config.api_url} returned more than {API_MAX_BYTES} bytes')
+    document = json.loads(body)
+    if document.get('token') != 'codex' or not isinstance(document.get('version'), str):
+        raise ValueError(f'{config.api_url} is not the codex cask document')
+    if document.get('disabled') or document.get('deprecated'):
+        raise ValueError(f'Homebrew marks the codex cask deprecated or disabled ({config.api_url})')
+    version = document['version']
+    return version
+
+
+def take_sync_lock(config):
+    """The sync lock's descriptor, or None while a sync or update holds it.
+
+    The descriptor is not inheritable (PEP 446), so nothing brew starts keeps it.
+    """
+    config.lock_file.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(config.lock_file, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def run_brew(config, deadline, *args):
+    """Run brew ARGS in what is left of the upgrade's budget, which ends at
+    DEADLINE (time.monotonic). False on failure."""
+    env = dict(os.environ, HOMEBREW_NO_AUTO_UPDATE='1', HOMEBREW_NO_SUDO='1', HOMEBREW_NO_ENV_HINTS='1')
+    remaining = max(deadline - time.monotonic(), 0)
+    try:
+        done = run_command(['brew', *args], remaining, env=env)
+    except subprocess.TimeoutExpired:
+        log('ERROR', 'brew timed out; stopped it with what it started', command=' '.join(args),
+            seconds=config.brew_timeout)
+        return False
+    except OSError as err:
+        log('ERROR', 'running brew', command=' '.join(args), error=repr(str(err)))
+        return False
+    if done.returncode != 0:
+        tail = ' | '.join((done.stdout + done.stderr).strip().splitlines()[-5:])
+        log('ERROR', 'brew failed', command=' '.join(args), status=done.returncode, output=repr(tail))
+        return False
+    return True
+
+
+def available_upgrade(config, release):
+    """The newer release Homebrew's API names for the cask, when a check is due;
+    otherwise None."""
+    if not check_due(config):
+        return None
+    try:
+        latest = cask_version(config)
+    except (OSError, ValueError) as err:
+        # Retried at the next check, not every run, so an offline Mac logs this hourly.
+        mark_checked(config)
+        log('WARN', 'reading the codex cask version', url=config.api_url, error=repr(str(err)))
+        return None
+    try:
+        newer = version_key(latest) > version_key(release.version)
+    except ValueError as err:
+        mark_checked(config)
+        log('WARN', 'comparing codex versions', installed=release.version, available=latest,
+            error=repr(str(err)))
+        return None
+    if not newer:
+        mark_checked(config)
+        return None
+    return latest
+
+
+def upgrade(config, release, latest):
+    """Upgrade the cask from RELEASE to LATEST, holding the sync lock. False on failure."""
+    log('INFO', 'upgrading the codex cask', installed=release.version, available=latest)
+    mark_checked(config)
+    # One budget for both: with the release check after them, it bounds how
+    # long this run holds the sync lock, which the weekly update waits
+    # UPDATE_LOCK_WAIT (1800) seconds for.
+    deadline = time.monotonic() + config.brew_timeout
+    upgraded = (run_brew(config, deadline, 'update', '--quiet')
+                and run_brew(config, deadline, 'upgrade', '--cask', 'codex'))
+    return upgraded
+
+
+# --- Checking the installed release ---------------------------------------------
+
+def unquarantine(config, release):
+    """Clear RELEASE's quarantine flag once it passes bin/unquarantine. False if it fails."""
+    command = [str(SCRIPT_DIR / 'unquarantine'), 'codex', str(release.path)]
+    try:
+        done = run_command(command, config.verify_timeout)
+    except (OSError, subprocess.SubprocessError) as err:
+        log('ERROR', 'checking the installed codex', version=release.version, error=repr(str(err)))
+        return False
+    report = done.stderr.strip()
+    if done.returncode != 0:
+        log('ERROR', 'the installed codex failed the release check; the app-server stays on its release',
+            version=release.version, status=done.returncode, output=repr(report))
+        return False
+    if report:
+        log('INFO', 'cleared the quarantine flag from the installed codex', version=release.version)
+    return True
+
+
+# --- The app-server ------------------------------------------------------------
+
+class WebSocket:
+    """A JSON-RPC client for the app-server: RFC 6455 over its Unix socket."""
+
+    def __init__(self, path, timeout):
+        self.timeout = timeout
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.buffer = b''
+        self.next_id = 0
+        # Codex links the socket path it was given to a short one in /private/tmp:
+        # a sun_path holds 104 bytes, which a deep CODEX_HOME exceeds.
+        target = os.path.realpath(path)
+        try:
+            self.start_exchange()
+            self.sock.connect(target)
+            self.handshake()
+        except Exception:
+            self.sock.close()
+            raise
+
+    def close(self):
+        self.sock.close()
+
+    def start_exchange(self):
+        """Give the next request and its answer self.timeout in all.
+
+        A per-read timeout alone never ends a server that keeps sending
+        notifications without answering.
+        """
+        self.deadline = time.monotonic() + self.timeout
+        self.sock.settimeout(self.timeout)
+
+    def handshake(self):
+        key = base64.b64encode(os.urandom(16)).decode()
+        request = ('GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n'
+                   f'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n')
+        self.sock.sendall(request.encode())
+        while b'\r\n\r\n' not in self.buffer:
+            if len(self.buffer) > 65536:
+                raise ConnectionError('no end to the handshake response')
+            self.buffer += self.recv()
+        head, self.buffer = self.buffer.split(b'\r\n\r\n', 1)
+        lines = head.decode('latin-1').split('\r\n')
+        if not re.match(r'HTTP/1\.1 101\b', lines[0]):
+            raise ConnectionError(f'handshake refused: {lines[0]}')
+        expected = base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
+        headers = dict(line.split(':', 1) for line in lines[1:] if ':' in line)
+        accept = {name.strip().lower(): value.strip() for name, value in headers.items()}.get('sec-websocket-accept')
+        if accept != expected:
+            raise ConnectionError('handshake answered with the wrong Sec-WebSocket-Accept')
+
+    def recv(self):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise socket.timeout(f'no answer within {self.timeout} s')
+        self.sock.settimeout(remaining)
+        chunk = self.sock.recv(65536)
+        if not chunk:
+            raise ConnectionError('the server closed the connection')
+        return chunk
+
+    def read_exact(self, size):
+        while len(self.buffer) < size:
+            self.buffer += self.recv()
+        data, self.buffer = self.buffer[:size], self.buffer[size:]
+        return data
+
+    def send_frame(self, opcode, payload):
+        mask = os.urandom(4)
+        size = len(payload)
+        if size < 126:
+            header = struct.pack('!BB', 0x80 | opcode, 0x80 | size)
+        elif size < 65536:
+            header = struct.pack('!BBH', 0x80 | opcode, 0x80 | 126, size)
+        else:
+            header = struct.pack('!BBQ', 0x80 | opcode, 0x80 | 127, size)
+        masked = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
+        self.sock.sendall(header + mask + masked)
+
+    def read_message(self):
+        parts = []
+        total = 0
+        while True:
+            first, second = self.read_exact(2)
+            final = first & 0x80
+            opcode = first & 0x0F
+            size = second & 0x7F
+            if size == 126:
+                size = struct.unpack('!H', self.read_exact(2))[0]
+            elif size == 127:
+                size = struct.unpack('!Q', self.read_exact(8))[0]
+            if second & 0x80:
+                raise ConnectionError('the server sent a masked frame')
+            total += size
+            if total > WS_MAX_MESSAGE_BYTES:
+                raise ConnectionError(f'a message larger than {WS_MAX_MESSAGE_BYTES} bytes')
+            payload = self.read_exact(size)
+            if opcode == 0x8:
+                raise ConnectionError('the server closed the connection')
+            if opcode == 0x9:
+                self.send_frame(0xA, payload)
+                continue
+            if opcode == 0xA:
+                continue
+            parts.append(payload)
+            if final:
+                message = b''.join(parts).decode()
+                return message
+
+    def notify(self, method, params=None):
+        message = {'jsonrpc': '2.0', 'method': method}
+        if params is not None:
+            message['params'] = params
+        self.send_frame(0x1, json.dumps(message).encode())
+
+    def call(self, method, params):
+        """The result object of METHOD; RpcError when the server answers with an error."""
+        self.next_id += 1
+        request_id = self.next_id
+        request = {'jsonrpc': '2.0', 'id': request_id, 'method': method, 'params': params}
+        self.start_exchange()
+        self.send_frame(0x1, json.dumps(request).encode())
+        # Notifications and requests the server sends meanwhile are skipped.
+        while True:
+            message = json.loads(self.read_message())
+            if not isinstance(message, dict) or message.get('id') != request_id or 'method' in message:
+                continue
+            if 'error' in message:
+                raise RpcError(f'{method}: {message["error"]}')
+            result = message.get('result')
+            if not isinstance(result, dict):
+                raise ValueError(f'{method} answered {result!r}, not an object')
+            return result
+
+
+@dataclasses.dataclass(frozen=True)
+class ServerState:
+    version: str
+    loaded: int
+    active: int
+
+
+def server_endpoint(config):
+    command = [str(SCRIPT_DIR / 'codex-app-server'), '--print-endpoint']
+    try:
+        done = run_command(command, config.timeout)
+    except (OSError, subprocess.SubprocessError) as err:
+        raise CommandFailed(f'{command[0]} --print-endpoint: {err}') from err
+    if done.returncode != 0:
+        raise CommandFailed(f'{command[0]} --print-endpoint exited {done.returncode}: {done.stderr.strip()!r}')
+    endpoint = done.stdout.strip()
+    if not endpoint.startswith('unix://'):
+        raise CommandFailed(f'{command[0]} --print-endpoint printed {endpoint!r}, not a unix:// endpoint')
+    path = endpoint[len('unix://'):]
+    return path
+
+
+def loaded_threads(client):
+    thread_ids = []
+    cursor = None
+    for _ in range(MAX_LIST_PAGES):
+        page = client.call('thread/loaded/list', {'cursor': cursor})
+        data = page.get('data')
+        if not isinstance(data, list) or not all(isinstance(item, str) for item in data):
+            raise ValueError(f'thread/loaded/list answered data {data!r}, not a list of thread ids')
+        thread_ids += data
+        if len(thread_ids) > MAX_LOADED_THREADS:
+            raise ValueError(f'the server lists more than {MAX_LOADED_THREADS} loaded threads')
+        cursor = page.get('nextCursor')
+        if not cursor:
+            return thread_ids
+    raise ValueError(f'thread/loaded/list did not end within {MAX_LIST_PAGES} pages')
+
+
+def thread_is_active(client, thread_id):
+    read = client.call('thread/read', {'threadId': thread_id, 'includeTurns': False})
+    status = (read.get('thread') or {}).get('status') or {}
+    active = status.get('type') == 'active'
+    return active
+
+
+def server_state(path, timeout):
+    """The served version and thread counts.
+
+    ServerUnavailable when the server cannot be reached or does not answer in
+    time; ValueError (RpcError included) when its answers cannot be used.
+    """
+    try:
+        client = WebSocket(path, timeout)
+    except OSError as err:
+        raise ServerUnavailable(str(err)) from err
+    try:
+        hello = client.call('initialize', {'clientInfo': {'name': CLIENT_NAME, 'version': '1'}})
+        client.notify('initialized')
+        user_agent = hello.get('userAgent')
+        match = SERVER_VERSION.match(user_agent) if isinstance(user_agent, str) else None
+        if not match:
+            raise ValueError(f'no server version in the user agent {user_agent!r}')
+        version = match.group(1)
+        thread_ids = loaded_threads(client)
+        active = 0
+        unread = {}
+        for thread_id in thread_ids:
+            try:
+                is_active = thread_is_active(client, thread_id)
+            except RpcError as err:
+                unread[thread_id] = err
+                continue
+            if is_active:
+                active += 1
+        if unread:
+            # A thread that unloaded after the list cannot be read and is not
+            # active; one still loaded that cannot be read leaves the state unknown.
+            still_loaded = set(loaded_threads(client))
+            for thread_id, err in unread.items():
+                if thread_id in still_loaded:
+                    raise ValueError(f'thread {thread_id} is loaded but unreadable: {err}')
+    except (OSError, ConnectionError) as err:
+        raise ServerUnavailable(str(err)) from err
+    finally:
+        client.close()
+    state = ServerState(version=version, loaded=len(thread_ids), active=active)
+    return state
+
+
+def restart_service(config):
+    target = f'gui/{os.getuid()}/{SERVICE_LABEL}'
+    try:
+        done = run_command(['launchctl', 'kickstart', '-k', target], config.timeout)
+    except (OSError, subprocess.SubprocessError) as err:
+        log('ERROR', 'restarting the app-server', service=target, error=repr(str(err)))
+        return False
+    if done.returncode != 0:
+        log('ERROR', 'restarting the app-server', service=target, status=done.returncode,
+            output=repr((done.stdout + done.stderr).strip()))
+        return False
+    return True
+
+
+def wait_for_version(config, path, version):
+    deadline = time.monotonic() + config.restart_wait
+    last = None
+    while True:
+        try:
+            last = server_state(path, config.timeout).version
+        except (ServerUnavailable, ValueError):
+            last = None
+        if last == version:
+            return True
+        if time.monotonic() >= deadline:
+            log('ERROR', 'the restarted app-server is not serving the installed codex',
+                installed=version, serving=last or 'nothing', waited=config.restart_wait,
+                logs='~/Library/Logs/CodexHomebrew/remote-control.stderr.log')
+            return False
+        time.sleep(1)
+
+
+def roll_out(config, release):
+    """Restart the app-server onto RELEASE when the policy allows. False on failure."""
+    path = server_endpoint(config)
+    try:
+        state = server_state(path, config.timeout)
+    except ServerUnavailable as err:
+        log('WARN', 'the app-server is not answering', socket=path, error=repr(str(err)),
+            service=SERVICE_LABEL)
+        return True
+    except ValueError as err:
+        log('WARN', 'reading the app-server state', socket=path, error=repr(str(err)))
+        return True
+    if state.version == release.version:
+        return True
+    deadline = release.installed_at + config.force_hours * 3600
+    if state.active and time.time() < deadline:
+        log('INFO', 'deferring the app-server restart: threads are active', serving=state.version,
+            installed=release.version, active=state.active, forced_at=repr(local_time(deadline)))
+        return True
+    level = 'WARN' if state.active else 'INFO'
+    log(level, 'restarting the app-server onto the installed codex', serving=state.version,
+        installed=release.version, active=state.active, loaded=state.loaded)
+    if not restart_service(config):
+        return False
+    if not wait_for_version(config, path, release.version):
+        return False
+    log('INFO', 'the app-server serves the installed codex', version=release.version)
+    return True
+
+
+def status(config):
+    release = installed_release(config.prefix)
+    report = {'installed': release.version if release else None}
+    path = server_endpoint(config)
+    report['socket'] = path
+    try:
+        state = server_state(path, config.timeout)
+        report.update(serving=state.version, loaded_threads=state.loaded, active_threads=state.active)
+    except (ServerUnavailable, ValueError) as err:
+        report.update(serving=None, error=str(err))
+    if release:
+        report['forced_restart_after'] = local_time(release.installed_at + config.force_hours * 3600)
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+def main(argv):
+    if argv not in ([], ['--status']):
+        print(__doc__.split('\n\n', 2)[1], file=sys.stderr)
+        return 2
+    stop_on_signals()
+    try:
+        config = Config.from_env(os.environ)
+        signal.alarm(config.run_timeout)
+        if argv == ['--status']:
+            return status(config)
+        release = installed_release(config.prefix)
+        if release is None:
+            log('WARN', 'codex is not installed from the Homebrew cask', link=config.prefix / 'bin/codex')
+            return 69
+        ok = True
+        latest = available_upgrade(config, release)
+        lock = take_sync_lock(config) if latest else None
+        if latest and lock is None:
+            log('INFO', 'deferring the codex upgrade: a sync or update holds the sync lock',
+                installed=release.version, available=latest, lock=config.lock_file)
+        try:
+            if lock is not None:
+                ok = upgrade(config, release, latest)
+            # Whatever the upgrade did, check what is installed now. After an
+            # upgrade the sync lock stays held until the new release is
+            # cleared: the next sync runs codex under launchd (github-mcp).
+            release = installed_release(config.prefix) or release
+            verified = unquarantine(config, release)
+        finally:
+            if lock is not None:
+                os.close(lock)
+        if not verified:
+            return 1
+        ok = roll_out(config, release) and ok
+    except UsageError as err:
+        log('ERROR', 'bad setting', error=repr(str(err)))
+        return 2
+    except CommandFailed as err:
+        log('ERROR', 'finding the app-server socket', error=repr(str(err)))
+        return 1
+    except Stopped as stopped:
+        log('ERROR', 'stopped; ended what it had started', reason=repr(stopped.reason))
+        return stopped.status
+    return 0 if ok else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

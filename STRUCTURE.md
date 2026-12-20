@@ -66,7 +66,7 @@ A feature's `hooks/` holds the scripts its `[hooks]` and `[check]` tables name
 | `agents.agent-mcp` | dev | darwin, linux | `~/.config/agent-mcp`, `~/.local/bin/agent-mcp`, `~/.config/mise/conf.d/agent-mcp.toml` (mise pins of github-mcp-server and codebase-memory-mcp), the credential helpers in `~/.claude/mcp` (`github-headers.sh`, `context7-headers.sh`, `grafana.sh`) |
 | `agents.claude` | dev | all | `~/.claude/rules/claude-code.md`, `~/.claude/statusline-p10k.sh`, `~/.local/bin/claude-subagent-economics`; zshrc fragment: `claudemore`, `claudemax`, `claudefleet`, `claudeclean`; setting `claude.remote_control`; requires `agents.delegation` and `agents.rules`; sync installs Claude Code natively where it is on |
 | `agents.claude.theme` | dev | all | copies `~/.claude/themes/dracula.json`; Claude Code setting `theme` |
-| `agents.codex` | dev | darwin | `~/.codex/AGENTS.md` (a link to `generated/AGENTS.md`); `agent_rules` fragment `codex-rules.md`; LaunchAgent `com.ashtonian.codex-remote-control` (with the codex cask); setting `codex.remote_control`; zshrc fragment: `gptmore`, `gptmax`; requires `agents.delegation` and `agents.rules` |
+| `agents.codex` | dev | darwin | `~/.codex/AGENTS.md` (a link to `generated/AGENTS.md`); `agent_rules` fragment `codex-rules.md`; LaunchAgents `com.ashtonian.codex-remote-control` and `com.ashtonian.codex-update` (with the codex cask); setting `codex.remote_control`; zshrc fragment: `gptmore`, `gptmax`; requires `agents.delegation` and `agents.rules` |
 | `agents.claude.bash` | dev | darwin, linux | Root-owned `managed-settings.d/50-dotfiles.json` through `bin/dotfiles-agents` hooks (`sudo`): checked by every apply, installed by `dotfiles apply --sudo`, removed when off |
 | `agents.codex.bash` | dev | darwin, linux | Root-owned `/etc/codex/config.toml`, the same way |
 | `agents.rules` | dev (required) | all | `~/.claude/CLAUDE.md`; the first `agent_rules` fragment |
@@ -207,9 +207,11 @@ respect `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`.
 | [features/agents.codex/codex-rules.md](features/agents.codex/codex-rules.md) | Codex's own rules: the delegation policy, reading what Codex does not load (a shadowed CLAUDE.md, `@` imports, `.claude/rules`) itself, the shared skills; joined after every agent's rules into `~/.codex/AGENTS.md` |
 | [features/agents.rules/home/.claude/CLAUDE.md](features/agents.rules/home/.claude/CLAUDE.md) | The rules every coding agent follows: Claude Code's `~/.claude/CLAUDE.md` and the start of Codex's `~/.codex/AGENTS.md` |
 | [features/agents.claude/home/.claude/rules/claude-code.md](features/agents.claude/home/.claude/rules/claude-code.md) | Claude Code's own rules, which Codex doesn't get |
-| [bin/stable-exec](bin/stable-exec) | Refresh a verified Homebrew copy under `~/.local/libexec/<tool>-stable`, then execute it |
+| [bin/stable-exec](bin/stable-exec) | Refresh a verified Homebrew copy under `~/.local/libexec/<tool>-stable` (a cask's through `unquarantine`), then execute it |
+| [bin/unquarantine](bin/unquarantine) | Check a cask release as Gatekeeper does (every Mach-O file a notarized Developer ID program, of the team it lists for the tool), then clear its quarantine flag so no launchd job waits on a Gatekeeper dialog |
 | [features/macos.drive-access/bin/dotfiles-drive-access](features/macos.drive-access/bin/dotfiles-drive-access) | Build drive-exec when its sources change (`install`), say whether its jobs start (`check`, `--json` for the `macos.drive-access` check), raise and record its grants at the screen (`grant`) |
 | [bin/codex-app-server](bin/codex-app-server) | Call `stable-exec codex app-server` on its own socket, with `--remote-control` unless setting `codex.remote_control` is false; `--print-endpoint` prints it |
+| [bin/codex-update](bin/codex-update) | Hourly, upgrade the codex cask when Homebrew has a newer release (under the sync lock); every run, `unquarantine` the installed release, then restart the app-server onto it once no thread on it is active, or after `CODEX_UPDATE_FORCE_HOURS` (24); `--status` reports both versions |
 | [bin/opencode-server](bin/opencode-server) | Load local password, then call `stable-exec opencode serve` |
 | [features/agents.agent-mcp/home/.local/bin/agent-mcp](features/agents.agent-mcp/home/.local/bin/agent-mcp) | Start an MCP server by name with its pinned binary and flags, per harness (Claude Code, Codex) |
 | [bin/otel-agent](bin/otel-agent) | Enroll this Mac with its own gateway token and install the pinned OpenTelemetry Collector (contrib); `serve` forwards agent telemetry, and any `conf.d` fragment's pipelines, to the cluster gateway through disk queues; `converge` (run by sync), `status`, `ping` |
@@ -235,7 +237,8 @@ respect `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`.
 | ------- | -------------------- | ------ |
 | com.dotfiles.sync | Every 14,400 seconds and at load; runs `sync.sh` directly, not through a login shell, so the plist's PATH stands and Homebrew's bash is the job's one macOS privacy identity | `logs/sync.log`, `/tmp/dotfiles-sync.{out,err}` |
 | com.dotfiles.update | Friday 09:00 local time; runs `dotfiles-update.sh` directly, as the sync agent does | `logs/update.log`, `/tmp/dotfiles-update.{out,err}` |
-| com.ashtonian.codex-remote-control | Always on; default Unix socket; soft file limit 65,536 | `~/Library/Logs/CodexHomebrew/remote-control.{stdout,stderr}.log` |
+| com.ashtonian.codex-remote-control | Always on; its own Unix socket (`$CODEX_HOME/dotfiles-app-server.sock`); soft file limit 65,536 | `~/Library/Logs/CodexHomebrew/remote-control.{stdout,stderr}.log` |
+| com.ashtonian.codex-update | Every 300 seconds and at load, once the codex cask is installed | `~/Library/Logs/CodexHomebrew/update.{log,err}` |
 | com.ashtonian.opencode | Always on; HTTP server; default `127.0.0.1:4096` | `~/Library/Logs/opencode/server.{stdout,stderr}.log` |
 | com.ashtonian.otel-agent | Always on while enrolled (`otel-agent enroll`); OTLP `127.0.0.1:4318`/`4317` | `~/Library/Logs/otel-agent/collector.{stdout,stderr}.log` |
 | com.ashtonian.node-exporter, com.ashtonian.macmon | Always on once installed and otel-agent is enrolled; HTTP `127.0.0.1:9100`/`9101` (settings `host_metrics.*`) | `~/Library/Logs/host-metrics/{node-exporter,macmon}.{log,err}` |
