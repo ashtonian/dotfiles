@@ -4607,6 +4607,8 @@ class Delegation(unittest.TestCase):
     """The scout and reader subagents are one definition in two encodings."""
 
     HOME = FEATURES / 'agents.delegation/home'
+    # What a Claude subagent's file adds after the shared instructions.
+    STANDING = '\n## Standing rules\n'
 
     def test_codex_roles_match_the_claude_subagents(self):
         for name in ('scout', 'reader'):
@@ -4617,7 +4619,12 @@ class Delegation(unittest.TestCase):
                 self.assertEqual((claude['name'], role['name']), (name, name))
                 # Codex states a role's model in its description itself.
                 self.assertEqual(role['description'], re.sub(r' Runs on \w+\.$', '', json.loads(claude['description'])))
-                self.assertEqual(role['developer_instructions'].strip(), body.strip())
+                shared, _, own = body.partition(self.STANDING)
+                self.assertEqual(role['developer_instructions'].strip(), shared.strip())
+                # A Codex role reads AGENTS.md. The Claude subagent starts without the
+                # rules files and memory, so its file states the rules its role needs.
+                self.assertEqual(claude['omitClaudeMd'], 'true')
+                self.assertTrue(own.strip(), 'the rules it no longer inherits')
                 self.assertEqual(role['features'], {'apps': False, 'plugins': False})
                 self.assertTrue(role['model'] and role['model_reasoning_effort'])
 

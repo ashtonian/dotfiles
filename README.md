@@ -642,7 +642,13 @@ both harnesses the same two read-only subagents and the policy for using them:
 Claude Code loads user subagents in every session, a bare `claude` and
 `claude -p` included; Codex offers user roles to `spawn_agent` as its
 `agent_type` in every session. Each pair shares its description and
-instructions word for word, and the suite checks that they still do. A Codex
+instructions word for word, and the suite checks that they still do. The
+Claude Code subagents set `omitClaudeMd: true`: they start without CLAUDE.md,
+the `~/.claude/rules` files and auto-memory, which were most of what each of
+their requests carried (a test `scout`'s first request fell from about 31K
+tokens to under 4K), and state the few rules their role needs under
+`## Standing rules` after the shared instructions. A Codex role always reads
+`AGENTS.md`, so its file has no such section. A Codex
 role can only take capabilities away, not narrow the tool list, so the roles
 turn off apps and plugins and rely on their instructions to stay read-only;
 the Claude Code subagents' tool lists include Bash, so the same holds there.
