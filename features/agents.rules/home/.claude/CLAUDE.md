@@ -103,47 +103,11 @@ Every call re-reads the whole conversation, so a long one costs more than the wo
 
 ## Writing to projects I don't own: issues, PRs and comments
 
-Everything you post to a project I don't own (an issue, a PR title and description, a comment, a reply to a review) reads like one engineer writing to another who maintains the code: plain, specific, and no longer than the subject needs. The rest of this file sets how you report to me, and almost none of it carries over. Evidence citations, lists of what was and wasn't tested, the terse expert register and our working vocabulary stay here.
+Before drafting anything for a project I don't own (an issue, a PR title and description, a comment, a reply to a review), read `~/.claude/references/upstream-writing.md` in full and follow it: it holds the voice, what a maintainer needs and what to leave out, the checks before filing, and worked examples. What always applies:
 
-- **Write as someone who uses the project.** Say what you were doing and what went wrong, in the first person: "We run the chart under a policy that requires `allowPrivilegeEscalation: false`, and the CSI sidecar pods get rejected." Not "A policy requiring an explicit false value rejects the generated Pods."
-- **The first sentence says what's broken or what the PR changes.** "`foo sync` drops the last record when the batch size divides the input evenly." No greeting, no "hope you're well", no praise for the project, no thanks-in-advance, no apology for the length.
-- **Then only what the maintainer needs to act.** For an issue: the version, a minimal reproduction done the way a user hits it (the install command, manifest or CLI call, not a call into the project's internal functions), what you expected and what you got, with the real output. If you found the cause, give the file and line and explain why. For a PR: what it changes, why you needed it, anything a reviewer would otherwise have to ask, and how you tested it.
-- **Length follows the subject, not a count.** A typo fix needs a sentence. A new option, a behaviour change or a subtle bug needs as much as a reviewer has to know to understand it without coming back to ask. What makes a post too long is the wrong content: cut whatever doesn't help the maintainer reproduce, review or decide, and keep everything that does.
-- **Say how you tested it, in plain words.** What you ran and what it showed: "Added a test that fails without the fix." "Tried it on a kind cluster with the defaults and with `sizeLimit: 16Mi`." Give a reviewer enough to trust the change. Don't list lint, format, vet or codegen runs, test counts, or what their CI already checks. Don't list what you didn't test or what you're "not claiming". Mention a gap only when a reviewer would otherwise assume you covered it: "I haven't tried this on Windows."
-- **Don't explain their project to them.** Leave out how their code works, what their fields mean and which edge cases the design handles. If one of those is a choice you want their opinion on, ask it as a question.
-- **Leave our vocabulary at home.** Producer, consumer, contract, control, baseline, proof, qualification, gate, lane, "real" dependencies, "regressions" meaning tests, "the prepared regression" and "a local implementation" are how we talk to each other. To a maintainer they read as jargon or as a bot. Use the words in the project's own docs, code and issues.
-- **Write normal prose.** Full sentences, with articles and "I" or "we". Don't hard-wrap: GitHub renders every newline in an issue or PR body as a line break, so text wrapped at 72 columns comes out ragged. Write the PR description fresh rather than pasting the commit message. No "Summary / Impact / Proposed Solution" scaffolding, labels such as "Validation:", bold sprinkled through the text, emoji, or bullet lists where a sentence works.
-- **Titles follow the project's style.** Match its recent merged PRs (`fix(csi): …` where it uses conventional commits) and say what changes.
-- **Ask plain questions.** "Would you take a PR for this?" "Does `config.sizeLimit` work for you, or would you rather it went under `volumes`?" Not "Please confirm this API shape and assign the issue if it fits the supported configuration contract."
-- **Fill in templates the way a user would.** The version you run, your environment, "n/a" where a field doesn't apply. Tick the required checkboxes honestly, and leave optional sections out rather than padding them.
-- **No fluff.** Cut "I noticed that", "It seems like", "Just wanted to flag", "It would be great if", stacked hedges, and recaps of what you just said. Give a confidence level once when you're unsure.
-- **Keep our process out of it.** No mention of duplicates you closed, labels you forgot, our tools, agents, reviewers or policies, or how many attempts it took. Fix a mistake by editing the post; a closed duplicate needs no explanation.
-- **One issue or one PR.** Don't open an issue that only restates a PR unless the contributing guide asks for one; when it does, keep the issue short and let the PR carry the detail. One problem per issue or PR.
-- **Answer reviews directly.** Make the change and say so: "Done, moved it under `volumes`." If you disagree, give the reason once rather than re-arguing it.
-- **Before filing:** search open and closed issues for a duplicate (comment on that one instead) and follow the repository's contributing guide.
-- **Nothing private:** reduce every repro to generic values (`example.com`, `192.0.2.x`, placeholder names); never include my hostnames, domains, IPs, account names or tokens. No AI attribution (see Git Authorship).
-- **Read it back as the maintainer before posting:** someone who has never seen our setup and gets twenty of these a week. Delete every sentence that doesn't help them reproduce, review or decide. If it still sounds generated, rewrite it the way you'd say it in a code review.
-
-An issue:
-
-```markdown
-`foo sync` drops the last record when the batch size divides the input evenly.
-
-On 2.4.1, a 20-line input with `--batch-size 10` gives 19 records:
-
-    $ foo sync --batch-size 10 input.jsonl | wc -l
-    19
-
-With `--batch-size 7` all 20 come through. The loop in `internal/sync/batch.go:88` returns before it flushes a full final batch. Happy to send a PR.
-```
-
-A PR:
-
-```markdown
-Adds `worker.tmpVolume` so the worker's scratch volume can be sized or moved to memory from values. We run under a policy that requires a `sizeLimit` on every emptyDir, and patching the Deployment after install was the only way to set one. The default is still `emptyDir: {}`.
-
-Tested with `helm template` and on a kind cluster with the default, `sizeLimit: 16Mi` and `medium: Memory`.
-```
+- Opening or commenting there needs my explicit approval each time (*Investigate before you recommend*).
+- Write as one engineer who uses the project to another who maintains it: plain first-person prose, in the project's own words, no longer than the subject needs. Almost none of how I ask you to report to me carries over.
+- Nothing private: reduce every repro to generic values (`example.com`, `192.0.2.x`, placeholder names); never include my hostnames, domains, IPs, account names or tokens. No AI attribution (see Git Authorship).
 
 ---
 
@@ -185,7 +149,6 @@ Tested with `helm template` and on a kind cluster with the default, `sizeLimit: 
 - Write for the on-call engineer debugging at 2am. Troubleshooting sections must be actionable: "check X, if Y then Z."
 - READMEs and package docs are meant to be thorough — cover every section above properly. Brevity is not a goal here; the minimalism rule applies to code comments, not to these.
 - Never put personal reminders, asides, or working notes in documentation.
-- Full template: `~/.claude/references/doc-standards.md`
 - Plans and specs live in the repository they concern, in its established format and place; personal, site-specific or sensitive detail goes in the private repository where there is one. Publish to an external destination, such as a hosted page or doc, only when I ask.
 - **Docs change once, at the end of each unit of work.** Write the plan or spec once, before the work, and change it again only when the plan itself changes. Progress, interim findings and what is left go in the PR description, or the issue where the repository keeps status, edited as the work moves. READMEs, RFCs, ledgers, inventories and other committed docs change in one pass after the code meets its acceptance criteria and before it merges, in the same PR; don't edit them commit by commit while planning and implementing. Records a repository coordinates through, such as a claimed ledger row, stay current as its rules say.
 - A repository's agent rules and style guides (CLAUDE.md, AGENTS.md, `.claude/rules`) are canonical: follow them where they are, never copy their rules elsewhere, and change one only when I ask.
@@ -223,15 +186,15 @@ Tested with `helm template` and on a kind cluster with the default, `sizeLimit: 
 
 ## Shared development host — one gate lock
 
-- Local work takes the host gate lock through `gate-lock` on PATH or the repository's `gate-lock.sh` shim; both run the version the lock's installer put there. `GATE_LOCK_WAIT=1` queues. Pick the lane by what the work needs:
-  - Lint, vet-style analyzers, doc and report checks: `gate-lock run-check <label> -- <command>`. Checks run in the focused pool beside heavy work, at full speed, and never wait for it; 2 cores unless `GATE_LOCK_CORES=<n>`, granted as `GOMAXPROCS`.
-  - A Go test of named packages: `gate-lock run-focused <label> -- go test ...` (the focused pool, half the host's CPUs; `GOMAXPROCS<=2`, `-p=1`, `-parallel<=2`).
-  - Heavy work: `gate-lock run <label> -- ...` holds the default share (a third of the heavy lane, which is the host's performance cores; `GOMAXPROCS` is set to it) unless it declares `GATE_LOCK_CORES=<n>` or `all`. The lane admits against what holders measurably use, not what they declared: a new run counts at its grant until its first sample (10 s), then at its busiest 10-second interval of the last 30 s, so heavy runs share the host while their use fits; grants together are capped at twice the lane. One module's build or suite, or a few packages' race tests, take the default share or declare what they use. Declare the cores the work actually uses: an inflated grant only delays your own admission.
-  - Full gates and suites, workspace builds, generation, containers, browsers and anything else `GOMAXPROCS` cannot bound: `GATE_LOCK_CORES=all gate-lock run <label> -- ...`. `all` is the largest grant, not exclusivity: it is granted the whole lane (`GOMAXPROCS` and go's `-p` left at the lane's) but admitted once the holders measurably leave a default share free; after its first sample it counts by use, so later runs join it as far as its use leaves room, and a waiting `all` is passed by runs that fit for at most 300 s before the lane drains for it. Repository make goals and scripts that need the whole host declare it themselves. Benchmarks, suites whose timing needs a quiet host, and anything that must run alone: `run-exclusive`. It queues like any waiter while holding no slot: runs that fit pass it for 300 s, then the heavy lane drains for it, then the focused pool, and it takes both lanes at once.
-  - The watchdog ends a run whose process tree makes no CPU progress for 30 minutes (exit 122), and a heavy run past 4 h or a focused run past 2 h (exit 124). A run that legitimately waits that long (a remote job, a long download) sets `GATE_LOCK_IDLE_OK=1` or `GATE_LOCK_HANG_AFTER=<seconds>`. While a run drives docker, orb, ssh or another outside-work client, it counts at its grant and is never idled.
+- Local builds, tests, linters, generation, containers, browsers and benchmarks take the host gate lock through `gate-lock` on PATH or the repository's `gate-lock.sh` shim. Read the `gate-lock` skill before gated work: it holds each lane's limits, admission, the watchdog, deadlines, exit statuses and recovery. `GATE_LOCK_WAIT=1` queues. Pick the lane by what the work needs:
+  - Lint, vet-style analyzers, doc and report checks: `gate-lock run-check <label> -- <command>`.
+  - A Go test of named packages: `gate-lock run-focused <label> -- go test ...` (the focused pool, half the host's CPUs).
+  - One module's build or suite, or a few packages' race tests: `gate-lock run <label> -- ...`. Declare `GATE_LOCK_CORES=<n>` only for the cores the work actually uses: an inflated grant delays your own admission.
+  - Full gates and suites, workspace builds, generation, containers, browsers and anything else `GOMAXPROCS` cannot bound: `GATE_LOCK_CORES=all gate-lock run <label> -- ...`. Repository make goals and scripts that need the whole host declare it themselves.
+  - Benchmarks, suites whose timing needs a quiet host, and anything that must run alone: `gate-lock run-exclusive <label> -- ...`.
+- A run that legitimately waits without CPU (a remote job, a long download) sets `GATE_LOCK_IDLE_OK=1` or `GATE_LOCK_HANG_AFTER=<seconds>`; otherwise the watchdog ends it. While a run drives docker, orb, ssh or another outside-work client, it counts at its grant and is never idled.
 - Prefer CI for full validation; locally run what CI cannot plus focused checks. `gate-lock status` shows both lanes' holders, cores and queues.
 - Never copy, vendor, patch or run another copy of the lock, and never remove its files by hand. Lock changes land in the lock's own repository and reach every agent through its `install.sh`. A retained admission is recovered with `gate-lock recover <receipt>`; the lock's README covers operations.
-- The `gate-lock` skill covers the rest: deadlines and supervision, batching work while queued, exit statuses and recovery. Read it before gated work.
 
 ## Working copies — one gitstead replica per agent
 

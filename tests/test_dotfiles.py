@@ -2482,7 +2482,7 @@ else:
         for rel in ('.claude/agents/scout.md', '.claude/agents/reader.md', '.codex/agents/scout.toml',
                     '.codex/agents/reader.toml', '.config/agent-delegation/policy.md', '.claude/statusline-p10k.sh',
                     '.claude/mcp/github-headers.sh', '.local/bin/claude-subagent-economics',
-                    '.local/bin/agent-spend'):
+                    '.local/bin/agent-spend', '.claude/references/upstream-writing.md'):
             self.assertTrue((self.home / rel).is_symlink(), rel)
         launchers = 'claudemore claudemax' + (' gptmore gptmax' if sys.platform == 'darwin' else '')
         p = subprocess.run(['/bin/zsh', '-fc', f'source {self.home}/.config/dotfiles/generated/zshrc.zsh; whence -w {launchers}'],
@@ -4622,6 +4622,28 @@ class Delegation(unittest.TestCase):
                 self.assertTrue(role['model'] and role['model_reasoning_effort'])
 
 
+
+
+class AgentRules(unittest.TestCase):
+    """What every agent carries on every request has a bound."""
+
+    HOME = FEATURES / 'agents.rules/home/.claude'
+    # Bytes of CLAUDE.md, which every request sends (about 375 tokens per 1,000).
+    # A guide needed for only some work goes in references/ instead.
+    BUDGET = 50_000
+
+    def test_the_shared_rules_fit_their_budget(self):
+        size = len((self.HOME / 'CLAUDE.md').read_bytes())
+        self.assertLessEqual(size, self.BUDGET, f'CLAUDE.md is {size} bytes; move a guide to references/ or trim')
+
+    def test_the_rules_and_the_references_name_each_other(self):
+        rules = (self.HOME / 'CLAUDE.md').read_text()
+        linked = tomllib.loads((FEATURES / 'agents.rules/feature.toml').read_text())['provides']['link']
+        shipped = sorted(p.name for p in (self.HOME / 'references').glob('*.md'))
+        named = sorted(set(re.findall(r'`~/\.claude/references/([^`]+)`', rules)))
+        self.assertEqual(named, shipped, 'a rule names every reference, and only ones that exist')
+        for name in shipped:
+            self.assertIn(f'.claude/references/{name}', linked, 'apply links it into the home')
 
 
 class SubagentEconomics(Fixture):

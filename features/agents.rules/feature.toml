@@ -1,5 +1,5 @@
 id = "agents.rules"
-description = "The rules every coding agent follows: Claude Code reads them as ~/.claude/CLAUDE.md, Codex as the start of ~/.codex/AGENTS.md"
+description = "The rules every coding agent follows: Claude Code reads them as ~/.claude/CLAUDE.md, Codex as the start of ~/.codex/AGENTS.md. The guides they point at are in ~/.claude/references"
 category = "agents"
 
 # Where the stow package used to link it.
@@ -8,5 +8,10 @@ retire = [
 ]
 
 [provides]
-link = [".claude/CLAUDE.md"]
+link = [
+  ".claude/CLAUDE.md",
+  # Guides the rules tell an agent to read before one kind of work, so they
+  # are not carried on every request.
+  ".claude/references/upstream-writing.md",
+]
 agent_rules = "home/.claude/CLAUDE.md"

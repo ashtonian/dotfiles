@@ -577,6 +577,23 @@ Claude Code and Codex follow one set of rules, kept once:
 | An overlay's rules file, such as `~/.claude/rules/personal.md` | The overlay's `<context>.claude` | `~/.claude/rules/<context>.md` | After them, in feature order |
 | `features/agents.claude/home/.claude/rules/claude-code.md`, Claude Code's own | `agents.claude` | `~/.claude/rules/claude-code.md` | Not at all |
 
+Those files ride on every request of every session and of every subagent that
+takes them, so they hold what an agent needs all the time. A guide needed for
+only some work is a file under `features/agents.rules/home/.claude/references/`,
+linked to `~/.claude/references/` for both harnesses, and the rules keep a
+short section saying when to read it:
+
+| Reference | Read before | What stays in the rules |
+| --- | --- | --- |
+| `~/.claude/references/upstream-writing.md` | Drafting an issue, PR, comment or review reply for a project the user does not own | That each post needs approval, the voice in one line, nothing private, no AI attribution |
+
+The mechanics of the host gate lock are in its `gate-lock` skill, which the
+lock's own installer links for both harnesses; the rules keep which lane each
+kind of work takes and what never to do to the lock. The suite holds
+`CLAUDE.md` to 50,000 bytes (about 19K tokens, at 375 tokens per 1,000 bytes
+measured on first requests) and checks that every reference is linked and
+named by a rule. Raise the budget in the change that needs it.
+
 A feature hands its Markdown to Codex with `agent_rules`. `dotfiles apply`
 joins the enabled ones in feature order into `generated/AGENTS.md`, each after
 an HTML comment naming its feature. `agents.codex` links `~/.codex/AGENTS.md`
