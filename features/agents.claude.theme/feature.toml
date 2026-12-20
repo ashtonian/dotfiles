@@ -17,6 +17,8 @@ claude = "claude.toml"
 [hooks]
 apply = "hooks/apply"
 teardown = "hooks/teardown"
+# hooks/plugins.py ends its runs within these two timeouts (BUDGET_SECONDS).
+timeout = "5m"
 
 [check]
 script = "hooks/check"

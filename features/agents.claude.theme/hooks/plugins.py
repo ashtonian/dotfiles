@@ -7,9 +7,11 @@ turns it off while prismantis, which it depends on, is missing.
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 PIN = json.loads((Path(__file__).resolve().parent.parent / "plugins.json").read_text())
@@ -17,8 +19,10 @@ MARKETPLACE = PIN["marketplace"]
 SOURCE = PIN["source"]
 PLUGINS = {f"{name}@{MARKETPLACE}": plugin for name, plugin in PIN["plugins"].items()}
 SETTINGS = Path.home() / ".claude/settings.json"
-# The download included.
-TIMEOUT_SECONDS = 120
+# Each run, downloads included, ends before the engine's timeout for it in
+# ../feature.toml ([check] 1m, [hooks] 5m). The engine kills only this process,
+# so a claude that hangs has to be stopped here, or it outlives the run.
+BUDGET_SECONDS = {"check": 45, "apply": 270}
 
 
 def find_claude():
@@ -27,16 +31,37 @@ def find_claude():
     return shutil.which("claude", path=path)
 
 
-def run(claude, *args):
-    # The feature is for ~/.claude, whatever folder this shell's sessions use.
-    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
-    command = [claude, "plugin", *args]
-    result = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                            text=True, timeout=TIMEOUT_SECONDS)
-    if result.returncode != 0:
-        output = (result.stderr.strip() or result.stdout.strip())[-500:]
-        raise RuntimeError(f"claude {' '.join(command[1:3])}: exit {result.returncode}: {output}")
-    return result.stdout
+class Claude:
+    """`claude plugin`, within what is left of the run's budget."""
+
+    def __init__(self, path, budget_seconds):
+        self.path = path
+        self.budget_seconds = budget_seconds
+        self.deadline = time.monotonic() + budget_seconds
+        # The feature is for ~/.claude, whatever folder this shell's sessions use.
+        self.env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
+
+    def plugin(self, *args):
+        name = f"claude plugin {args[0]}"
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(f"{name}: not started, the run's {self.budget_seconds}s are spent")
+        # A session of its own, so a timeout also stops what it started, such as git.
+        with subprocess.Popen([self.path, "plugin", *args], env=self.env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                              start_new_session=True) as process:
+            try:
+                stdout, stderr = process.communicate(timeout=remaining)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                raise RuntimeError(f"{name}: no answer within the run's {self.budget_seconds}s") from None
+        if process.returncode != 0:
+            output = (stderr.strip() or stdout.strip())[-500:]
+            raise RuntimeError(f"{name}: exit {process.returncode}: {output}")
+        return stdout
 
 
 def read_settings():
@@ -54,7 +79,7 @@ def write_settings(settings):
 
 
 def find_installed(claude):
-    listed = json.loads(run(claude, "list", "--json"))
+    listed = json.loads(claude.plugin("list", "--json"))
     return {plugin["id"]: plugin for plugin in listed if plugin.get("scope") == "user"}
 
 
@@ -96,7 +121,7 @@ def register_marketplace(claude):
         # `marketplace remove` would take the plugins and their options with it.
         settings["extraKnownMarketplaces"][MARKETPLACE]["source"] = SOURCE
         write_settings(settings)
-    run(claude, "marketplace", "add", f"{SOURCE['repo']}#{SOURCE['ref']}")
+    claude.plugin("marketplace", "add", f"{SOURCE['repo']}#{SOURCE['ref']}")
 
 
 def apply(claude):
@@ -104,33 +129,34 @@ def apply(claude):
     for plugin_id, pin in PLUGINS.items():
         plugin = find_installed(claude).get(plugin_id)
         if plugin is not None and plugin["version"] != pin["version"]:
-            run(claude, "update", plugin_id)
+            claude.plugin("update", plugin_id)
         if plugin is not None and not plugin["enabled"]:
-            run(claude, "enable", plugin_id)
+            claude.plugin("enable", plugin_id)
         if plugin is None or changed_options(read_settings(), plugin_id):
             config = []
             for name, value in pin["options"].items():
                 text = value if isinstance(value, str) else json.dumps(value)
                 config += ["--config", f"{name}={text}"]
             # On an installed plugin this only saves the options.
-            run(claude, "install", plugin_id, *config)
+            claude.plugin("install", plugin_id, *config)
 
 
 def main():
-    claude = find_claude()
-    if sys.argv[1] == "apply":
-        if claude is not None:
-            apply(claude)
+    mode = sys.argv[1]
+    path = find_claude()
+    if mode == "apply":
+        if path is not None:
+            apply(Claude(path, BUDGET_SECONDS[mode]))
         return
-    if claude is None:
+    if path is None:
         state, detail = "ok", "Claude Code is not installed here"
     else:
-        state, detail = check(claude)
+        state, detail = check(Claude(path, BUDGET_SECONDS[mode]))
     print(json.dumps({"state": state, "detail": detail}))
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+    except (OSError, ValueError, RuntimeError) as error:
         sys.exit(f"agents.claude.theme: {error}")
