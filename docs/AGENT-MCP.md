@@ -30,6 +30,7 @@ gopls only in Go code.
 | --- | --- | --- | --- |
 | `AGENT_MCP_HOME` | environment | `~/.claude/mcp` | Install root of the pinned servers (`node/`, `bin/`, launchers). |
 | `AGENT_MCP_CONFIG` | environment | `~/.config/agent-mcp` | Holds `serena-claude-code.yml` (feature `agents.agent-mcp`). |
+| `HOMEBREW_PREFIX` | environment | `/opt/homebrew` | Its `bin`, `/usr/local/bin` and Linuxbrew's `bin` go ahead of `PATH` when the launcher looks up `mise` (github, codebase-memory) and `gh` (github), for desktop clients that start it without a login shell's `PATH`. |
 | serena | `agent-mcp` | `serena start-mcp-server --project-from-cwd --add-mode no-memories --enable-web-dashboard false --open-web-dashboard false --enable-gui-log-window false` | Serena 2.1.0 (`uv tool install -p 3.13 serena-agent==2.1.0`), REPL interface. No memories or onboarding, since they would duplicate AGENTS.md and CLAUDE.md. No dashboard, so there is no web server per session. |
 | | Claude | `--context ~/.config/agent-mcp/serena-claude-code.yml` | Upstream's claude-code context without its ban on Claude's Read and Edit, so LSP diagnostics after edits keep working. |
 | | Codex | `--context codex` | Upstream's Codex context. |

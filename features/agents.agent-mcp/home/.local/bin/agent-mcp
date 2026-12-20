@@ -23,8 +23,8 @@ set -eu
 
 mcp=${AGENT_MCP_HOME:-$HOME/.claude/mcp}
 config=${AGENT_MCP_CONFIG:-$HOME/.config/agent-mcp}
-# Desktop clients start servers without a login shell's PATH, which is where
-# mise and gh are found.
+# Desktop clients start servers without a login shell's PATH, so mise and gh
+# are looked up in Homebrew's prefixes as well.
 brew_path="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin"
 
 die() { # die <exit status> <message>
