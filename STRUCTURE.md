@@ -22,7 +22,8 @@ This file maps the checked-in implementation.
 ├── internal/atomicfile/     # Write beside, then rename into place
 ├── features/<id>/           # feature.toml, home/ (mirrors $HOME), fragments such as gitconfig, launchagents/, prefs files
 ├── profiles/                # Named feature sets: base, dev, desktop, server, work, studio
-├── .github/workflows/ci.yml # Engine tests on macOS and Ubuntu; shell suite on macOS
+├── .github/workflows/ci.yml # Engine tests on macOS and Ubuntu; shell suite on macOS; Finder checks on macOS 27
+├── .github/scripts/tested-merge.sh # Lets a push to master skip the jobs its tested pull request merge already passed
 ├── bin/                     # Executable entry points
 ├── lib_sh/                  # Libraries sourced by Zsh or config.sh
 ├── tests/test_dotfiles.py   # Regression suite
