@@ -1129,7 +1129,9 @@ python3 -B -m unittest discover -s tests -v
 The suite uses temporary files and mock external commands. Git operation guards
 use temporary clones. `RealFeatures` builds the engine with the installed Go and
 applies the repository's own features to temporary homes. `DotfilesAgents` checks
-the system configs and delegation hooks against a temporary system root. Engine unit tests:
+the system configs and delegation hooks against a temporary system root.
+`TestedMerge` runs CI's merge check against canned GitHub API answers and needs
+`jq`. Engine unit tests:
 `go test -race ./...`. Kernel-lock checks require macOS `lockf`; the agent
 dashboard checks require Node.js; OpenCode worker checks require Bun and the
 plugin dependencies OpenCode installs in `~/.config/opencode` (or a directory
@@ -1161,7 +1163,9 @@ previous tip, and the latest pull request run for its second parent came from
 this repository, passed every job on its first attempt, and tested a merge
 commit with the same tree and the same parents in the same order. That is a
 "Create a merge commit" merge made while `master` still points where the pull
-request run tested it. Every other push runs them all: single-parent pushes
+request run tested it. The push run's `merge` job
+([`tested-merge.sh`](.github/scripts/tested-merge.sh)) logs which run it reused,
+or why it runs everything. Every other push runs them all: single-parent pushes
 such as `auto: sync`, squash and rebase merges, merges made after `master`
 moved, and pushes whose pull request run is missing, failed, re-run or
 unreadable. Re-running a push run also runs them all. A pull request from a

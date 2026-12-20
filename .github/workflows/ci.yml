@@ -1,4 +1,6 @@
 name: ci
+# A pull request run's title names the merge commit it tested, for
+# tested-merge.sh to compare with the commit that lands on master.
 run-name: ${{ github.event_name == 'pull_request' && format('PR merge {0}', github.sha) || github.event.head_commit.message }}
 
 on:
@@ -11,8 +13,8 @@ permissions:
 
 jobs:
   merge:
-    # No name: the check is named by its id, which the evidence check below
-    # leaves out of the tested run's jobs as $GITHUB_JOB.
+    # No name: the check is named by its id, which tested-merge.sh leaves out
+    # of the tested run's jobs as $GITHUB_JOB.
     if: github.event_name == 'push' && github.run_attempt == '1'
     permissions:
       actions: read
@@ -22,33 +24,15 @@ jobs:
     outputs:
       covered: ${{ steps.check.outputs.covered }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
       - id: check
         env:
           GH_TOKEN: ${{ github.token }}
           BEFORE: ${{ github.event.before }}
-        shell: bash
-        run: |
-          # Run the suite unless this push landed exactly the tested pull request merge.
-          repo="repos/$GITHUB_REPOSITORY"
-          shape='[.tree.sha, [.parents[].sha]]'
-          merged=$(gh api "$repo/git/commits/$GITHUB_SHA" --jq "$shape") || exit 0
-          head=$(jq -er --arg base "$BEFORE" '.[1] | select(length == 2 and .[0] == $base) | .[1]' <<<"$merged") || exit 0
-          workflow=${GITHUB_WORKFLOW_REF%@*}
-          run=$(gh api "$repo/actions/workflows/${workflow##*/}/runs?event=pull_request&head_sha=$head&per_page=1" --jq '.workflow_runs[0]') || exit 0
-          tested=$(jq -er --arg repo "$GITHUB_REPOSITORY" --arg head "$head" '
-            select(.head_repository.full_name == $repo and .head_sha == $head and
-              .conclusion == "success" and .run_attempt == 1) |
-            .display_title | capture("^PR merge (?<sha>[0-9a-f]{40})$").sha' <<<"$run") || exit 0
-          candidate=$(gh api "$repo/git/commits/$tested" --jq "$shape") || exit 0
-          [[ "$candidate" == "$merged" ]] || exit 0
-          id=$(jq -er '.id' <<<"$run") || exit 0
-          # The tested tree holds this workflow file, so its run had the same jobs
-          # as this one: every job but this check must have passed, from a
-          # complete list.
-          gh api "$repo/actions/runs/$id/jobs?filter=latest&per_page=100" | jq -e --arg self "$GITHUB_JOB" '
-            .total_count == (.jobs | length) and
-            ([.jobs[] | select(.name != $self) | .conclusion] | length > 0 and all(. == "success"))' >/dev/null || exit 0
-          echo 'covered=true' >> "$GITHUB_OUTPUT"
+        run: .github/scripts/tested-merge.sh
 
   engine:
     # Pull requests from forks run nothing: CI here is for this repository's
