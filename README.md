@@ -108,7 +108,7 @@ under [Multi-Machine Setup](#multi-machine-setup) before relying on automatic sy
 | **Features** | What this machine's profiles enable, linked one file at a time; see [feature inventory](STRUCTURE.md#features) |
 | **Zinit** | Zsh plugin manager with deferred loading |
 | **Mackup** | Installed, but not run by sync; see [Mackup](#mackup-app-config-backup) |
-| **LaunchAgents** | Owned by `dotfiles apply`: sync every 4 hours, Friday updates, daily disk pruning, hourly Go build cache trim, the hourly Muxy server list, gpg-agent, and the Codex, OpenCode, agent dashboard and telemetry services once their setup exists ([list](docs/OPERATIONS.md#launchagents)) |
+| **LaunchAgents** | Owned by `dotfiles apply`: sync every 4 hours, Friday updates, daily disk pruning, hourly Go build cache trim, the hourly Muxy server list, gpg-agent, the Codex updater (every 5 minutes), and the Codex, OpenCode, agent dashboard and telemetry services once their setup exists ([list](docs/OPERATIONS.md#launchagents)) |
 
 ## Architecture
 
@@ -554,6 +554,17 @@ holds for that session only. The server and launchers use
 with the endpoint defined by `bin/codex-app-server --print-endpoint`.
 Codex reserves its default `unix://` socket for its own managed daemon and
 requires explicit feature flags to match that daemon's shared settings.
+
+The `com.ashtonian.codex-update` LaunchAgent (`bin/codex-update`) keeps the
+codex cask and that server on the newest release: it checks Homebrew hourly
+and upgrades the cask, clears the release's quarantine flag once it passes the
+notarization and publisher check Gatekeeper makes (so no launchd job waits on a
+Gatekeeper dialog), then restarts the server onto it once no session on it is
+running a turn or waiting on an approval or an answer, or 24 hours after the
+install regardless.
+Attached `gptmore` and `gptmax` clients reconnect on their own.
+`~/.dotfiles/bin/codex-update --status` shows the installed and served
+versions ([Codex service](docs/OPERATIONS.md#codex-service)).
 
 ### Agent rules
 
