@@ -19,6 +19,7 @@ In Claude Code they are subagent types for the Agent tool; in Codex, `agent_type
 
 - Ask the question; do not hand over your hypothesis. "Where is X validated?", not "Confirm X is validated in Y."
 - Name the exact files, directories or commands in scope.
+- In Claude Code, `scout` and `reader` start without CLAUDE.md, the rules files and memory. Put in the brief any convention, flag or caveat the task depends on, such as a required context flag or a gitignored path.
 
 ## Subagents that write code
 

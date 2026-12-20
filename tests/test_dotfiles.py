@@ -2482,7 +2482,7 @@ else:
         for rel in ('.claude/agents/scout.md', '.claude/agents/reader.md', '.codex/agents/scout.toml',
                     '.codex/agents/reader.toml', '.config/agent-delegation/policy.md', '.claude/statusline-p10k.sh',
                     '.claude/mcp/github-headers.sh', '.local/bin/claude-subagent-economics',
-                    '.local/bin/agent-spend'):
+                    '.local/bin/agent-spend', '.claude/references/upstream-writing.md'):
             self.assertTrue((self.home / rel).is_symlink(), rel)
         launchers = 'claudemore claudemax' + (' gptmore gptmax' if sys.platform == 'darwin' else '')
         p = subprocess.run(['/bin/zsh', '-fc', f'source {self.home}/.config/dotfiles/generated/zshrc.zsh; whence -w {launchers}'],
@@ -3826,7 +3826,8 @@ class ClaudeLaunchers(Fixture):
         self.out.mkdir()
         self.cli('claude', f'printf "%s\\n" "$@" > {self.out}/argv\nenv > {self.out}/env')
         self.env.update(HOME=str(self.home))
-        for name in ('CLAUDE_CONNECTORS', 'ENABLE_CLAUDEAI_MCP_SERVERS'):
+        for name in ('CLAUDE_CONNECTORS', 'ENABLE_CLAUDEAI_MCP_SERVERS', 'CLAUDE_ARTIFACTS',
+                     'CLAUDE_CODE_DISABLE_ARTIFACT', 'CLAUDE_WAKEUPS'):
             self.env.pop(name, None)
 
     def launch(self, launcher, *args, **env):
@@ -3851,6 +3852,29 @@ class ClaudeLaunchers(Fixture):
     def test_connectors_are_opt_in_per_launch(self):
         _, _, env = self.launch('claudemore', CLAUDE_CONNECTORS='1')
         self.assertNotIn('ENABLE_CLAUDEAI_MCP_SERVERS', env)
+        _, _, env = self.launch('claudemore', CLAUDE_CONNECTORS='1', ENABLE_CLAUDEAI_MCP_SERVERS='false')
+        self.assertNotIn('ENABLE_CLAUDEAI_MCP_SERVERS', env, 'also from a shell under a session without them')
+
+    def test_artifacts_are_opt_in_per_launch(self):
+        for launcher in ('claudemore', 'claudemax'):
+            _, _, env = self.launch(launcher)
+            self.assertEqual(env.get('CLAUDE_CODE_DISABLE_ARTIFACT'), '1', launcher)
+        _, _, env = self.launch('claudemore', CLAUDE_ARTIFACTS='1')
+        self.assertNotIn('CLAUDE_CODE_DISABLE_ARTIFACT', env)
+        _, _, env = self.launch('claudemore', CLAUDE_ARTIFACTS='1', CLAUDE_CODE_DISABLE_ARTIFACT='1')
+        self.assertNotIn('CLAUDE_CODE_DISABLE_ARTIFACT', env, 'also from a shell under a session without them')
+        shared = tomllib.loads((FEATURES / 'agents.claude/claude.toml').read_text())
+        self.assertNotIn('enableArtifact', shared, 'false in settings.json could not be opted out of per launch')
+
+    def test_self_paced_loops_are_opt_in_per_launch(self):
+        for launcher in ('claudemore', 'claudemax'):
+            _, argv, _ = self.launch(launcher, 'a prompt')
+            at = argv.index('--disallowedTools')
+            self.assertEqual(argv[at + 1], 'ScheduleWakeup', launcher)
+            self.assertTrue(argv[at + 2].startswith('--'), 'the flag takes a list, so another flag ends it')
+            self.assertEqual(argv[-1], 'a prompt', 'arguments still pass through last')
+        _, argv, _ = self.launch('claudemore', CLAUDE_WAKEUPS='1')
+        self.assertNotIn('--disallowedTools', argv)
 
     def test_sessions_compact_at_the_shared_window(self):
         shared = tomllib.loads((FEATURES / 'agents.claude/claude.toml').read_text())
@@ -4607,6 +4631,8 @@ class Delegation(unittest.TestCase):
     """The scout and reader subagents are one definition in two encodings."""
 
     HOME = FEATURES / 'agents.delegation/home'
+    # What a Claude subagent's file adds after the shared instructions.
+    STANDING = '\n## Standing rules\n'
 
     def test_codex_roles_match_the_claude_subagents(self):
         for name in ('scout', 'reader'):
@@ -4617,11 +4643,38 @@ class Delegation(unittest.TestCase):
                 self.assertEqual((claude['name'], role['name']), (name, name))
                 # Codex states a role's model in its description itself.
                 self.assertEqual(role['description'], re.sub(r' Runs on \w+\.$', '', json.loads(claude['description'])))
-                self.assertEqual(role['developer_instructions'].strip(), body.strip())
+                shared, _, own = body.partition(self.STANDING)
+                self.assertEqual(role['developer_instructions'].strip(), shared.strip())
+                # A Codex role reads AGENTS.md. The Claude subagent starts without the
+                # rules files and memory, so its file states the rules its role needs.
+                self.assertEqual(claude['omitClaudeMd'], 'true')
+                self.assertTrue(own.strip(), 'the rules it no longer inherits')
                 self.assertEqual(role['features'], {'apps': False, 'plugins': False})
                 self.assertTrue(role['model'] and role['model_reasoning_effort'])
 
 
+
+
+class AgentRules(unittest.TestCase):
+    """What every agent carries on every request has a bound."""
+
+    HOME = FEATURES / 'agents.rules/home/.claude'
+    # Bytes of CLAUDE.md, which every request sends (about 375 tokens per 1,000).
+    # A guide needed for only some work goes in references/ instead.
+    BUDGET = 50_000
+
+    def test_the_shared_rules_fit_their_budget(self):
+        size = len((self.HOME / 'CLAUDE.md').read_bytes())
+        self.assertLessEqual(size, self.BUDGET, f'CLAUDE.md is {size} bytes; move a guide to references/ or trim')
+
+    def test_the_rules_and_the_references_name_each_other(self):
+        rules = (self.HOME / 'CLAUDE.md').read_text()
+        linked = tomllib.loads((FEATURES / 'agents.rules/feature.toml').read_text())['provides']['link']
+        shipped = sorted(p.name for p in (self.HOME / 'references').glob('*.md'))
+        named = sorted(set(re.findall(r'`~/\.claude/references/([^`]+)`', rules)))
+        self.assertEqual(named, shipped, 'a rule names every reference, and only ones that exist')
+        for name in shipped:
+            self.assertIn(f'.claude/references/{name}', linked, 'apply links it into the home')
 
 
 class SubagentEconomics(Fixture):

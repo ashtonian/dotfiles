@@ -527,7 +527,7 @@ leftover cask: `brew uninstall --cask claude-code`.
 | --------- | ------- | -------- | ---------- |
 | `gptmore [args...]` | GPT-6.1 Sol | `xhigh` | Connects to the local remote-control server in the current directory (`-C "$PWD"`; without it the session runs in the server's `~`) and skips Codex approvals and sandboxing. Leaves out the ChatGPT connectors (`--disable apps`) unless the launch sets `CODEX_CONNECTORS=1`. The server gives the session the delegation policy |
 | `gptmax [args...]` | GPT-6 Astra | `max` | Same, with Astra |
-| `claudemore [args...]` | `opus[1m]` | `xhigh` | Names the session, enables Remote Control, skips Claude permission checks, and compacts near 300K tokens (`--autocompact 335000`). Leaves out the claude.ai connectors (`ENABLE_CLAUDEAI_MCP_SERVERS=false`) unless the launch sets `CLAUDE_CONNECTORS=1`, and appends the delegation policy (`--append-system-prompt-file ~/.config/agent-delegation/policy.md`). Started on a drive under `/Volumes`, the session keeps its scratch and its commands' caches on that drive (`CLAUDE_CODE_TMPDIR`, `DOTFILES_CACHE_HOME`; docs/OPERATIONS.md) |
+| `claudemore [args...]` | `opus[1m]` | `xhigh` | Names the session, enables Remote Control, skips Claude permission checks, and compacts near 300K tokens (`--autocompact 335000`). Leaves out the claude.ai connectors (`ENABLE_CLAUDEAI_MCP_SERVERS=false`) unless the launch sets `CLAUDE_CONNECTORS=1`, artifacts (`CLAUDE_CODE_DISABLE_ARTIFACT=1`) unless it sets `CLAUDE_ARTIFACTS=1`, and the `ScheduleWakeup` tool (`--disallowedTools`) unless it sets `CLAUDE_WAKEUPS=1`. Started on a drive under `/Volumes`, the session keeps its scratch and its commands' caches on that drive (`CLAUDE_CODE_TMPDIR`, `DOTFILES_CACHE_HOME`; docs/OPERATIONS.md) |
 | `claudemax [args...]` | `fable[1m]` | `xhigh` | Same behavior with the Fable alias |
 
 Started in a gitstead workspace's folder or one of its replicas, each launcher
@@ -547,7 +547,21 @@ not appropriate.
 Every session these launchers start bypasses permissions, so connector content
 (mail, calendar, Drive, Docs, and for ChatGPT also GitHub) stays out of it by
 default. `CLAUDE_CONNECTORS=1 claudemore` brings the claude.ai connectors back
-for that one launch, and `CODEX_CONNECTORS=1 gptmore` the ChatGPT apps. Codex
+for that one launch, and `CODEX_CONNECTORS=1 gptmore` the ChatGPT apps.
+Artifacts (pages Claude Code publishes to claude.ai) are off in these sessions
+too: their tools and instructions are about 8K tokens on every request of a
+session and of most of its subagents, and publishing sends content to a hosted
+service. The launchers set `CLAUDE_CODE_DISABLE_ARTIFACT=1`, and
+`CLAUDE_ARTIFACTS=1 claudemore` leaves it out for that one launch. The switch
+is the launcher's and not `enableArtifact = false` in `settings.json`, because
+once any settings file says that, no flag or later file turns artifacts back
+on. A `permissions.deny` rule for the artifact MCP tools is worse than nothing:
+Claude Code then falls back to a built-in `Artifact` tool twice their size.
+The launchers also pass `--disallowedTools ScheduleWakeup`: that tool only
+paces a `/loop` given no interval, and its description is about 1.6K tokens on
+every request. `CLAUDE_WAKEUPS=1 claudemore` keeps it for a launch that will
+run one; `/loop` with an interval does not need it. A plain `claude` gets
+neither change. Codex
 receives `--disable apps` from an attached client as a thread setting, so it
 holds for that session only. The server and launchers use
 `$CODEX_HOME/dotfiles-app-server.sock` (`CODEX_HOME` defaults to `~/.codex`),
@@ -576,6 +590,23 @@ Claude Code and Codex follow one set of rules, kept once:
 | `features/agents.codex/codex-rules.md`, Codex's own | `agents.codex` | Not at all | Second |
 | An overlay's rules file, such as `~/.claude/rules/personal.md` | The overlay's `<context>.claude` | `~/.claude/rules/<context>.md` | After them, in feature order |
 | `features/agents.claude/home/.claude/rules/claude-code.md`, Claude Code's own | `agents.claude` | `~/.claude/rules/claude-code.md` | Not at all |
+
+Those files ride on every request of every session and of every subagent that
+takes them, so they hold what an agent needs all the time. A guide needed for
+only some work is a file under `features/agents.rules/home/.claude/references/`,
+linked to `~/.claude/references/` for both harnesses, and the rules keep a
+short section saying when to read it:
+
+| Reference | Read before | What stays in the rules |
+| --- | --- | --- |
+| `~/.claude/references/upstream-writing.md` | Drafting an issue, PR, comment or review reply for a project the user does not own | That each post needs approval, the voice in one line, nothing private, no AI attribution |
+
+The mechanics of the host gate lock are in its `gate-lock` skill, which the
+lock's own installer links for both harnesses; the rules keep which lane each
+kind of work takes and what never to do to the lock. The suite holds
+`CLAUDE.md` to 50,000 bytes (about 19K tokens, at 375 tokens per 1,000 bytes
+measured on first requests) and checks that every reference is linked and
+named by a rule. Raise the budget in the change that needs it.
 
 A feature hands its Markdown to Codex with `agent_rules`. `dotfiles apply`
 joins the enabled ones in feature order into `generated/AGENTS.md`, each after
@@ -625,7 +656,13 @@ both harnesses the same two read-only subagents and the policy for using them:
 Claude Code loads user subagents in every session, a bare `claude` and
 `claude -p` included; Codex offers user roles to `spawn_agent` as its
 `agent_type` in every session. Each pair shares its description and
-instructions word for word, and the suite checks that they still do. A Codex
+instructions word for word, and the suite checks that they still do. The
+Claude Code subagents set `omitClaudeMd: true`: they start without CLAUDE.md,
+the `~/.claude/rules` files and auto-memory, which were most of what each of
+their requests carried (a test `scout`'s first request fell from about 31K
+tokens to under 4K), and state the few rules their role needs under
+`## Standing rules` after the shared instructions. A Codex role always reads
+`AGENTS.md`, so its file has no such section. A Codex
 role can only take capabilities away, not narrow the tool list, so the roles
 turn off apps and plugins and rely on their instructions to stay read-only;
 the Claude Code subagents' tool lists include Bash, so the same holds there.
@@ -678,7 +715,7 @@ shares ([features/agents.claude/claude.toml](features/agents.claude/claude.toml)
 | `maxProseWidth` | `100` | Prose wraps at 100 columns; tables and code keep the full width |
 | `skipDangerousModePermissionPrompt` | `true` | The launchers start in bypass mode |
 | `agentPushNotifEnabled` | `true` | Push notifications for agent sessions |
-| `skillOverrides` | `name-only` for each claude.ai skill (`anthropic-skills:*`) | Their descriptions, about 4K tokens, would ride on every request; listed by name, they stay invocable |
+| `skillOverrides` | `name-only` for each claude.ai skill (`anthropic-skills:*`) and for `code-review` | Their descriptions, about 5K tokens, would ride on every request; listed by name, they stay invocable. `/code-review` is started by typing it |
 
 Hooks, `env`, permissions, plugins and MCP approvals stay each machine's own:
 they name what that machine runs (the agent dashboard, iTerm, telemetry). A
