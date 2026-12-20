@@ -46,22 +46,31 @@ class Claude:
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise RuntimeError(f"{name}: not started, the run's {self.budget_seconds}s are spent")
-        # A session of its own, so a timeout also stops what it started, such as git.
+        # A session of its own, so stopping it also stops what it started, such as git.
         with subprocess.Popen([self.path, "plugin", *args], env=self.env, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                               start_new_session=True) as process:
             try:
                 stdout, stderr = process.communicate(timeout=remaining)
             except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                stop(process)
                 raise RuntimeError(f"{name}: no answer within the run's {self.budget_seconds}s") from None
+            except BaseException:
+                # A terminal's Ctrl-C reaches this process, not claude's session.
+                stop(process)
+                raise
         if process.returncode != 0:
             output = (stderr.strip() or stdout.strip())[-500:]
             raise RuntimeError(f"{name}: exit {process.returncode}: {output}")
         return stdout
+
+
+def stop(process):
+    """Kill process and the process group it leads."""
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
 
 
 def read_settings():
