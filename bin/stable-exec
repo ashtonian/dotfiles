@@ -18,7 +18,16 @@
 # (OrbStack sat nine hours on one). The copy here keeps one path, and releases
 # signed by the same Developer ID keep matching the one grant.
 #
-# EXIT STATUS: 69 (EX_UNAVAILABLE) when <tool> is not a Homebrew release.
+# The copy is refreshed when it differs from the Homebrew release, or still
+# carries a quarantine flag, and is replaced whole only after it passes
+# `codesign --verify --strict` of <tool> and bin/unquarantine, which checks a
+# quarantined (cask) release the way Gatekeeper does and clears the flag from
+# the copy. Left on, the flag makes a program launchd starts wait on a
+# Gatekeeper dialog.
+#
+# EXIT STATUS: 69 (EX_UNAVAILABLE) when <tool> is not a Homebrew release; 77
+# (EX_NOPERM) when a quarantined release fails bin/unquarantine's check; 75
+# (EX_TEMPFAIL) when it changed during that check (launchd's next start retries).
 set -euo pipefail
 zmodload zsh/system
 
@@ -40,22 +49,39 @@ if [[ $src != $prefix/(Cellar|Caskroom)/*/* || ! -x $src/bin/$tool ]]; then
 	exit 69
 fi
 
+quarantined() {
+	xattr -p com.apple.quarantine $1 >/dev/null 2>&1
+}
+
 mkdir -p ${stable:h}
 # One swap at a time: KeepAlive restarts and manual runs can overlap. zsystem
 # flock opens the file without creating it.
 : >> $stable.lock
 zsystem flock -t 60 -f lock_fd $stable.lock
-if [[ ! -x $stable/bin/$tool ]] || ! cmp -s $src/bin/$tool $stable/bin/$tool; then
-	tmp=$stable.new.$$
+if [[ ! -x $stable/bin/$tool ]] || ! cmp -s $src/bin/$tool $stable/bin/$tool || quarantined $stable/bin/$tool; then
+	# One name, as the lock allows only one refresh: whatever is there was left
+	# by a refresh that was killed.
+	tmp=$stable.new
 	trap 'rm -rf -- $tmp' EXIT
-	rm -rf -- $tmp
+	# zsh runs no EXIT trap when a signal ends it.
+	trap 'rm -rf -- $tmp; exit 129' HUP
+	trap 'rm -rf -- $tmp; exit 130' INT
+	trap 'rm -rf -- $tmp; exit 143' TERM
+	rm -rf -- $stable.new*(N)
 	cp -Rc $src $tmp # an APFS clone: same volume, no data copied
 	codesign --verify --strict $tmp/bin/$tool
+	rc=0
+	${0:A:h}/unquarantine $tool $tmp || rc=$?
+	if (( rc != 0 )); then
+		print -u2 "stable-exec: $src failed the check above; not running it"
+		rm -rf -- $tmp
+		exit $rc
+	fi
 	rm -rf -- $stable.old
 	[[ -e $stable ]] && mv $stable $stable.old
 	mv $tmp $stable
 	rm -rf -- $stable.old
-	trap - EXIT
+	trap - EXIT HUP INT TERM
 fi
 zsystem flock -u $lock_fd
 

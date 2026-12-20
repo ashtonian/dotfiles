@@ -2845,8 +2845,68 @@ class Install(Fixture):
         self.assertNotIn('sync.sh', self.audit.read_text() if self.audit.exists() else '')
 
 
+class CaskFlags:
+    """Quarantine flags and code signatures as a cask release carries them."""
+
+    # Flagged user-approved (0x40), so a copy left quarantined by a regression
+    # runs without raising a Gatekeeper dialog on the Mac running the suite.
+    QUARANTINE = '01c1;6b1ceea1;Fixture;00000000-0000-0000-0000-000000000000'
+
+    # codesign as it checks a requirement: each file's signature is a line of
+    # properties under signatures/. Like codesign, --check-notarization alone
+    # fails nothing; only the clauses the requirement names do. Without -R it
+    # exits DOTFILES_TEST_CODESIGN; with -R it first sleeps
+    # DOTFILES_TEST_CODESIGN_SLEEP seconds and runs the shell command
+    # DOTFILES_TEST_CODESIGN_HOOK, each when set.
+    CODESIGN = r"""printf "%s\0" "$@" >> @AUDIT@; printf "\n" >> @AUDIT@
+req=
+for arg; do case $arg in -R=*) req=${arg#-R=} ;; esac; file=$arg; done
+[ -n "$req" ] || exit "${DOTFILES_TEST_CODESIGN:-0}"
+[ -z "${DOTFILES_TEST_CODESIGN_SLEEP:-}" ] || sleep "$DOTFILES_TEST_CODESIGN_SLEEP"
+[ -z "${DOTFILES_TEST_CODESIGN_HOOK:-}" ] || sh -c "$DOTFILES_TEST_CODESIGN_HOOK"
+sig=" $(cat "@SIGS@/$(basename "$file")" 2>/dev/null) "
+has() { case $sig in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+case $req in *notarized*) has notarized || exit 3 ;; esac
+case $req in *1.2.840.113635.100.6.2.6*1.2.840.113635.100.6.1.13*) has devid || exit 3 ;; esac
+case $req in *'subject.OU] = "'*) team=${req##*subject.OU] = \"}; has "team=${team%%\"*}" || exit 3 ;; esac
+exit 0"""
+
+    def stub_codesign(self):
+        """Install the codesign above; returns a function listing its calls' arguments."""
+        audit = self.path / 'codesign-audit'
+        signatures = self.path / 'signatures'
+        signatures.mkdir(exist_ok=True)
+        self.cli('codesign', self.CODESIGN.replace('@AUDIT@', str(audit)).replace('@SIGS@', str(signatures)))
+        return lambda: [line.split('\0')[:-1] for line in audit.read_text().splitlines()] if audit.exists() else []
+
+    def sign(self, name, properties):
+        (self.path / 'signatures' / name).write_text(properties)
+
+    def quarantine(self, path, link=False):
+        subprocess.run(['xattr', *(['-s'] if link else []), '-w', 'com.apple.quarantine', self.QUARANTINE, path],
+                       check=True)
+
+    def flagged_release(self, release, tool, team='ABCDE12345'):
+        """A release as Homebrew leaves a cask: the tool and a helper notarized
+        Developer ID programs of TEAM, a data file, every file quarantined."""
+        (release / 'bin').mkdir(parents=True)
+        (release / 'resources').mkdir()
+        shutil.copy('/usr/bin/true', release / 'bin' / tool)
+        shutil.copy('/usr/bin/true', release / 'resources/helper')
+        (release / 'resources/data.json').write_text('{}')
+        for file in (release / 'bin' / tool, release / 'resources/helper', release / 'resources/data.json'):
+            self.quarantine(file)
+        for name in (tool, 'helper'):
+            self.sign(name, f'devid notarized team={team}')
+
+    def quarantined_files(self, root):
+        found = subprocess.run(['find', root, '-type', 'f', '-xattrname', 'com.apple.quarantine'],
+                               capture_output=True, text=True, check=True)
+        return found.stdout.split()
+
+
 @unittest.skipUnless(sys.platform == 'darwin', 'APFS clones and codesign are macOS-only')
-class StableExec(Fixture):
+class StableExec(CaskFlags, Fixture):
     def setUp(self):
         super().setUp()
         self.home = self.path / 'home'
@@ -2896,6 +2956,207 @@ class StableExec(Fixture):
         self.assertNotEqual(p.returncode, 0)
         self.assertFalse((self.libexec / 'fixture-stable').exists())
         self.assertEqual([c.name for c in self.libexec.iterdir() if '.new.' in c.name], [])
+
+    def cask(self):
+        """A notarized cask release as Homebrew leaves it, every file quarantined."""
+        calls = self.stub_codesign()
+        self.flagged_release(self.prefix / 'Caskroom/fixture/2.0', 'fixture')
+        (self.prefix / 'bin/fixture').symlink_to('../Caskroom/fixture/2.0/bin/fixture')
+        return calls
+
+    def test_a_notarized_cask_runs_from_a_copy_without_the_quarantine_flag(self):
+        calls = self.cask()
+        p = self.run_stable('fixture')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.quarantined_files(self.libexec / 'fixture-stable'), [])
+        self.assertEqual(len(self.quarantined_files(self.prefix / 'Caskroom')), 3, 'the release keeps its flags')
+        self.assertTrue([c for c in calls() if '--check-notarization' in c])
+
+    def test_a_cask_that_fails_the_check_is_not_copied_or_run(self):
+        self.cask()
+        self.sign('helper', 'devid')
+        p = self.run_stable('fixture')
+        self.assertEqual(p.returncode, 77, p.stderr)
+        self.assertIn('resources/helper', p.stderr)
+        self.assertIn('Caskroom/fixture/2.0 failed the check above; not running it', p.stderr)
+        self.assertFalse((self.libexec / 'fixture-stable').exists())
+        self.assertEqual([c.name for c in self.libexec.iterdir() if '.new.' in c.name], [])
+
+    def test_a_refresh_ended_by_a_signal_leaves_no_partial_copy(self):
+        self.cask()
+        self.env['DOTFILES_TEST_CODESIGN_SLEEP'] = '2'
+        refresh = subprocess.Popen(['/bin/zsh', '-f', str(ROOT / 'bin/stable-exec'), 'fixture'], cwd=self.path,
+                                   env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        partial = self.libexec / 'fixture-stable.new'
+        for _ in range(100):
+            if partial.exists():
+                break
+            time.sleep(0.05)
+        self.assertTrue(partial.exists())
+        refresh.terminate()
+        self.assertEqual(refresh.wait(timeout=20), 143)
+        self.assertEqual(sorted(c.name for c in self.libexec.iterdir()), ['fixture-stable.lock'])
+
+    def test_a_refresh_removes_what_killed_refreshes_left(self):
+        self.cask()
+        for leftover in ('fixture-stable.new', 'fixture-stable.new.4242'):
+            (self.libexec / leftover / 'bin').mkdir(parents=True)
+        p = self.run_stable('fixture')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(sorted(c.name for c in self.libexec.iterdir()), ['fixture-stable', 'fixture-stable.lock'])
+
+    def test_a_copy_left_quarantined_is_replaced(self):
+        self.cask()
+        stable = self.libexec / 'fixture-stable'
+        stable.parent.mkdir(parents=True)
+        subprocess.run(['cp', '-Rc', self.prefix / 'Caskroom/fixture/2.0', stable], check=True)
+        self.assertTrue(self.quarantined_files(stable))
+        p = self.run_stable('fixture')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.quarantined_files(stable), [])
+
+
+@unittest.skipUnless(sys.platform == 'darwin', 'quarantine flags and codesign are macOS-only')
+class Unquarantine(CaskFlags, Fixture):
+    OPENAI = '2DC432GLL2'
+
+    def setUp(self):
+        super().setUp()
+        self.calls = self.stub_codesign()
+        self.release = self.path / 'Caskroom/fixture/2.0'
+
+    def run_unquarantine(self, *args):
+        return subprocess.run(['/bin/zsh', '-f', str(ROOT / 'bin/unquarantine'), *args], env=self.env,
+                              capture_output=True, text=True, timeout=20)
+
+    def test_a_notarized_release_is_cleared(self):
+        self.flagged_release(self.release, 'fixture')
+        p = self.run_unquarantine('fixture', str(self.release))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.quarantined_files(self.release), [])
+        self.assertIn('cleared the quarantine flag', p.stderr)
+        notarized = sorted(Path(c[-1]).name for c in self.calls() if '--check-notarization' in c)
+        self.assertEqual(notarized, ['fixture', 'helper'], 'every Mach-O file, and only those')
+
+    def test_codex_must_be_signed_by_openais_team(self):
+        release = self.path / 'Caskroom/codex/1.0'
+        self.flagged_release(release, 'codex', team=self.OPENAI)
+        self.sign('helper', 'devid notarized team=ZZZZZ99999')
+        p = self.run_unquarantine('codex', str(release))
+        self.assertEqual(p.returncode, 77, p.stderr)
+        self.assertIn(f'resources/helper in {release.resolve()} is not a notarized Developer ID program of team '
+                      f'{self.OPENAI}', p.stderr)
+        self.assertEqual(len(self.quarantined_files(release)), 3, 'nothing is cleared')
+        self.sign('helper', f'devid notarized team={self.OPENAI}')
+        p = self.run_unquarantine('codex', str(release))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.quarantined_files(release), [])
+
+    def test_a_tool_with_no_listed_team_takes_any_notarized_developer_id(self):
+        self.flagged_release(self.release, 'fixture')
+        self.sign('helper', 'devid notarized team=ZZZZZ99999')
+        p = self.run_unquarantine('fixture', str(self.release))
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_a_program_without_a_notarization_ticket_or_developer_id_is_refused(self):
+        for signature in ('devid team=ABCDE12345', 'notarized team=ABCDE12345', ''):
+            with self.subTest(signature=signature):
+                shutil.rmtree(self.release, ignore_errors=True)
+                self.flagged_release(self.release, 'fixture')
+                self.sign('helper', signature)
+                p = self.run_unquarantine('fixture', str(self.release))
+                self.assertEqual(p.returncode, 77, p.stderr)
+                self.assertIn('resources/helper', p.stderr)
+                self.assertEqual(len(self.quarantined_files(self.release)), 3)
+
+    def test_a_release_replaced_during_the_check_keeps_its_flags(self):
+        self.flagged_release(self.release, 'fixture')
+        data = self.release / 'resources/data.json'
+        # A reinstall of the same version while codesign runs: a new file, flagged.
+        swap = (f'[ -e "{self.path}/swapped" ] || {{ touch "{self.path}/swapped"; '
+                f'printf "{{}}" > "{data}.new" && xattr -w com.apple.quarantine "{self.QUARANTINE}" "{data}.new" '
+                f'&& mv "{data}.new" "{data}"; }}')
+        self.env['DOTFILES_TEST_CODESIGN_HOOK'] = swap
+        p = self.run_unquarantine('fixture', str(self.release))
+        self.assertEqual(p.returncode, 75, p.stderr)
+        self.assertIn(f'{self.release.resolve()} changed during the check; leaving the release quarantined', p.stderr)
+        self.assertEqual(len(self.quarantined_files(self.release)), 3, 'nothing is cleared')
+        p = self.run_unquarantine('fixture', str(self.release))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.quarantined_files(self.release), [])
+
+    def test_an_unsigned_fat64_program_is_checked(self):
+        self.flagged_release(self.release, 'fixture')
+        fat64 = self.release / 'resources/fat64'
+        fat64.write_bytes(b'\xca\xfe\xba\xbf' + bytes(60))
+        self.quarantine(fat64)
+        p = self.run_unquarantine('fixture', str(self.release))
+        self.assertEqual(p.returncode, 77, p.stderr)
+        self.assertIn('resources/fat64', p.stderr)
+
+    def test_a_tool_that_is_not_a_program_inside_the_release_is_refused(self):
+        def script(tool):
+            tool.write_text('#!/bin/sh\necho ran\n')
+            self.quarantine(tool)
+
+        def link(tool):
+            tool.symlink_to('../resources/helper')
+
+        def linked_dir(tool):
+            elsewhere = self.path / 'elsewhere/bin'
+            elsewhere.mkdir(parents=True)
+            shutil.copy('/usr/bin/true', elsewhere / 'fixture')
+            shutil.rmtree(tool.parent)
+            tool.parent.symlink_to(elsewhere)
+
+        for replace in (script, link, linked_dir):
+            with self.subTest(replace=replace.__name__):
+                shutil.rmtree(self.release, ignore_errors=True)
+                shutil.rmtree(self.path / 'elsewhere', ignore_errors=True)
+                self.flagged_release(self.release, 'fixture')
+                tool = self.release / 'bin/fixture'
+                tool.unlink()
+                replace(tool)
+                p = self.run_unquarantine('fixture', str(self.release))
+                self.assertEqual(p.returncode, 77, p.stderr)
+                self.assertIn('bin/fixture in', p.stderr)
+                self.assertIn('is not a program', p.stderr)
+
+    def test_the_flag_is_never_cleared_through_a_link(self):
+        self.flagged_release(self.release, 'fixture')
+        outside = self.path / 'outside'
+        outside.write_text('not part of the release')
+        self.quarantine(outside)
+        link = self.release / 'resources/elsewhere'
+        link.symlink_to(outside)
+        self.quarantine(link, link=True)
+        p = self.run_unquarantine('fixture', str(self.release))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.quarantined_files(outside), [str(outside)])
+
+    def test_flagged_directories_and_read_only_files_are_cleared_and_keep_their_modes(self):
+        self.flagged_release(self.release, 'fixture')
+        self.quarantine(self.release / 'resources')
+        data = self.release / 'resources/data.json'
+        data.chmod(0o444)
+        p = self.run_unquarantine('fixture', str(self.release))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        flagged = subprocess.run(['find', self.release, '-xattrname', 'com.apple.quarantine'], capture_output=True,
+                                 text=True, check=True).stdout
+        self.assertEqual(flagged, '')
+        self.assertEqual(data.stat().st_mode & 0o777, 0o444)
+
+    def test_a_release_with_nothing_flagged_is_left_alone(self):
+        self.flagged_release(self.release, 'fixture')
+        subprocess.run(['xattr', '-dr', 'com.apple.quarantine', self.release], check=True)
+        p = self.run_unquarantine('fixture', str(self.release))
+        self.assertEqual((p.returncode, p.stderr), (0, ''))
+        self.assertEqual(self.calls(), [])
+
+    def test_usage(self):
+        for args in ((), ('fixture',), ('fixture', str(self.path / 'missing')), ('', str(self.path))):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_unquarantine(*args).returncode, 64)
 
 
 class OpencodeHomelab(Fixture):
@@ -3776,7 +4037,8 @@ class CodexAppServer(Fixture):
     def test_remote_control_follows_the_setting(self):
         self.env['DOTFILES_CODEX_REMOTE_CONTROL'] = 'false'
         _, argv = self.serve()
-        self.assertEqual(argv, ['codex', 'app-server', '--listen', f'unix://{self.home}/.codex/dotfiles-app-server.sock'])
+        self.assertEqual(argv, ['codex', 'app-server', '--listen',
+                                f'unix://{self.home}/.codex/dotfiles-app-server.sock'])
 
     def test_the_value_apply_generated_counts(self):
         generated = self.home / '.config/dotfiles/generated'
@@ -3784,6 +4046,561 @@ class CodexAppServer(Fixture):
         (generated / 'env.sh').write_text("export DOTFILES_CODEX_REMOTE_CONTROL='false'\n")
         _, argv = self.serve()
         self.assertNotIn('--remote-control', argv, 'launchd loads no env.sh, so the script reads it')
+
+
+class FakeAppServer:
+    """A Codex app-server stand-in on a Unix socket: WebSocket JSON-RPC answering
+    initialize, thread/loaded/list (two threads a page) and thread/read. It serves
+    VERSION until launchctl's audit records a kickstart, then AFTER_RESTART. A
+    real server needs a model call to have an active turn, hence the stand-in.
+
+    Misbehaviour on request: thread/read answers an error for the threads in
+    VANISHING, which then leave the loaded list, and for those in UNREADABLE,
+    which stay; ENDLESS_LIST pages empty lists forever; MUTE answers initialize
+    with nothing but notifications.
+
+    Like Codex, the user agent names ORIGINATOR, the first client's name, when
+    one is given, rather than each client's own."""
+
+    GUID = b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+
+    class Failure(Exception):
+        pass
+
+    def __init__(self, path, audit, version, statuses=(), after_restart=None, vanishing=(), unreadable=(),
+                 endless_list=False, mute=False, originator=None):
+        import socket
+        import threading
+        self.audit, self.version, self.after_restart = audit, version, after_restart
+        self.originator = originator
+        self.statuses = list(statuses)
+        self.vanishing, self.unreadable, self.gone = set(vanishing), set(unreadable), set()
+        self.endless_list, self.mute = endless_list, mute
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.server.bind(str(path))
+        self.server.listen(8)
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.server.close()
+
+    def serving(self):
+        restarted = self.audit.exists() and 'kickstart' in self.audit.read_text()
+        version = self.after_restart if restarted and self.after_restart else self.version
+        return version
+
+    def serve(self):
+        while True:
+            try:
+                conn, _ = self.server.accept()
+            except OSError:
+                return
+            with conn:
+                try:
+                    self.session(conn)
+                except (OSError, ValueError):
+                    pass
+
+    @staticmethod
+    def read_exact(conn, size):
+        data = b''
+        while len(data) < size:
+            chunk = conn.recv(size - len(data))
+            if not chunk:
+                raise OSError('closed')
+            data += chunk
+        return data
+
+    def session(self, conn):
+        import base64
+        import hashlib
+        request = b''
+        while b'\r\n\r\n' not in request:
+            request += conn.recv(4096)
+        key = re.search(rb'Sec-WebSocket-Key: (\S+)', request).group(1)
+        accept = base64.b64encode(hashlib.sha1(key + self.GUID).digest())
+        conn.sendall(b'HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n'
+                     b'Sec-WebSocket-Accept: ' + accept + b'\r\n\r\n')
+        while True:
+            first, second = self.read_exact(conn, 2)
+            size = second & 0x7F
+            if size == 126:
+                size = int.from_bytes(self.read_exact(conn, 2), 'big')
+            elif size == 127:
+                size = int.from_bytes(self.read_exact(conn, 8), 'big')
+            mask = self.read_exact(conn, 4)
+            payload = bytes(b ^ mask[i % 4] for i, b in enumerate(self.read_exact(conn, size)))
+            if first & 0x0F == 0x8:
+                return
+            message = json.loads(payload)
+            if 'id' not in message:
+                continue
+            # A notification first: clients must skip what is not their answer.
+            notification = {'jsonrpc': '2.0', 'method': 'thread/status/changed', 'params': {}}
+            self.send(conn, notification)
+            if self.mute and message['method'] == 'initialize':
+                while True:  # until the client gives up and the send fails
+                    time.sleep(0.05)
+                    self.send(conn, notification)
+            try:
+                reply = {'jsonrpc': '2.0', 'id': message['id'], 'result': self.answer(message)}
+            except self.Failure as err:
+                reply = {'jsonrpc': '2.0', 'id': message['id'], 'error': {'code': -32600, 'message': str(err)}}
+            self.send(conn, reply)
+
+    def answer(self, message):
+        method, params = message['method'], message.get('params') or {}
+        if method == 'initialize':
+            name = params['clientInfo']['name']
+            originator = self.originator or name
+            return {'userAgent': f'{originator}/{self.serving()} (Mac OS 26.0; arm64) unknown ({name}; 1)'}
+        if method == 'thread/loaded/list':
+            if self.endless_list:
+                return {'data': [], 'nextCursor': 'more'}
+            start = int(params.get('cursor') or 0)
+            ids = [f'thread-{i}' for i in range(len(self.statuses)) if i not in self.gone]
+            more = start + 2 < len(ids)
+            return {'data': ids[start:start + 2], 'nextCursor': str(start + 2) if more else None}
+        if method == 'thread/read':
+            index = int(params['threadId'].split('-')[1])
+            if index in self.vanishing:
+                self.gone.add(index)
+            if index in self.vanishing or index in self.unreadable:
+                raise self.Failure(f'thread not loaded: {params["threadId"]}')
+            return {'thread': {'id': params['threadId'], 'status': self.statuses[index]}}
+        raise ValueError(method)
+
+    @staticmethod
+    def send(conn, message):
+        data = json.dumps(message).encode()
+        header = bytes([0x81, len(data)]) if len(data) < 126 else bytes([0x81, 126]) + len(data).to_bytes(2, 'big')
+        conn.sendall(header + data)
+
+
+@unittest.skipUnless(sys.platform == 'darwin', 'the Codex service is macOS-only')
+class CodexUpdate(CaskFlags, Fixture):
+    """bin/codex-update: the codex cask from a stub brew, the app-server faked on a
+    Unix socket, launchctl the suite's stub launchd."""
+
+    IDLE = {'type': 'idle'}
+    RUNNING = {'type': 'active', 'activeFlags': []}
+    ASKING = {'type': 'active', 'activeFlags': ['waitingOnUserInput']}
+
+    def setUp(self):
+        super().setUp()
+        self.prefix = self.path / 'homebrew'
+        (self.prefix / 'bin').mkdir(parents=True)
+        self.install('0.2.0')
+        # Codex links the socket path it is given to a short one in /private/tmp; so does this.
+        short = Path(tempfile.mkdtemp(prefix='cu-', dir='/tmp'))
+        self.addCleanup(shutil.rmtree, short, ignore_errors=True)
+        self.socket = short / 's'
+        codex_home = self.path / 'codex home'
+        codex_home.mkdir()
+        (codex_home / 'dotfiles-app-server.sock').symlink_to(self.socket)
+        self.api = self.path / 'codex.json'
+        self.api.write_text(json.dumps({'token': 'codex', 'version': '0.2.0'}))
+        self.brew_audit = self.path / 'brew-audit'
+        self.cli('brew', f'printf "%s\\n" "$*" >> {self.brew_audit}\n'
+                         # Whether this run holds the sync lock: lockf is refused (75) while it does.
+                         f'(exec 9>>"{self.path}/logs/sync.flock"; /usr/bin/lockf -s -t 0 9) '
+                         f'|| echo "lock held" >> {self.brew_audit}\n'
+                         'if [ "$1" = upgrade ]; then\n'
+                         f'  v=$(sed -n \'s/.*"version": "\\([^"]*\\)".*/\\1/p\' {self.api})\n'
+                         f'  mkdir -p "{self.prefix}/Caskroom/codex/$v/bin" && touch "{self.prefix}/Caskroom/codex/$v/bin/codex"\n'
+                         f'  ln -sfn "../Caskroom/codex/$v/bin/codex" "{self.prefix}/bin/codex"\n'
+                         'fi')
+        self.loaded('com.ashtonian.codex-remote-control', running=True)
+        self.env.update(HOMEBREW_PREFIX=str(self.prefix), CODEX_HOME=str(codex_home),
+                        CODEX_UPDATE_API_URL=self.api.as_uri(), CODEX_UPDATE_RESTART_WAIT='5',
+                        CODEX_UPDATE_TIMEOUT='5', XDG_STATE_HOME=str(self.path / 'state'))
+        for name in ('CODEX_UPDATE_CHECK_SECONDS', 'CODEX_UPDATE_FORCE_HOURS', 'CODEX_UPDATE_STAMP',
+                     'CODEX_UPDATE_VERIFY_TIMEOUT', 'CODEX_UPDATE_RUN_TIMEOUT', 'CODEX_UPDATE_BREW_TIMEOUT'):
+            self.env.pop(name, None)
+
+    def install(self, version):
+        release = self.prefix / 'Caskroom/codex' / version
+        (release / 'bin').mkdir(parents=True)
+        (release / 'bin/codex').touch()
+        link = self.prefix / 'bin/codex'
+        link.unlink(missing_ok=True)
+        link.symlink_to(f'../Caskroom/codex/{version}/bin/codex')
+
+    def serve(self, version, *statuses, after_restart=None, **misbehaviour):
+        server = FakeAppServer(self.socket, self.launchd / '.audit', version, statuses, after_restart,
+                               **misbehaviour)
+        self.addCleanup(server.close)
+
+    def run_update(self, *args, **env):
+        p = subprocess.run([str(ROOT / 'bin/codex-update'), *args], env=dict(self.env, **env),
+                           capture_output=True, text=True, timeout=60)
+        return p
+
+    def kickstarts(self):
+        return [c for c in self.launchctl_calls() if c.startswith('kickstart')]
+
+    def brew_calls(self):
+        return self.brew_audit.read_text().splitlines() if self.brew_audit.exists() else []
+
+    def test_an_idle_server_on_an_old_release_is_restarted_onto_the_installed_one(self):
+        self.serve('0.1.0', self.IDLE, self.IDLE, self.IDLE, after_restart='0.2.0')
+        p = self.run_update()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.kickstarts(), [f'kickstart -k gui/{os.getuid()}/com.ashtonian.codex-remote-control'])
+        self.assertIn('the app-server serves the installed codex version=0.2.0', p.stdout)
+
+    def test_active_threads_defer_the_restart(self):
+        for status in (self.RUNNING, self.ASKING):
+            with self.subTest(status=status):
+                self.serve('0.1.0', self.IDLE, self.IDLE, status, after_restart='0.2.0')
+                p = self.run_update()
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertEqual(self.kickstarts(), [])
+                self.assertIn('deferring the app-server restart: threads are active', p.stdout)
+                self.assertIn('active=1', p.stdout)
+                self.socket.unlink()
+
+    def test_active_threads_are_cut_once_the_release_is_older_than_the_force_window(self):
+        self.serve('0.1.0', self.RUNNING, after_restart='0.2.0')
+        release = self.prefix / 'Caskroom/codex/0.2.0'
+        day_ago = time.time() - 25 * 3600
+        os.utime(release, (day_ago, day_ago))  # APFS moves the birth time back with it
+        p = self.run_update()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(len(self.kickstarts()), 1)
+        self.assertIn('WARN restarting the app-server onto the installed codex', p.stdout)
+        self.socket.unlink()
+        (self.launchd / '.audit').unlink()
+        self.serve('0.2.0', self.RUNNING, after_restart='0.3.0')
+        self.install('0.3.0')
+        p = self.run_update(CODEX_UPDATE_FORCE_HOURS='0')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(len(self.kickstarts()), 1, 'a window of 0 restarts at once')
+
+    def test_a_current_server_is_left_alone_and_nothing_is_logged(self):
+        self.serve('0.2.0', self.RUNNING)
+        p = self.run_update()
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, '', ''))
+        self.assertEqual(self.kickstarts(), [])
+
+    def test_the_version_is_read_whatever_the_first_client_was_called(self):
+        for originator in ('Codex Desktop', 'a/b'):
+            with self.subTest(originator=originator):
+                self.socket.unlink(missing_ok=True)
+                self.serve('0.2.0', self.IDLE, originator=originator)
+                p = self.run_update()
+                self.assertEqual((p.returncode, p.stdout), (0, ''), p.stderr)
+                self.assertEqual(self.kickstarts(), [])
+                self.assertEqual(json.loads(self.run_update('--status').stdout)['serving'], '0.2.0')
+
+    def test_a_server_that_is_not_answering_is_reported_not_restarted(self):
+        p = self.run_update()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('WARN the app-server is not answering', p.stdout)
+        self.assertEqual(self.kickstarts(), [])
+
+    def test_a_thread_that_unloads_while_it_is_read_counts_as_idle(self):
+        self.serve('0.1.0', self.IDLE, self.RUNNING, self.IDLE, vanishing={1}, after_restart='0.2.0')
+        p = self.run_update()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(len(self.kickstarts()), 1)
+
+    def test_a_loaded_thread_that_cannot_be_read_leaves_the_restart_for_later(self):
+        self.serve('0.1.0', self.IDLE, self.RUNNING, unreadable={1}, after_restart='0.2.0')
+        p = self.run_update()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('WARN reading the app-server state', p.stdout)
+        self.assertIn('thread-1 is loaded but unreadable', p.stdout)
+        self.assertEqual(self.kickstarts(), [])
+
+    def test_a_thread_list_that_never_ends_is_cut_off(self):
+        self.serve('0.1.0', endless_list=True, after_restart='0.2.0')
+        p = self.run_update()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('did not end within 1000 pages', p.stdout)
+        self.assertEqual(self.kickstarts(), [])
+
+    def test_a_server_that_only_sends_notifications_times_out(self):
+        self.serve('0.1.0', mute=True, after_restart='0.2.0')
+        started = time.monotonic()
+        p = self.run_update(CODEX_UPDATE_TIMEOUT='1')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('WARN the app-server is not answering', p.stdout)
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertEqual(self.kickstarts(), [])
+
+    def test_a_failed_kickstart_fails_the_run(self):
+        (self.launchd / 'com.ashtonian.codex-remote-control').unlink()
+        self.serve('0.1.0', self.IDLE, after_restart='0.2.0')
+        p = self.run_update()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('ERROR restarting the app-server', p.stdout)
+        self.assertIn('status=113', p.stdout)
+
+    def flag_installed_release(self, team):
+        """Make the installed 0.2.0 a quarantined program signed by TEAM."""
+        release = self.prefix / 'Caskroom/codex/0.2.0'
+        self.stub_codesign()
+        shutil.rmtree(release)
+        self.flagged_release(release, 'codex', team=team)
+        return release
+
+    def test_a_flagged_release_is_cleared_before_the_restart(self):
+        release = self.flag_installed_release('2DC432GLL2')
+        self.serve('0.1.0', self.IDLE, after_restart='0.2.0')
+        p = self.run_update()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.quarantined_files(release), [])
+        cleared = p.stdout.index('INFO cleared the quarantine flag from the installed codex version=0.2.0')
+        self.assertLess(cleared, p.stdout.index('restarting the app-server'))
+        self.assertEqual(len(self.kickstarts()), 1)
+        p = self.run_update()
+        self.assertEqual((p.returncode, p.stdout), (0, ''), 'a cleared release logs nothing more')
+
+    def test_a_release_that_fails_the_check_is_never_rolled_out(self):
+        release = self.flag_installed_release('ZZZZZ99999')
+        self.serve('0.1.0', self.IDLE, after_restart='0.2.0')
+        p = self.run_update()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('ERROR the installed codex failed the release check', p.stdout)
+        self.assertIn('of team 2DC432GLL2', p.stdout)
+        self.assertEqual(self.kickstarts(), [])
+        self.assertEqual(len(self.quarantined_files(release)), 3)
+
+    def test_a_server_still_on_the_old_release_after_the_restart_fails_the_run(self):
+        self.serve('0.1.0')
+        p = self.run_update(CODEX_UPDATE_RESTART_WAIT='1')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('ERROR the restarted app-server is not serving the installed codex', p.stdout)
+
+    def test_a_newer_cask_is_upgraded_under_the_sync_lock_and_rolled_out(self):
+        self.api.write_text(json.dumps({'token': 'codex', 'version': '0.3.0'}))
+        self.serve('0.2.0', self.IDLE, after_restart='0.3.0')
+        p = self.run_update()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.brew_calls(), ['update --quiet', 'lock held', 'upgrade --cask codex', 'lock held'])
+        self.assertEqual(len(self.kickstarts()), 1)
+        self.assertIn('version=0.3.0', p.stdout)
+
+    def test_a_new_release_is_cleared_before_the_sync_lock_is_given_back(self):
+        self.stub_codesign()
+        self.sign('codex', 'devid notarized team=2DC432GLL2')
+        release = self.prefix / 'Caskroom/codex/0.3.0'
+        self.api.write_text(json.dumps({'token': 'codex', 'version': '0.3.0'}))
+        self.cli('brew', 'if [ "$1" = upgrade ]; then\n'
+                         f'  mkdir -p "{release}/bin" && cp /usr/bin/true "{release}/bin/codex"\n'
+                         f'  xattr -w com.apple.quarantine "{self.QUARANTINE}" "{release}/bin/codex"\n'
+                         f'  ln -sfn ../Caskroom/codex/0.3.0/bin/codex "{self.prefix}/bin/codex"\n'
+                         'fi')
+        checks = self.path / 'checks'
+        # Each codesign check records whether this run still holds the sync lock.
+        hook = (f'if (exec 9>>"{self.path}/logs/sync.flock"; /usr/bin/lockf -s -t 0 9); '
+                f'then echo free >> "{checks}"; else echo held >> "{checks}"; fi')
+        self.serve('0.2.0', self.IDLE, after_restart='0.3.0')
+        p = self.run_update(DOTFILES_TEST_CODESIGN_HOOK=hook)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(checks.read_text().split(), ['held'])
+        self.assertEqual(self.quarantined_files(release), [])
+        self.assertIn('the app-server serves the installed codex version=0.3.0', p.stdout)
+
+    def test_versions_compare_as_numbers(self):
+        self.api.write_text(json.dumps({'token': 'codex', 'version': '0.10.0'}))
+        self.serve('0.2.0', self.IDLE, after_restart='0.10.0')
+        p = self.run_update()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('upgrade --cask codex', self.brew_calls())
+        self.assertIn('the app-server serves the installed codex version=0.10.0', p.stdout)
+
+    def test_an_older_or_unreadable_cask_version_is_not_installed(self):
+        self.serve('0.2.0')
+        self.api.write_text(json.dumps({'token': 'codex', 'version': '0.1.9'}))
+        p = self.run_update()
+        self.assertEqual((p.returncode, p.stdout), (0, ''), p.stderr)
+        self.api.write_text(json.dumps({'token': 'codex', 'version': 'nightly'}))
+        p = self.run_update(CODEX_UPDATE_CHECK_SECONDS='0')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("WARN comparing codex versions installed=0.2.0 available=nightly", p.stdout)
+        self.assertEqual(self.brew_calls(), [])
+
+    def test_a_held_sync_lock_leaves_the_upgrade_to_the_next_run(self):
+        import fcntl
+        self.api.write_text(json.dumps({'token': 'codex', 'version': '0.3.0'}))
+        self.serve('0.2.0')
+        (self.path / 'logs').mkdir()
+        with open(self.path / 'logs/sync.flock', 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            p = self.run_update()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.brew_calls(), [])
+        self.assertIn('deferring the codex upgrade: a sync or update holds the sync lock', p.stdout)
+        p = self.run_update()
+        self.assertIn('upgrade --cask codex', self.brew_calls(), 'the next run retries at once')
+
+    def test_the_api_is_read_once_per_check_interval(self):
+        self.serve('0.2.0')
+        p = self.run_update()
+        self.assertEqual((p.returncode, p.stdout), (0, ''), p.stderr)
+        self.api.unlink()
+        p = self.run_update()
+        self.assertEqual((p.returncode, p.stdout), (0, ''), 'the stamp is fresh, so the API is not read')
+        p = self.run_update(CODEX_UPDATE_CHECK_SECONDS='0')
+        self.assertIn('WARN reading the codex cask version', p.stdout)
+        self.assertEqual(self.brew_calls(), [])
+
+    def hanging_brew(self):
+        """A brew whose update starts a child and waits on it; returns the file
+        that names the child."""
+        child = self.path / 'brew-child.pid'
+        self.cli('brew', f'if [ "$1" = update ]; then sleep 300 & echo $! > "{child}"; wait; fi')
+        return child
+
+    def assert_gone(self, child):
+        pid = int(child.read_text())
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.1)
+        os.kill(pid, signal.SIGKILL)
+        self.fail(f"brew's child {pid} outlived the run")
+
+    def test_a_brew_that_times_out_is_stopped_with_what_it_started(self):
+        self.api.write_text(json.dumps({'token': 'codex', 'version': '0.3.0'}))
+        child = self.hanging_brew()
+        self.serve('0.2.0')
+        p = self.run_update(CODEX_UPDATE_BREW_TIMEOUT='1')
+        self.assert_gone(child)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('ERROR brew timed out; stopped it with what it started command=update --quiet', p.stdout)
+
+    def test_a_stopped_run_stops_brew_before_it_gives_the_sync_lock_back(self):
+        import fcntl
+        self.api.write_text(json.dumps({'token': 'codex', 'version': '0.3.0'}))
+        child = self.hanging_brew()
+        self.serve('0.2.0')
+        run = subprocess.Popen([str(ROOT / 'bin/codex-update')], env=self.env, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True)
+        for _ in range(200):
+            if child.exists() and child.read_text().strip():
+                break
+            time.sleep(0.05)
+        run.terminate()
+        out, err = run.communicate(timeout=30)
+        self.assert_gone(child)
+        self.assertEqual(run.returncode, 143, out + err)
+        self.assertIn("ERROR stopped; ended what it had started reason='SIGTERM'", out)
+        with open(self.path / 'logs/sync.flock', 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_brew_update_and_the_upgrade_share_one_budget(self):
+        self.api.write_text(json.dumps({'token': 'codex', 'version': '0.3.0'}))
+        self.cli('brew', 'if [ "$1" = update ]; then sleep 2; else sleep 3; fi')
+        self.serve('0.2.0')
+        p = self.run_update(CODEX_UPDATE_BREW_TIMEOUT='4')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('ERROR brew timed out; stopped it with what it started command=upgrade --cask codex seconds=4',
+                      p.stdout)
+
+    def test_a_run_that_reaches_its_deadline_is_stopped_with_what_it_started(self):
+        self.api.write_text(json.dumps({'token': 'codex', 'version': '0.3.0'}))
+        child = self.hanging_brew()
+        self.serve('0.2.0')
+        started = time.monotonic()
+        p = self.run_update(CODEX_UPDATE_RUN_TIMEOUT='2')
+        self.assertLess(time.monotonic() - started, 15)
+        self.assert_gone(child)
+        self.assertEqual(p.returncode, 124, p.stdout + p.stderr)
+        self.assertIn("ERROR stopped; ended what it had started reason='CODEX_UPDATE_RUN_TIMEOUT passed'", p.stdout)
+
+    def test_a_failed_upgrade_fails_the_run_and_waits_for_the_next_check(self):
+        self.api.write_text(json.dumps({'token': 'codex', 'version': '0.3.0'}))
+        self.cli('brew', 'echo "Error: Download failed" >&2; exit 1')
+        self.serve('0.2.0')
+        p = self.run_update()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("ERROR brew failed command=update --quiet status=1 output='Error: Download failed'", p.stdout)
+        p = self.run_update()
+        self.assertEqual((p.returncode, p.stdout), (0, ''), 'retried at the next check, not every run')
+
+    def test_codex_from_elsewhere_is_unavailable(self):
+        (self.prefix / 'bin/codex').unlink()
+        p = self.run_update()
+        self.assertEqual(p.returncode, 69, p.stdout + p.stderr)
+
+    def test_bad_settings_are_usage_errors(self):
+        for name, value in (('CODEX_UPDATE_FORCE_HOURS', '-1'), ('CODEX_UPDATE_CHECK_SECONDS', '1h'),
+                            ('CODEX_UPDATE_TIMEOUT', '0'), ('CODEX_UPDATE_VERIFY_TIMEOUT', '0'),
+                            ('CODEX_UPDATE_RUN_TIMEOUT', '0')):
+            with self.subTest(name=name):
+                p = self.run_update(**{name: value})
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                self.assertIn(name, p.stdout)
+        self.assertEqual(self.run_update('--restart').returncode, 2)
+
+    def test_status_reports_what_is_installed_and_served(self):
+        self.serve('0.1.0', self.IDLE, self.RUNNING, self.IDLE)
+        p = self.run_update('--status')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        report = json.loads(p.stdout)
+        self.assertEqual({k: report[k] for k in ('installed', 'serving', 'loaded_threads', 'active_threads')},
+                         {'installed': '0.2.0', 'serving': '0.1.0', 'loaded_threads': 3, 'active_threads': 1})
+        self.assertEqual(self.kickstarts(), [])
+
+    def runnable_codex(self):
+        """A codex this suite may start. Never a quarantined one: launched from a
+        process with no terminal, it opens a Gatekeeper dialog on the Mac, and
+        every launch of that release, the user's included, waits until someone
+        answers it. A cask release is cloned and cleared by bin/unquarantine."""
+        found = shutil.which('codex')
+        if found is None:
+            self.skipTest('codex required')
+        codex = Path(os.path.realpath(found))
+        release = codex.parent.parent
+        if codex.parent.name == 'bin' and release.parent.name == 'codex' and release.parent.parent.name == 'Caskroom':
+            clone = self.path / 'codex-release'
+            if subprocess.run(['cp', '-Rc', release, clone], capture_output=True, timeout=120).returncode != 0:
+                self.skipTest(f'{release} cannot be cloned into {self.path}')
+            cleared = subprocess.run(['/bin/zsh', '-f', str(ROOT / 'bin/unquarantine'), 'codex', str(clone)],
+                                     env=self.env, capture_output=True, text=True, timeout=300)
+            if cleared.returncode != 0:
+                self.skipTest(f'{release} fails bin/unquarantine (offline?): {cleared.stderr.strip()}')
+            codex = clone / 'bin/codex'
+        flagged = subprocess.run(['xattr', '-p', 'com.apple.quarantine', codex], capture_output=True)
+        if flagged.returncode == 0:
+            self.skipTest(f'{codex} is quarantined')
+        return codex
+
+    def test_a_real_app_server_reports_its_version_and_threads(self):
+        codex = self.runnable_codex()
+        codex_home = Path(self.env['CODEX_HOME'])
+        endpoint = codex_home / 'dotfiles-app-server.sock'
+        endpoint.unlink()
+        server = subprocess.Popen([codex, 'app-server', '--listen', f'unix://{endpoint}'],
+                                  env=dict(self.env, CODEX_HOME=str(codex_home), HOME=str(self.path)),
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        def stop():
+            # Codex links the endpoint to a short socket in /private/tmp and
+            # leaves both behind when it is stopped.
+            short = os.path.realpath(endpoint)
+            if server.poll() is None:
+                server.terminate()
+                server.wait(timeout=10)
+            if short != str(endpoint) and '/codex-daemon-' in short:
+                for leftover in (short, short + '.lock'):
+                    Path(leftover).unlink(missing_ok=True)
+
+        self.addCleanup(stop)
+        version = subprocess.run([codex, '--version'], capture_output=True, text=True, check=True,
+                                 timeout=60).stdout.split()[-1]
+        for _ in range(100):
+            report = json.loads(self.run_update('--status').stdout)
+            if report.get('serving'):
+                break
+            time.sleep(0.2)
+        self.assertEqual((report['serving'], report['loaded_threads'], report['active_threads']), (version, 0, 0))
 
 
 class Delegation(unittest.TestCase):
