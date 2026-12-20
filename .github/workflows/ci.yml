@@ -1,7 +1,8 @@
 name: ci
 # A pull request run's title names the merge commit it tested, for
-# tested-merge.sh to compare with the commit that lands on master.
-run-name: ${{ github.event_name == 'pull_request' && format('PR merge {0}', github.sha) || github.event.head_commit.message }}
+# tested-merge.sh to compare with the commit that lands on master. An empty
+# run-name gives a push run GitHub's own title.
+run-name: ${{ github.event_name == 'pull_request' && format('PR merge {0}', github.sha) || '' }}
 
 on:
   push:
