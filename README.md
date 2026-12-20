@@ -715,7 +715,7 @@ shares ([features/agents.claude/claude.toml](features/agents.claude/claude.toml)
 | `maxProseWidth` | `100` | Prose wraps at 100 columns; tables and code keep the full width |
 | `skipDangerousModePermissionPrompt` | `true` | The launchers start in bypass mode |
 | `agentPushNotifEnabled` | `true` | Push notifications for agent sessions |
-| `skillOverrides` | `name-only` for each claude.ai skill (`anthropic-skills:*`) | Their descriptions, about 4K tokens, would ride on every request; listed by name, they stay invocable |
+| `skillOverrides` | `name-only` for each claude.ai skill (`anthropic-skills:*`) and for `code-review` | Their descriptions, about 5K tokens, would ride on every request; listed by name, they stay invocable. `/code-review` is started by typing it |
 
 Hooks, `env`, permissions, plugins and MCP approvals stay each machine's own:
 they name what that machine runs (the agent dashboard, iTerm, telemetry). A

@@ -45,10 +45,22 @@ gopls only in Go code.
 | grafana | `agent-mcp` → `~/.claude/mcp/grafana.sh` | mcp-grafana v2.0.2 `-disable-write -disable-admin -usage-stats=disabled` | URL and token from keychain service `claude-mcp-grafana`; the token belongs to Grafana service account `claude-mcp` (Viewer). Claude gets search, datasource, prometheus, loki, alerting, dashboard, folder and pyroscope. Codex gets search, datasource, prometheus, loki and dashboard. |
 | github | Claude Code user scope | GitHub’s hosted MCP at `https://api.githubcopilot.com/mcp/` | The header helper reads the active github.com credential from `gh` at connection time and selects the read-only default and Actions toolsets. |
 | github | Codex user scope and OpenCode global config | `agent-mcp github` | Runs GitHub’s official release pinned in the feature’s mise configuration on stdio with the same toolsets and read-only mode. Only the server child receives the credential. |
-| context7 | `~/.claude.json` (user), `~/.codex/config.toml` | `https://mcp.context7.com/mcp` | Claude's `headersHelper` (`~/.claude/mcp/context7-headers.sh`) sends an API key from keychain service `claude-mcp-context7`, account `api-key`, when one exists; until then it is anonymous. |
+| context7 | `~/.claude.json` (user), `~/.codex/config.toml` | `https://mcp.context7.com/mcp` | Claude's `headersHelper` (`~/.claude/mcp/context7-headers.sh`) sends an API key from keychain service `claude-mcp-context7`, account `api-key`, when one exists; until then it is anonymous. Register it with `"alwaysLoad": false` (below), so its two tools are found through tool search instead of riding on every request (about 2K tokens); its instructions, which say when to call it and to load the tools first when they are deferred, still load. |
 | Approvals | `~/.claude/settings.json` `enabledMcpjsonServers` | the eight server names above | Fleet sessions never stop at a project-server prompt. |
 | Codex trust | `~/.codex/config.toml` `[projects."<clone>"]` | `trust_level = "trusted"` per clone | Codex reads a project's `.codex/config.toml` only for a trusted clone path (exact path, not a parent). A new clone asks once in the Codex TUI. |
 | LSP plugins | `~/.claude/settings.json` (off) and each repository's `.claude/settings.json` (on) | typescript-lsp, pyright-lsp | Binaries `typescript-language-server` 6.0.2 (fallback TypeScript 6.0.3) and `pyright` 1.1.414 live in `~/.claude/mcp/node`, linked into `~/.local/bin`. |
+
+Claude Code's user-scope registrations are per machine and are changed with the
+CLI, never by editing `~/.claude.json`, which running sessions rewrite. Context7's:
+
+```bash
+claude mcp remove context7 --scope user
+claude mcp add-json --scope user context7 \
+  "{\"type\":\"http\",\"url\":\"https://mcp.context7.com/mcp\",\"headersHelper\":\"$HOME/.claude/mcp/context7-headers.sh\",\"alwaysLoad\":false}"
+```
+
+`claude -p /context` then lists both tools under `MCP tools (deferred)`. A
+session started before the change keeps them loaded until it restarts.
 
 ## External Dependencies
 
