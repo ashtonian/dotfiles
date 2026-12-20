@@ -4407,9 +4407,7 @@ class HostMetrics(Fixture):
 class AgentMcp(Fixture):
     SCRIPT = FEATURES / 'agents.agent-mcp/home/.local/bin/agent-mcp'
 
-    @staticmethod
-    def codebase_memory(home):
-        return home / '.local/libexec/codebase-memory-mcp/0.13.0/codebase-memory-mcp'
+    MISE_CONFIG = FEATURES / 'agents.agent-mcp/home/.config/mise/conf.d/agent-mcp.toml'
 
     def setUp(self):
         super().setUp()
@@ -4462,13 +4460,41 @@ class AgentMcp(Fixture):
         self.assertEqual(p.returncode, 78)
         self.assertIn('enable the agents.agent-mcp feature', p.stderr)
 
+    def pin_codebase_memory(self):
+        """A mise that resolves the pinned codebase-memory to a fake server, as
+        it does once sync has installed the pin; Homebrew's prefix is the
+        fixture's, so the real mise stays out."""
+        server = self.path / 'mise-installs/codebase-memory-mcp'
+        self.env['HOMEBREW_PREFIX'] = str(self.path)
+        self.cli('mise', f'test "$*" = "-C $HOME which codebase-memory-mcp" && echo {server}')
+        return server
+
     def test_codebase_memory_restricts_codex_to_the_analysis_profile(self):
-        self.fake(self.codebase_memory(self.home), 'cbm')
+        self.fake(self.pin_codebase_memory(), 'cbm')
         self.assertEqual(self.run_mcp('codebase-memory', 'codex').stdout.strip(), 'cbm --tool-profile=analysis')
         self.assertEqual(self.run_mcp('codebase-memory', 'claude').stdout.strip(), 'cbm')
 
+    def test_codebase_memory_without_its_pin_installed_says_how_to_install_it(self):
+        self.env['HOMEBREW_PREFIX'] = str(self.path)
+        self.cli('mise', 'echo "mise ERROR codebase-memory-mcp is not a mise bin" >&2; exit 1')
+        p = self.run_mcp('codebase-memory', 'claude')
+        self.assertEqual((p.returncode, p.stdout), (69, ''))
+        self.assertIn('codebase-memory: install the pinned server with mise -C ~ install', p.stderr)
+
+    def test_codebase_memory_is_pinned_for_every_platform_with_only_the_server_on_path(self):
+        pin = tomllib.loads(self.MISE_CONFIG.read_text())['tools']['github:DeusData/codebase-memory-mcp']
+        # Its archive also holds upstream's install.sh, which registers itself in every client.
+        self.assertEqual(pin['filter_bins'], 'codebase-memory-mcp')
+        self.assertIn('attestations_since', pin, 'a missing attestation must fail the install')
+        # Each release has several archives per platform, so each platform the feature supports names one.
+        manifest = tomllib.loads((FEATURES / 'agents.agent-mcp/feature.toml').read_text())
+        mise_os = {'darwin': 'macos', 'linux': 'linux'}
+        expected = {f'{mise_os[os_]}-{arch}' for os_ in manifest['platforms'] for arch in ('arm64', 'x64')}
+        self.assertEqual({p for p, options in pin['platforms'].items() if options.get('asset_pattern')}, expected)
+
     def test_codebase_memory_restores_its_settings_at_every_start(self):
-        server = self.codebase_memory(self.home)
+        self.home.mkdir()
+        server = self.pin_codebase_memory()
         server.parent.mkdir(parents=True)
         server.write_text('#!/bin/sh\necho "$*" >> "$HOME/calls"\n[ "$1" != config ] || { echo noise; exit 1; }\n')
         server.chmod(0o755)

@@ -1,2 +1,21 @@
 [tools]
 "github:github/github-mcp-server" = "2.2.0"
+
+# mise checks each archive against the digest GitHub reports and its artifact
+# attestation; attestations_since makes a missing attestation fail the install.
+# The archive also holds upstream's install.sh, which downloads the latest
+# release and registers it in every agent client it finds: filter_bins keeps
+# it off PATH.
+[tools."github:DeusData/codebase-memory-mcp"]
+version = "0.13.0"
+attestations_since = "0.13.0"
+filter_bins = "codebase-memory-mcp"
+
+# Named per platform: each release also carries .mcpb bundles and -ui- copies
+# of the same archives. Linux takes the static -portable build, as upstream's
+# installer does; the other links glibc 2.38 or later.
+[tools."github:DeusData/codebase-memory-mcp".platforms]
+macos-arm64 = { asset_pattern = "codebase-memory-mcp-darwin-arm64.tar.gz" }
+macos-x64 = { asset_pattern = "codebase-memory-mcp-darwin-amd64.tar.gz" }
+linux-arm64 = { asset_pattern = "codebase-memory-mcp-linux-arm64-portable.tar.gz" }
+linux-x64 = { asset_pattern = "codebase-memory-mcp-linux-amd64-portable.tar.gz" }
