@@ -98,7 +98,7 @@ does. This feature does not run there.
 
 - LinearMouse 0.14.0 or later (cask `linearmouse`, MIT). It updates itself, and the cask is
   `auto_updates`, so `brew upgrade` leaves it alone. An update keeps the Accessibility grant,
-  since the signature stays the same.
+  since macOS keys the grant on the Developer ID signature, which updates keep.
 - Accessibility for LinearMouse (**System Settings > Privacy & Security > Accessibility**),
   granted by hand once per Mac. macOS offers no unattended way to grant it outside MDM.
 - Logitech G HUB not installed. Its driver extension and agent handle the G buttons
@@ -177,7 +177,8 @@ Troubleshooting:
 - With Accessibility, LinearMouse's event tap receives pointer events and key events (it
   reads modifiers for mappings that need them), and it can change or post them. It grabs no
   device, and if its tap stalls, macOS disables the tap instead of holding input. It is open
-  source (MIT).
+  source (MIT), signed with its author's Developer ID (team `C5686NKYJ7`) and notarized;
+  `spctl -a -vv /Applications/LinearMouse.app` shows both.
 - `linearmouse.json` holds no credentials.
 
 ## Code Map
