@@ -30,9 +30,9 @@ vcs=""
 ref=$(git -C "$cwd" branch --show-current 2>/dev/null)
 if [ -n "$ref" ]; then
   if git -C "$cwd" status --porcelain 2>/dev/null | head -1 | grep -q .; then
-    vcs=$(printf ' \033[38;5;178m %s ±\033[0m' "$ref")   # dirty: p10k yellow
+    vcs=$(printf ' \033[38;5;178m %s ±\033[0m' "$ref")   # dirty: p10k yellow
   else
-    vcs=$(printf ' \033[38;5;76m %s\033[0m' "$ref")      # clean: p10k green
+    vcs=$(printf ' \033[38;5;76m %s\033[0m' "$ref")      # clean: p10k green
   fi
 fi
 

@@ -3508,9 +3508,11 @@ class ClaudeStatusLine(Fixture):
         return re.sub(r'\x1b\[[0-9;]*m', '', p.stdout), p.stdout
 
     def test_it_shows_how_full_the_context_and_the_limits_are(self):
+        subprocess.run(['git', 'init', '-q', '-b', 'main', str(self.path)], env=self.env, check=True, timeout=20)
         text, drawn = self.line(context_window={'used_percentage': 42.4},
                                 rate_limits={'five_hour': {'used_percentage': 63.2, 'resets_at': 52200},
                                              'seven_day': {'used_percentage': 91}})
+        self.assertIn('\ue0a0 main', text, "the branch has p10k's branch symbol")
         self.assertTrue(text.endswith('Opus  context ━━╌╌╌ 42%  5h ━━━╌╌ 63% until 14:30  week ━━━━━ 91%'), text)
         for color, percent in ((76, 42), (178, 63), (203, 91)):
             self.assertRegex(drawn, rf'\x1b\[38;5;{color}m[━╌]+ {percent}%')
