@@ -66,11 +66,15 @@ func run(args []string) int {
 			return listedVolumes, nil
 		}
 	}
+	exeDir := filepath.Dir(exe)
+	record := filepath.Join(exeDir, "granted")
+	job := os.Getenv("XPC_SERVICE_NAME")
+	parent := os.Getppid()
 	launcher := driveexec.Launcher{
 		Exe:     exe,
-		Record:  filepath.Join(filepath.Dir(exe), "granted"),
-		Job:     os.Getenv("XPC_SERVICE_NAME"),
-		Parent:  os.Getppid(),
+		Record:  record,
+		Job:     job,
+		Parent:  parent,
 		Volumes: volumes,
 		Stdin:   os.Stdin,
 		Stdout:  os.Stdout,

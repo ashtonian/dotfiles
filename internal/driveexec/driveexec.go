@@ -132,7 +132,8 @@ func (l Launcher) Run(args []string) int {
 		return ExitIOError
 	}
 	if len(blocking) > 0 {
-		fmt.Fprintf(l.Stderr, "drive-exec: not starting %s: %s\n", args[0], notGranted(l.Exe, blocking, provable))
+		reason := notGranted(l.Exe, blocking, provable)
+		fmt.Fprintf(l.Stderr, "drive-exec: not starting %s: %s\n", args[0], reason)
 		return ExitNotGranted
 	}
 
@@ -214,7 +215,8 @@ func (l Launcher) Probe(dirs []string) int {
 	for _, dir := range dirs {
 		volume, found := volumeOf(dir, volumes)
 		if !found {
-			fmt.Fprintf(l.Stderr, "drive-exec: %s is on no mounted drive (%s)\n", dir, describe(volumes))
+			mounted := describe(volumes)
+			fmt.Fprintf(l.Stderr, "drive-exec: %s is on no mounted drive (%s)\n", dir, mounted)
 			status = ExitUsage
 			break
 		}
@@ -256,8 +258,9 @@ func (l Launcher) Probe(dirs []string) int {
 		fmt.Fprintf(l.Stderr, "drive-exec: recording the grant: %v\n", err)
 		return ExitIOError
 	}
-	fmt.Fprintf(l.Stdout, "drive-exec: read %s; build %s holds the grant for %s volumes\n",
-		strings.Join(read, ", "), build[:12], strings.Join(kinds, " and "))
+	readList := strings.Join(read, ", ")
+	kindList := strings.Join(kinds, " and ")
+	fmt.Fprintf(l.Stdout, "drive-exec: read %s; build %s holds the grant for %s volumes\n", readList, build[:12], kindList)
 	return status
 }
 
@@ -297,7 +300,8 @@ func (l Launcher) checkResult() checkResult {
 		return result
 	}
 	if len(blocking) > 0 {
-		result := checkResult{State: "drift", Detail: notGranted(l.Exe, blocking, provable)}
+		reason := notGranted(l.Exe, blocking, provable)
+		result := checkResult{State: "drift", Detail: reason}
 		return result
 	}
 	result := checkResult{State: "ok", Detail: l.Exe + " holds a grant for every mounted drive, so its jobs start"}
@@ -346,7 +350,11 @@ func (l Launcher) grantedKinds(build string) ([]string, error) {
 		return nil, err
 	}
 	scanner := bufio.NewScanner(bytes.NewReader(recorded))
-	if !scanner.Scan() || scanner.Text() != build {
+	if !scanner.Scan() {
+		return nil, nil
+	}
+	recordedBuild := scanner.Text()
+	if recordedBuild != build {
 		return nil, nil
 	}
 	var kinds []string
@@ -383,13 +391,15 @@ func notGranted(exe string, blocking []Volume, provable []string) string {
 	}
 	advice := "At this Mac's screen, run `dotfiles-drive-access grant` and click Allow"
 	if len(uncovered) > 0 {
+		uncoveredList := describe(uncovered)
 		advice = fmt.Sprintf("No mounted drive can show a grant that covers %s: eject it, or attach a drive "+
 			"the jobs use and, at this Mac's screen, run `dotfiles-drive-access grant` and click Allow",
-			describe(uncovered))
+			uncoveredList)
 	}
+	blockingList := describe(blocking)
 	detail := fmt.Sprintf("%s holds no grant for %s, so its jobs do not start: a job that reads it would raise "+
 		"a privacy prompt, and until someone answers it every privacy check on this Mac waits. %s",
-		exe, describe(blocking), advice)
+		exe, blockingList, advice)
 	return detail
 }
 
@@ -410,7 +420,7 @@ func describe(volumes []Volume) string {
 // real paths already, and looking one up could wait on a share that does
 // not answer.
 func volumeOf(dir string, volumes []Volume) (Volume, bool) {
-	clean := filepath.Clean(resolved(dir))
+	clean := resolved(dir)
 	var best Volume
 	found := false
 	for _, volume := range volumes {
@@ -475,7 +485,9 @@ func exitStatus(state *os.ProcessState) int {
 // writeAtomically replaces path with data, so a reader sees the old record or
 // the new one.
 func writeAtomically(path string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	dir := filepath.Dir(path)
+	pattern := "." + filepath.Base(path) + ".*"
+	tmp, err := os.CreateTemp(dir, pattern)
 	if err != nil {
 		return err
 	}

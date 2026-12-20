@@ -212,7 +212,8 @@ func terminalDelivers(sig os.Signal) bool {
 	if !ok {
 		return false
 	}
-	ours := foreground == syscall.Getpgrp()
+	group := syscall.Getpgrp()
+	ours := foreground == group
 	return ours
 }
 
