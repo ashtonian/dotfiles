@@ -15,8 +15,10 @@ relocate the installer or rewrite LaunchAgent templates.
 | `DOTFILES_OVERLAY_DIR` | Directory path | `~/.dotfiles-overlays` | The engine's `--overlay-dir`: one overlay checkout per context, at `<dir>/<overlay>`. Sync asks the engine (`dotfiles overlays`) which to sync, so it never needs this itself |
 | `DOTFILES_BIN` | File path | `~/.local/bin/dotfiles` | The engine binary sync builds from the checkout (when `go.mod`, `go.sum`, `cmd/` or `internal/` is newer than it) and runs as `dotfiles apply`; `install.sh` and `bin/otel-agent` run the same path |
 | `DOTFILES_LAUNCHCTL` | File path | `/bin/launchctl` | The launchctl the engine runs to load and unload LaunchAgents; tests point it at a stand-in |
+| `DRIVE_EXEC_DIR` | Directory path | `~/.local/libexec/drive-exec` | `dotfiles-drive-access`: where drive-exec, the hash of the sources it was built from (`source.sha256`) and its grant record (`granted`, one line per kind) live, each one file replaced in place. A build that a KILL stops leaves its `.drive-exec.*` temporary file, which the next build removes. The drive jobs' LaunchAgent templates name the default ([Drive access](#drive-access)) |
+| `DRIVE_EXEC_DRIVES` | Colon-separated directory paths | unset: drive-exec asks the system | drive-exec: the mounted drives, as physical removable volumes, instead of the volumes under `/Volumes` it would find. Tests set it. A drive-exec that launchd started (a job's, or the grant job's, main program) ignores it, so nothing in a job's environment can start a job beside a drive without its grant, or record a grant |
 | `DOTFILES_MUXY_APP` | Directory path | unset: `~/Applications/Muxy.app` if it holds the tool, else `/Applications/Muxy.app` | The Muxy app whose `Contents/MacOS/muxy` the engine runs to read and set Muxy settings; when set, the only one tried |
-| `XPC_SERVICE_NAME` | launchd label | set by launchd in a job's processes | The job a `dotfiles apply` runs in. apply never reloads or unloads that job, which would stop the run; a later apply outside it does ([LaunchAgents](#launchagents)) |
+| `XPC_SERVICE_NAME` | launchd label | set by launchd in a job's processes | The job a `dotfiles apply` runs in. apply never reloads or unloads that job, which would stop the run; a later apply outside it does ([LaunchAgents](#launchagents)). drive-exec's `--probe` reads drives and records a grant only when it names `com.ashtonian.drive-access-grant` and launchd is its parent ([Drive access](#drive-access)) |
 | `DOTFILES_PROFILES` | Comma-separated names | unset | `install.sh`: first-install profiles, as for `--profiles`. An existing manifest takes precedence |
 | `SYNC_QUIET_MINUTES` | Minutes | `30` | Sync skips a repository whose newest tracked edit is younger than this, so half-finished work is not committed |
 | `SYNC_CONNECTIVITY_URL` | URL | `https://github.com` | Sync's reachability check, a HEAD request before any network step; set it in the `dotfiles.sync` template's `EnvironmentVariables` to probe another host |
@@ -190,9 +192,9 @@ profiles enable without running an installer.
 | ----- | ----------------- | ---- | -------------------------- |
 | `com.dotfiles.sync` | `dotfiles.sync` (base) | Every 4 hours and at load | |
 | `com.dotfiles.update` | `dotfiles.update` (base) | Fridays 09:00, or at wake | |
-| `com.ashtonian.disk-hygiene` | `macos.disk-hygiene` (base) | Daily 04:15, or at wake | |
-| `com.ashtonian.gitstead` | `tool.gitstead` (dev) | Every hour and at load, through `gate-lock run` ([gitstead sync](#gitstead-sync)) | `/opt/homebrew/bin/gitstead`, `~/.local/bin/gate-lock` |
-| `com.ashtonian.go-cache-trim` | `tool.go-cache-trim` (base) | Hourly and at load | `/opt/homebrew/bin/go` |
+| `com.ashtonian.disk-hygiene` | `macos.disk-hygiene` (base) | Daily 04:15, or at wake, under [drive-exec](#drive-access) | `~/.local/libexec/drive-exec/drive-exec` |
+| `com.ashtonian.gitstead` | `tool.gitstead` (dev) | Every hour and at load, through `gate-lock run` ([gitstead sync](#gitstead-sync)), under [drive-exec](#drive-access) | `/opt/homebrew/bin/gitstead`, `~/.local/bin/gate-lock`, `~/.local/libexec/drive-exec/drive-exec` |
+| `com.ashtonian.go-cache-trim` | `tool.go-cache-trim` (base) | Hourly and at load, under [drive-exec](#drive-access) | `/opt/homebrew/bin/go`, `~/.local/libexec/drive-exec/drive-exec` |
 | `com.ashtonian.gpg-agent` | `tool.gpg-agent` (base) | Service, GUI login only | `/opt/homebrew/bin/gpgconf` |
 | `com.ashtonian.muxy-reconcile` | `tool.muxy` (desktop) | At load, when a server list is added or removed, when apply rewrites its generated files (`muxy.reconcile`, `muxy.exclude_servers`), and hourly | `/Applications/Muxy.app`, `/opt/homebrew/bin/python3` |
 | `com.ashtonian.codex-remote-control` | `agents.codex` (dev) | Service | `/opt/homebrew/bin/codex` |
@@ -238,8 +240,7 @@ macOS asks once for some of these jobs; answer on the Mac's screen:
 | Agent | Prompt or grant |
 | ----- | --------------- |
 | `com.dotfiles.sync`, `com.dotfiles.update` | Nothing for their own steps, which cache on the internal disk ([Run caches](#run-caches)). Where `go env` puts Go's caches on a drive, Homebrew's install of a Brewfile `go` entry asks whether `go` may access files on a removable volume |
-| `com.ashtonian.disk-hygiene` | Allow `bash` to access files on a removable volume (the drives' `tmp` and `cache/xdg`) |
-| `com.ashtonian.gitstead` | Allow `bash` (the gate lock) and `gitstead` to access files on a removable volume, where the Studio and the mini keep their repositories |
+| `com.ashtonian.disk-hygiene`, `com.ashtonian.go-cache-trim`, `com.ashtonian.gitstead` | Allow `drive-exec` to access files on a removable volume, and on a network volume where a share is mounted, once per build of it: run `dotfiles-drive-access grant` at the Mac's screen ([Drive access](#drive-access)). The programs it starts (`bash`, `gitstead`, `git`, `go`) need nothing of their own |
 | `com.ashtonian.codex-remote-control` | Full Disk Access for `~/.local/libexec/codex-stable/bin/codex` ([Codex service](#codex-service)) |
 | `com.ashtonian.opencode` | Full Disk Access for `~/.local/libexec/opencode-stable/bin/opencode` |
 | `com.ashtonian.otel-agent` | Allow `otelcol-contrib` to find devices on the local network, once per release |
@@ -462,6 +463,84 @@ the `go install` it runs for a Brewfile's `go` entries (feature
 on a drive, a sync that installs a missing Go tool can wait on the prompt for
 `go`. Allow it once on the screen, or install the tool from a terminal with
 `brew bundle install --file ~/.config/dotfiles/generated/Brewfile`.
+
+### Drive access
+
+`com.ashtonian.disk-hygiene`, `com.ashtonian.go-cache-trim` and
+`com.ashtonian.gitstead` read drives: the caches `bin/disk-hygiene` moves
+there, a `GOCACHE` there, and the repositories gitstead keeps there. macOS lets
+a launchd job read a removable or network volume only once the program launchd
+started holds that kind's grant, and judges the programs it starts (`bash`,
+`git`, `gitstead`, `go`) as that one. Homebrew's programs are signed ad hoc, so
+each upgrade is a new program to macOS, and the job's next read raises a prompt
+on the screen. While that prompt waits, every privacy check on the Mac waits
+behind it: any program's first read of a drive fails after about 20 seconds
+with `Interrupted system call`, over SSH and in agents' `git` too, and the
+kernel logs `(Sandbox) watchdog expired for approval entry`. Stopping the
+program that asked does not take the prompt away; only an answer does.
+
+So those jobs start `drive-exec` (`cmd/drive-exec`), which starts the job's
+command as its child, passes launchd's TERM on to it, and exits with the
+command's status. Feature `macos.drive-access` builds it into
+`~/.local/libexec/drive-exec` with `dotfiles-drive-access`, which it links into
+`~/.local/bin`, signed ad hoc as `com.ashtonian.drive-exec`. It rebuilds it
+only when its own sources (`cmd/drive-exec`, `internal/driveexec`) change,
+never for a Go or Homebrew upgrade, and the build needs no network. Its grants
+last until those sources change.
+
+drive-exec starts nothing while a drive it holds no grant for is mounted. It
+exits 77 and says why in the job's log, and the feature's check reports
+`drift` (`hooks.apply ran, and the check still reports drift: …`) on every
+apply and in the [shell notice](#shell-notice) until someone grants it. A drive
+is a volume under `/Volumes` that macOS asks about: a network share (the
+network-volume grant), or a local volume on removable media or an external
+device as Disk Arbitration reports it (`diskutil info`'s
+`RemovableMediaOrExternalDevice`), read-only volumes and disk images included
+(the removable-volume grant). A local volume `diskutil` cannot classify counts
+as removable, and the check says why. Internal volumes need no grant. With no
+drive mounted drive-exec starts its jobs, so a Mac without drives needs
+nothing. A disk image mounted on a Mac whose drive-exec has no removable-volume
+grant holds the jobs until it is ejected, or a drive is attached and granted
+(the grant then covers the image too). A non-local mount other than an SMB,
+AFP, NFS or WebDAV share, such as a FUSE one, holds them the same way until
+the network-volume grant is shown on a real share.
+
+To grant it, at the Mac's screen, or over SSH while someone watches the screen
+(Screen Sharing works):
+
+```sh
+dotfiles-drive-access grant
+```
+
+It starts `drive-exec --probe` on every mounted drive as the launchd job
+`com.ashtonian.drive-access-grant`, the way the jobs run, and macOS asks
+whether "drive-exec" may access files on a removable volume (and on a network
+volume, when one is mounted). Click Allow: the probe reads each drive, records
+the build's SHA-256 and the kinds granted in
+`~/.local/libexec/drive-exec/granted`, and the command prints `granted`. A
+kind read before a refusal of another stays granted, and a kind macOS refuses
+(`Operation not permitted`) leaves the record, so its jobs wait for a grant
+instead of failing on every read. A directory whose own permissions keep you
+out (`Permission denied`) shows nothing about the grant: name one you can read.
+Only a physical drive or
+a network share can show a grant: macOS may not protect a disk image or a
+volume `diskutil` cannot classify, so reading one proves nothing, and grant
+leaves them out. They are covered once the removable-volume grant is. A probe
+runs only as that job's main program, whose parent is launchd; run any other
+way, such as from a terminal, it refuses, since macOS would judge the
+terminal's grant, not drive-exec's. The command waits 300 seconds
+(`--timeout`); a prompt nobody answered by then stays on the screen and holds
+every privacy check until someone does. A drive that does not respond also
+runs out the time. macOS remembers Don't Allow: turn
+`drive-exec` on under System Settings > Privacy & Security > Files & Folders,
+then grant again. `dotfiles-drive-access check` says whether the jobs start.
+
+The grants are for drives, not Full Disk Access, and they cover whatever runs
+under drive-exec: a program that can start a launchd job as you can read your
+drives through it, as it could through Homebrew's `bash` while `bash` held the
+grant. `com.dotfiles.sync` and `com.dotfiles.update` do not run under
+drive-exec, so a missing grant never stops them, and they cache on the internal
+disk ([Run caches](#run-caches)).
 
 ### Codex service
 
@@ -992,6 +1071,8 @@ Run `dotfiles doctor`; it changes nothing and lists each problem with its path.
 
 | Symptom | Check and recovery |
 | ------- | ------------------ |
+| `problem macos.drive-access: hooks.apply ran, and the check still reports drift: … holds no grant for /Volumes/<drive> (removable)`, or a drive job's log says `drive-exec: not starting …` and its last exit is 77 | drive-exec has no grant for that kind of drive yet: on its first install, after a change to its sources, or the first time a network share is mounted. The drive jobs start nothing while it is mounted. At the Mac's screen run `dotfiles-drive-access grant` and click Allow ([Drive access](#drive-access)). `(…; its kind is unknown: …)` means `diskutil` could not classify the volume, which then counts as removable. |
+| Every program's first read of an external drive waits about 20 seconds and fails with `Interrupted system call`, over SSH too | A macOS privacy prompt waits on the Mac's screen, and every privacy check waits behind it. Answer it there (Screen Sharing works); stopping the program that asked does not withdraw it. `/usr/bin/log show --last 2h --info --predicate 'eventMessage CONTAINS "by TCC for" OR eventMessage CONTAINS "CFUserNotification response"'` shows what was asked and answered. drive-exec starts no job while a drive it holds no grant for is mounted, so the drive jobs ask only if a grant was reset (`tccutil reset`) after `dotfiles-drive-access grant` recorded it: grant it again. |
 | `a file is in the way` | A real file sits where a link goes. Compare it with the tracked file the message names, keep what you need (in the repository if it should be shared), move the file aside, and run `dotfiles apply`. |
 | `edited here since dotfiles last wrote it` | A managed copy was changed locally, by hand or by the app that rewrites it. Keep it with `dotfiles adopt <path>`, which writes it into the tracked file (sync publishes it like any tracked edit), or delete the local file and run `dotfiles apply` to take the repository's version. |
 | `not a managed copy or app setting on this machine` (exit 64) | `dotfiles adopt` names only files an enabled feature installs as a copy, and app settings an enabled feature owns, as `<store>:<key>` (`muxy:appearance.dark_theme`); linked files are edited in place and need no adopt. Flags go before the targets. |
