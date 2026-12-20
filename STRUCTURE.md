@@ -64,11 +64,11 @@ A feature's `hooks/` holds the scripts its `[hooks]` and `[check]` tables name
 | Feature | Profiles | Platforms | Installs |
 | ------- | -------- | --------- | -------- |
 | `agents.agent-mcp` | dev | darwin, linux | `~/.config/agent-mcp`, `~/.local/bin/agent-mcp`, the credential helpers in `~/.claude/mcp` (`github-headers.sh`, `context7-headers.sh`, `grafana.sh`) |
-| `agents.claude` | dev | all | `~/.claude/rules/claude-code.md`, `~/.claude/statusline-p10k.sh`, `~/.local/bin/claude-subagent-economics`; zshrc fragment: `claudemore`, `claudemax`, `claudefleet`, `claudeclean`; setting `claude.remote_control`; requires `agents.delegation` and `agents.rules`; sync installs Claude Code natively where it is on |
-| `agents.claude.theme` | dev | all | copies `~/.claude/themes/dracula.json`; Claude Code setting `theme` |
+| `agents.claude` | dev | all | `~/.claude/rules/claude-code.md`, `~/.claude/statusline-p10k.sh`, `~/.claude/output-styles/scannable.md`, `~/.local/bin/claude-subagent-economics`; zshrc fragment: `claudemore`, `claudemax`, `claudefleet`, `claudeclean`; setting `claude.remote_control`; requires `agents.delegation` and `agents.rules`; sync installs Claude Code natively where it is on |
+| `agents.claude.theme` | dev | all | copies `~/.claude/themes/dracula.json`; hooks that install the Claude Code plugins in `plugins.json` at its commit: the mod [dracula-stream](https://github.com/ashtonian/dracula-stream), which colors code, commands, diffs, prompts and replies as VS Code's Dracula does, and prismantis, for tables, charts and diagrams; Claude Code setting `theme` |
 | `agents.codex` | dev | darwin | `~/.codex/AGENTS.md` (a link to `generated/AGENTS.md`); `agent_rules` fragment `codex-rules.md`; LaunchAgents `com.ashtonian.codex-remote-control` and `com.ashtonian.codex-update` (with the codex cask); setting `codex.remote_control`; zshrc fragment: `gptmore`, `gptmax`; requires `agents.delegation` and `agents.rules` |
 | `agents.claude.bash` | dev | darwin, linux | Root-owned `managed-settings.d/50-dotfiles.json` through `bin/dotfiles-agents` hooks (`sudo`): checked by every apply, installed by `dotfiles apply --sudo`, removed when off |
-| `agents.codex.bash` | dev | darwin, linux | Root-owned `/etc/codex/config.toml`, the same way |
+| `agents.codex.bash` | dev | darwin, linux | Root-owned `/etc/codex/config.toml`, the same way; links `~/.codex/themes/dracula-stream.tmTheme`, the theme it names |
 | `agents.rules` | dev (required) | all | `~/.claude/CLAUDE.md`; the first `agent_rules` fragment |
 | `agents.skills` | dev | all | Skills Claude Code and Codex share, linked once into `~/.claude/skills/<name>` and once as `~/.codex/skills/<name>` pointing at the same folder: `domain-research` |
 | `agents.delegation` | dev (required) | all | `~/.local/bin/agent-spend`, `~/.config/agent-delegation/policy.md`, `~/.claude/agents/{scout,reader}.md`, `~/.codex/agents/{scout,reader}.toml` |
