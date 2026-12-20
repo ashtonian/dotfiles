@@ -33,7 +33,7 @@
 #   DRIVE_EXEC_DIR     where drive-exec, its source hash and its grant record live
 #                      (default ~/.local/libexec/drive-exec)
 #   DRIVE_EXEC_DRIVES  read by drive-exec run here: the mounted drives, colon-separated
-#                      (tests); the grant job, which launchd starts, never sees it
+#                      (tests); a drive-exec launchd started, as the grant job's is, ignores it
 #
 # EXIT STATUS: 0 ok; 1 check found drive-exec missing, stale or waiting for a
 # grant (check --json exits 0 and says so in its result); 64 usage; 69 Go is

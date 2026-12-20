@@ -37,7 +37,7 @@ func launcher(t *testing.T, build string, volumes ...Volume) (*Launcher, *bytes.
 		Exe:     exe,
 		Record:  filepath.Join(dir, "granted"),
 		Job:     GrantJob,
-		Parent:  launchdPID,
+		Parent:  LaunchdPID,
 		Volumes: func() ([]Volume, error) { return volumes, nil },
 		ReadDir: ReadDir,
 		Stdin:   strings.NewReader(""),
@@ -235,7 +235,7 @@ func TestProbeRunsOnlyAsTheGrantJobsMainProgram(t *testing.T) {
 		parent int
 	}{
 		{"a terminal", "application.com.googlecode.iterm2.1234", 4242},
-		{"another job", "com.ashtonian.gitstead", launchdPID},
+		{"another job", "com.ashtonian.gitstead", LaunchdPID},
 		{"the grant job's name set by a terminal", GrantJob, 4242},
 	}
 	for _, tt := range tests {

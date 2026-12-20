@@ -19,7 +19,9 @@
 // any parent could set, and the parent must be launchd, which only a launchd
 // job's main program has. DRIVE_EXEC_DRIVES, when set, lists the mounted
 // drives instead of asking the system: physical removable volumes,
-// colon-separated. Tests set it.
+// colon-separated. Tests set it; a drive-exec launchd started ignores it, so
+// no environment a job inherits can start it beside a drive without a grant,
+// or have a probe record one.
 //
 // Exit status: COMMAND's own, or 128+n when signal n ended it; 64 usage, or
 // --probe outside the grant job or of a directory on no drive; 66 DIR does not
@@ -55,13 +57,14 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "drive-exec: finding its own executable:", err)
 		return driveexec.ExitIOError
 	}
+	parent := os.Getppid()
 	ctx := context.Background()
 	volumes := func() ([]driveexec.Volume, error) {
 		mounted, mountErr := driveexec.MountedVolumes(ctx)
 		return mounted, mountErr
 	}
 	listed, ok := os.LookupEnv("DRIVE_EXEC_DRIVES")
-	if ok {
+	if ok && parent != driveexec.LaunchdPID {
 		volumes = func() ([]driveexec.Volume, error) {
 			listedVolumes := listedDrives(listed)
 			return listedVolumes, nil
@@ -70,7 +73,6 @@ func run(args []string) int {
 	exeDir := filepath.Dir(exe)
 	record := filepath.Join(exeDir, "granted")
 	job := os.Getenv("XPC_SERVICE_NAME")
-	parent := os.Getppid()
 	launcher := driveexec.Launcher{
 		Exe:     exe,
 		Record:  record,

@@ -67,8 +67,8 @@ const (
 // launcher's own grant.
 const GrantJob = "com.ashtonian.drive-access-grant"
 
-// launchdPID is launchd's process id, the parent of every job's main program.
-const launchdPID = 1
+// LaunchdPID is launchd's process id, the parent of every job's main program.
+const LaunchdPID = 1
 
 // forwarded are the signals the launcher passes on to its command. launchd
 // stops a job with SIGTERM to the launcher alone.
@@ -190,7 +190,7 @@ func (l Launcher) Run(args []string) int {
 // job's main program (GrantJob): the read is then the job's own, macOS asks on
 // the screen, and the read waits for the answer.
 func (l Launcher) Probe(dirs []string) int {
-	if l.Job != GrantJob || l.Parent != launchdPID {
+	if l.Job != GrantJob || l.Parent != LaunchdPID {
 		fmt.Fprintf(l.Stderr, "drive-exec: --probe runs only as the main program of the launchd job %s, which "+
 			"`dotfiles-drive-access grant` starts; run any other way, macOS judges the program that started it, "+
 			"not drive-exec\n", GrantJob)
