@@ -4670,9 +4670,12 @@ class DriveAccess(Fixture):
         source = repo / 'internal/driveexec/driveexec.go'
         source.write_text(source.read_text().replace('so its jobs start"', 'so its jobs start."'))
         self.assertIn('built from other sources', self.check()['detail'])
+        killed = fresh / '.drive-exec.Kd9xQ2'
+        killed.write_bytes(b'what a build stopped by KILL left')
         p = self.access('install')
         self.assertEqual(p.stdout, f'built      {exe}\n', p.stderr)
         self.assertEqual(self.check()['state'], 'drift', 'a new build is a new program to macOS: not granted')
+        self.assertFalse(killed.exists(), 'the next build removes what a killed one left')
 
     def test_check_says_whether_its_jobs_start(self):
         self.assertEqual(self.check()['state'], 'drift', 'a drive is mounted, and this build has no grant')

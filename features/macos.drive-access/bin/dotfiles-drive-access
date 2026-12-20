@@ -106,6 +106,9 @@ install() {
     mv -f "$tmp" "$exe"
     trap - EXIT
     printf '%s\n' "$want" >"$dir/source.sha256"
+    # A build a KILL stopped (the hook's timeout, a sync's deadline) never ran
+    # its trap and left its temporary file; the build that replaces it removes it.
+    find "$dir" -maxdepth 1 -type f -name '.drive-exec.*' -delete
     printf 'built      %s\n' "$exe"
 }
 
