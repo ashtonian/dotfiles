@@ -151,12 +151,20 @@ def main():
     if path is None:
         state, detail = "ok", "Claude Code is not installed here"
     else:
-        state, detail = check(Claude(path, BUDGET_SECONDS[mode]))
+        try:
+            state, detail = check(Claude(path, BUDGET_SECONDS[mode]))
+        except FAILURES as error:
+            # A check reports its own failure and exits 0, so the engine shows
+            # the reason (docs/MACHINE-FEATURES.md, Hooks and checks).
+            state, detail = "error", str(error)
     print(json.dumps({"state": state, "detail": detail}))
 
+
+# What a failing claude, an unreadable settings.json or claude's output raise.
+FAILURES = (OSError, ValueError, RuntimeError)
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, RuntimeError) as error:
+    except FAILURES as error:
         sys.exit(f"agents.claude.theme: {error}")

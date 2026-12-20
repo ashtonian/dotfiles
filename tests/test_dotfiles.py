@@ -2109,10 +2109,13 @@ class RealFeatures(Fixture):
 
     def stub_claude(self):
         """A `claude plugin` that downloads nothing: it keeps the settings the
-        real one writes and, in a file of its own, the version it installed."""
+        real one writes and, in a file of its own, the version it installed.
+        With CLAUDE_STUB_FAIL set, every call fails with that message."""
         cli = self.bin / 'claude'
         cli.write_text(f'''#!{sys.executable}
-import json, pathlib, sys
+import json, os, pathlib, sys
+if os.environ.get('CLAUDE_STUB_FAIL'):
+    sys.exit(os.environ['CLAUDE_STUB_FAIL'])
 home = pathlib.Path.home() / '.claude'
 settings, versions = home / 'settings.json', home / 'stub-plugins.json'
 config = json.loads(settings.read_text()) if settings.exists() else {{}}
@@ -2701,6 +2704,13 @@ else:
         self.assertFalse(theme.exists())
         for key in plugins:
             self.assertEqual(json.loads(settings.read_text())[key], {}, 'and takes the plugins with it')
+
+    def test_the_theme_check_reports_why_claude_failed(self):
+        self.converge('base,dev')
+        self.env['CLAUDE_STUB_FAIL'] = 'claude: no plugin list today'
+        p = self.dotfiles('doctor')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('agents.claude.theme -> error: claude plugin list: exit 1: claude: no plugin list today', p.stdout)
 
     def test_the_theme_puts_its_plugins_back_at_the_pinned_commit_versions_and_options(self):
         self.converge('base,dev')
