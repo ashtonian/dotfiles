@@ -563,7 +563,7 @@ The target catalog, grouped by category; each row is one toggle. Rollout step
 | Linux | `linux.linger`, `linux.firewall`, `linux.flatpak` |
 | Windows | `windows.powershell-profile`, `windows.developer-mode` (lets the engine use symlinks; needs admin once), `windows.terminal`, `windows.git-bash` |
 | browsers | see [Browsers](#browsers) |
-| tools | `tool.toggl-focus`, `tool.gitstead`, `tool.go-cache-trim`, `tool.disk-hygiene`, `tool.aws-profile`, `tool.gpg-signing`, `tool.helm`, `tool.karabiner`, `tool.muxy` |
+| tools | `tool.toggl-focus`, `tool.gitstead`, `tool.go-cache-trim`, `tool.disk-hygiene`, `tool.aws-profile`, `tool.gpg-signing`, `tool.helm`, `tool.linearmouse`, `tool.muxy` |
 | security | `security.listeners-loopback` (opencode binds to loopback and the Codex app-server to a Unix socket; no feature listens on the LAN) |
 
 ## Mackup

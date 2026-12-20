@@ -2450,10 +2450,6 @@ else:
         shared = tomllib.loads((FEATURES / 'tool.muxy/muxy.toml').read_text())
         self.assertEqual(json.loads(self.muxy_settings.read_text()), shared | {'appearance.layout': 'project_focused'},
                          'the shared Muxy settings are set, and the rest of Muxy is left alone')
-        if sys.platform == 'darwin':
-            karabiner = self.home / '.config/karabiner/karabiner.json'
-            self.assertTrue(karabiner.is_file() and not karabiner.is_symlink(),
-                            'Karabiner replaces karabiner.json when it saves, so the file is a copy')
         for stub in ('.zshenv', '.zprofile', '.zshrc', '.zlogin', '.bashrc', '.bash_profile', '.gitconfig', '.ssh/config'):
             self.assertFalse((self.home / stub).is_symlink(), stub + ' is a local stub')
         self.assertTrue((self.home / '.config/zsh/00-init.zsh').is_symlink())
@@ -2598,6 +2594,36 @@ else:
         self.assertFalse((self.home / '.local/state/host-metrics').exists())
         self.assertFalse((self.home / 'Library/Logs/host-metrics').exists())
         self.assertTrue((self.home / '.config/otel-agent/config.yaml').is_symlink())
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'tool.linearmouse is a macOS feature')
+    def test_linearmouse_is_opt_in_and_comes_and_goes_with_its_agent(self):
+        brewfile = self.converge('base,dev,desktop')
+        self.assertNotIn('# tool.linearmouse', brewfile, 'no profile turns it on')
+        machine = self.home / '.config/dotfiles/machine.toml'
+        manifest = machine.read_text()
+        machine.write_text(manifest + '\n[features]\nenable = ["tool.linearmouse"]\n')
+        p = self.dotfiles('apply')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        brewfile = (self.home / '.config/dotfiles/generated/Brewfile').read_text()
+        self.assertIn('cask "linearmouse" # tool.linearmouse', brewfile)
+        config = self.home / 'Library/Application Support/linearmouse/linearmouse.json'
+        self.assertTrue(config.is_file() and not config.is_symlink(),
+                        'LinearMouse replaces the file when it saves, so it is a copy')
+        self.assertEqual(config.read_text(), (FEATURES / 'tool.linearmouse/home' / config.relative_to(self.home)).read_text())
+        label = 'com.ashtonian.linearmouse'
+        if Path('/Applications/LinearMouse.app').exists():
+            self.assertTrue((self.launchd / label).exists(), 'loaded')
+            self.assertTrue((self.home / 'Library/Logs/linearmouse').is_dir())
+        else:
+            self.assertFalse(self.agent(label).exists(), 'it waits for the app')
+            self.assertIn(f'waiting     {label}: installs once', self.dotfiles('doctor').stdout)
+
+        machine.write_text(manifest)
+        p = self.dotfiles('apply')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertFalse(config.exists())
+        self.assertFalse(self.agent(label).exists())
+        self.assertFalse((self.launchd / label).exists(), 'unloaded too')
 
     @unittest.skipUnless(sys.platform == 'darwin', 'tool.muxy is a macOS feature')
     def test_a_desktop_mac_gets_muxy_from_the_app_and_its_server_list_job(self):
@@ -7401,37 +7427,27 @@ class HelmRegistryConfig(Fixture):
         self.assertFalse((self.path / 'config.json').exists(), 'nothing is created')
 
 
-class Karabiner(unittest.TestCase):
-    """The managed karabiner.json (tool.karabiner, docs/KARABINER.md)."""
-    CONFIG = FEATURES / 'tool.karabiner/home/.config/karabiner/karabiner.json'
+class LinearMouse(unittest.TestCase):
+    """tool.linearmouse's configuration and LaunchAgent (docs/LINEARMOUSE.md)."""
+    FEATURE = FEATURES / 'tool.linearmouse'
+    CONFIG = FEATURE / 'home/Library/Application Support/linearmouse/linearmouse.json'
+    AGENT = FEATURE / 'launchagents/com.ashtonian.linearmouse.plist'
 
-    def setUp(self):
-        self.profile, = json.loads(self.CONFIG.read_text())['profiles']
+    def test_the_forward_button_opens_mission_control_from_any_device(self):
+        # A click Synergy forwards has no HID sender, and LinearMouse credits it to whichever
+        # device last moved, so only a scheme with no device condition matches it reliably.
+        scheme, = json.loads(self.CONFIG.read_text())['schemes']
+        self.assertNotIn('if', scheme)
+        self.assertEqual(scheme['buttons']['mappings'], [
+            {'trigger': {'input': {'button': 4}}, 'outcomes': {'shortPress': 'missionControl'}}])
 
-    def rule(self, description_start):
-        rules = [r for r in self.profile['complex_modifications']['rules']
-                 if r['description'].startswith(description_start)]
-        self.assertEqual(len(rules), 1, description_start)
-        return rules[0]
-
-    def test_the_mouse_rule_names_only_mice_karabiner_modifies(self):
-        # Karabiner ignores a pointing device unless `devices` enables it, so a rule naming any
-        # other mouse would never see its buttons.
-        modified = [d['identifiers'] for d in self.profile['devices'] if d.get('ignore') is False]
-        manipulator, = self.rule('G502 X PLUS')['manipulators']
-        self.assertEqual(manipulator['to'], [{'key_code': 'mission_control'}])
-        condition, = manipulator['conditions']
-        self.assertEqual(condition['type'], 'device_if')
-        self.assertTrue(condition['identifiers'])
-        for mouse in condition['identifiers']:
-            self.assertIn(dict(mouse, is_pointing_device=True), modified)
-
-    def test_non_apple_keyboards_keep_plain_function_keys(self):
-        manipulators = self.rule('Non-Apple keyboards')['manipulators']
-        self.assertEqual([m['from']['key_code'] for m in manipulators], [f'f{i}' for i in range(1, 13)])
-        for m in manipulators:
-            self.assertEqual(m['to'], [{'key_code': m['from']['key_code']}])
-            self.assertEqual([c['type'] for c in m['conditions']], ['device_unless'])
+    def test_the_agent_opens_one_copy_through_launchservices(self):
+        # LinearMouse has no single-instance guard: a second copy would act on every click too.
+        agent = plistlib.loads(self.AGENT.read_bytes())
+        entry, = tomllib.loads((self.FEATURE / 'feature.toml').read_text())['provides']['launch_agent']
+        self.assertEqual(agent['ProgramArguments'], ['/usr/bin/open', '-g', *entry['when_exists']])
+        self.assertTrue(agent['RunAtLoad'])
+        self.assertNotIn('KeepAlive', agent)
 
 
 if __name__ == '__main__':

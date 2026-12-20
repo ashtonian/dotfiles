@@ -1,0 +1,14 @@
+id = "tool.linearmouse"
+description = "LinearMouse, started at login: a mouse's forward button (the G502 X PLUS's G5) opens Mission Control, including a click Synergy forwards from another Mac"
+category = "tools"
+platforms = ["darwin"]
+
+[provides]
+cask = ["linearmouse"]
+# LinearMouse saves its configuration by an atomic replace; as a copy, a change made in its
+# settings window shows as drift for `dotfiles adopt`.
+copy = ["Library/Application Support/linearmouse/linearmouse.json"]
+
+[[provides.launch_agent]]
+plist = "launchagents/com.ashtonian.linearmouse.plist"
+when_exists = ["/Applications/LinearMouse.app"]

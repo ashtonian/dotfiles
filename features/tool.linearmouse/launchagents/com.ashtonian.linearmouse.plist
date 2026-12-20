@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Starts LinearMouse at login (tool.linearmouse, docs/LINEARMOUSE.md). open goes through
+  LaunchServices, which never starts a second copy of a running app: LinearMouse has no
+  single-instance guard, and two copies would each act on every click, opening Mission
+  Control and closing it again. So no KeepAlive, and no direct exec of the binary. The app
+  is opened by path, the path when_exists waits for, never a stray copy elsewhere.
+  dotfiles apply installs it for the tool.linearmouse feature, with $HOME replaced.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.ashtonian.linearmouse</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/open</string>
+        <string>-g</string>
+        <string>/Applications/LinearMouse.app</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
+    <key>StandardErrorPath</key>
+    <string>$HOME/Library/Logs/linearmouse/open.err</string>
+</dict>
+</plist>

@@ -36,7 +36,7 @@ This file maps the checked-in implementation.
 ├── docs/SPOTLIGHT.md        # Spotlight privacy exclusions (macos.spotlight)
 ├── docs/LOCAL-NETWORK.md    # Local Network privacy allow-lists (macos.local-network)
 ├── docs/PASSKEYS.md         # Passkey prompts off (browser.passkeys-off)
-├── docs/KARABINER.md       # Mouse buttons through Karabiner-Elements (tool.karabiner)
+├── docs/LINEARMOUSE.md     # Mouse buttons through LinearMouse (tool.linearmouse)
 ├── docs/MUXY.md            # The other Macs as Muxy remote servers (tool.muxy)
 ├── Software.md              # Historical software notes
 ├── software_list.md         # Historical installed-package snapshot
@@ -110,7 +110,7 @@ A feature's `hooks/` holds the scripts its `[hooks]` and `[check]` tables name
 | `tool.gpg-agent` | base | darwin | LaunchAgent `com.ashtonian.gpg-agent` (with Homebrew's gnupg) |
 | `tool.helm` | base | darwin, linux | `~/.config/helm/registry/config.json`, created once by its apply hook (0600, a placeholder entry) and never linked, copied or changed after, since `helm registry login` writes to it; its check reports one that names no registry or that other users can read; setting `helm.registry_config` (`HELM_REGISTRY_CONFIG`) |
 | `tool.htop` | base | darwin, linux | copies `~/.config/htop/htoprc` |
-| `tool.karabiner` | desktop | darwin | copies `~/.config/karabiner/karabiner.json`; Brewfile: 1 cask |
+| `tool.linearmouse` | opt-in | darwin | copies `~/Library/Application Support/linearmouse/linearmouse.json` (the forward button opens Mission Control); LaunchAgent `com.ashtonian.linearmouse` (with LinearMouse.app), which opens it at login; Brewfile: 1 cask |
 | `tool.mise` | base | all | `~/.config/mise/conf.d/dotfiles.toml` (the pinned Go and default Node); settings `go.toolchain` (`GOTOOLCHAIN`) and `mise.canary` |
 | `tool.muxy` | desktop | darwin | `~/.local/bin/muxy` (held while `~/.local/bin/.muxy` exists), `~/.local/bin/muxy-reconcile`; LaunchAgent `com.ashtonian.muxy-reconcile` (with Muxy.app and Homebrew's python3); settings `muxy.reconcile` (`apply`, or `report` per Mac) and `muxy.exclude_servers`; 9 Muxy settings ([muxy.toml](features/tool.muxy/muxy.toml)): Dracula dark and light themes, FiraCode Nerd Font in the terminal and composer, terminal font size 14, copy on select, agent sessions shown, tips hidden, in-app browser on; Brewfile: 2 cask (Muxy, FiraCode Nerd Font), 1 brew |
 
