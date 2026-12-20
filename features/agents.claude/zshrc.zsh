@@ -9,15 +9,35 @@ export CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1
 # working under VOLUMES/<drive> on that drive: its scratch (CLAUDE_CODE_TMPDIR)
 # and its commands' caches (DOTFILES_CACHE_HOME, which env.sh turns into
 # XDG_CACHE_HOME in the session's shells), where bin/disk-hygiene prunes them.
+# REPLY is that scratch, or empty off the drives.
 # ${PWD:A} resolves links such as ~/workgroups to the drive they live on.
 _claude_drive_env() {
   reply=()
+  REPLY=
   local here=${PWD:A} drive
   [[ $here == "$1"/?* ]] || return 0
   drive=${here#"$1"/}
   drive=$1/${drive%%/*}
   command mkdir -p "$drive/tmp" "$drive/cache/xdg" 2>/dev/null || return 0
   reply=(CLAUDE_CODE_TMPDIR="$drive/tmp" DOTFILES_CACHE_HOME="$drive/cache/xdg")
+  REPLY=$drive/tmp
+}
+
+# _claude_scratch_dir BASE: set REPLY to Claude Code's per-user scratch under
+# BASE, BASE/claude-<uid> resolved as Claude Code resolves the shell's
+# directory, when a session may take it as a working directory, or to empty.
+# Not BASE itself: Claude Code loads skills and subagents from an added
+# directory's .claude, and anyone can write to /tmp. Made 0700 when missing,
+# as Claude Code makes it.
+_claude_scratch_dir() {
+  REPLY=
+  local scratch=${1:A}/claude-$UID
+  [[ -e $scratch || -L $scratch ]] || command mkdir -m 0700 "$scratch" 2>/dev/null
+  # A directory and not a link to one (/), owned by this user (U), with no
+  # group or other write bit (f:go-w:).
+  local -a usable=("$scratch"(N/Uf:go-w:))
+  (( $#usable )) || return 0
+  REPLY=$scratch
 }
 
 # _claude_named_session LAUNCHER MODEL ARGS...: claude under a session name of
@@ -102,9 +122,19 @@ print(mx)
   else
     session_env+=(CLAUDE_CODE_DISABLE_ARTIFACT=1)
   fi
+  local REPLY
   local -a reply
   _claude_drive_env /Volumes
   session_env+=("${reply[@]}")
+  # Claude Code's per-user scratch is a working directory of the session, so a
+  # `cd` into the session's scratch persists instead of being reset after the
+  # command. Workgroup, repository and other /tmp folders stay out: the reset
+  # keeps a session out of a sibling replica. /tmp is Claude Code's base when
+  # CLAUDE_CODE_TMPDIR is unset.
+  local scratch_base=${REPLY:-${CLAUDE_CODE_TMPDIR:-/tmp}}
+  _claude_scratch_dir "$scratch_base"
+  local -a scratch=()
+  [[ -z $REPLY ]] || scratch=(--add-dir "$REPLY")
   # Setting claude.remote_control (env.sh); a machine whose policy disallows it turns it off.
   local -a remote=(--remote-control "$name")
   [[ ${DOTFILES_CLAUDE_REMOTE_CONTROL:-true} != false ]] || remote=()
@@ -121,9 +151,10 @@ print(mx)
   fi
 
   echo "Session: ${name}"
+  # --disallowedTools and --add-dir each take a list, so a flag follows each.
   env "${session_unset[@]}" "${session_env[@]}" claude --model "$model" --effort xhigh --autocompact 335000 \
     --dangerously-skip-permissions --permission-mode bypassPermissions \
-    "${denied[@]}" --name "$name" "${remote[@]}" "${worktrees[@]}" "$@"
+    "${denied[@]}" "${scratch[@]}" --name "$name" "${remote[@]}" "${worktrees[@]}" "$@"
   local rc=$?
   command rm -f "$resvdir/$name" 2>/dev/null
   return $rc

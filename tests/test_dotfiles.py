@@ -80,6 +80,9 @@ class Fixture(unittest.TestCase):
                         XDG_CONFIG_HOME=str(self.path / 'config'),
                         TMPDIR=str(self.path),
                         PYTHONDONTWRITEBYTECODE='1')
+        # Nor this computer's scratch base, whose claude-<uid> the Claude
+        # launchers create and add to a session.
+        self.env['CLAUDE_CODE_TMPDIR'] = str(self.path)
         # This machine's settings stay out: a client's machine exports them false.
         for name in ('DOTFILES_SYNC_PUBLISH', 'DOTFILES_SYNC_AUX_REPOS', 'DOTFILES_CLAUDE_REMOTE_CONTROL',
                      'DOTFILES_CODEX_REMOTE_CONTROL'):
@@ -3946,6 +3949,36 @@ class ClaudeLaunchers(Fixture):
             self.assertEqual(argv[argv.index('--autocompact') + 1], str(shared['autoCompactWindow']),
                              'the flag and settings.json give the same window')
 
+    def test_sessions_take_their_per_user_scratch_as_a_working_directory(self):
+        base = self.path / 'scratch'
+        base.mkdir()
+        (self.path / 'linked-scratch').symlink_to(base)
+        _, argv, env = self.launch('claudemore', '--resume', 'x', CLAUDE_CODE_TMPDIR=str(self.path / 'linked-scratch'))
+        at = argv.index('--add-dir')
+        scratch = base.resolve() / f'claude-{os.getuid()}'
+        self.assertEqual(argv[at + 1], str(scratch), 'resolved, as Claude Code compares the physical cwd')
+        self.assertTrue(argv[at + 2].startswith('--'), 'the flag takes a list, so another flag ends it')
+        self.assertEqual(argv.count('--add-dir'), 1, 'no workgroup, repository or other scratch folder')
+        self.assertEqual(argv[-2:], ['--resume', 'x'], 'arguments still pass through last')
+        self.assertEqual(env['CLAUDE_CODE_TMPDIR'], str(self.path / 'linked-scratch'), 'the scratch base is unchanged')
+        self.assertEqual(stat.S_IMODE(scratch.lstat().st_mode), 0o700, 'as Claude Code makes it')
+        _, again, _ = self.launch('claudemore', CLAUDE_CODE_TMPDIR=str(base))
+        self.assertEqual(again[again.index('--add-dir') + 1], str(scratch), 'one Claude Code made already')
+
+    def test_a_scratch_folder_that_is_not_the_users_own_is_left_out(self):
+        elsewhere = self.path / 'elsewhere'
+        elsewhere.mkdir()
+        for name, make in (('writable', lambda scratch: (scratch.mkdir(), scratch.chmod(0o777))),
+                           ('link', lambda scratch: scratch.symlink_to(elsewhere)),
+                           ('file', lambda scratch: scratch.write_text(''))):
+            with self.subTest(scratch=name):
+                base = self.path / f'base-{name}'
+                base.mkdir()
+                make(base / f'claude-{os.getuid()}')
+                _, argv, _ = self.launch('claudemore', 'x', CLAUDE_CODE_TMPDIR=str(base))
+                self.assertNotIn('--add-dir', argv)
+                self.assertEqual(argv[-1], 'x')
+
     def test_remote_control_follows_the_setting(self):
         _, argv, _ = self.launch('claudemore', 'x')
         self.assertEqual(argv[argv.index('--remote-control') + 1], argv[argv.index('--name') + 1],
@@ -6608,7 +6641,7 @@ class SessionDrive(Fixture):
         source = (FEATURES / 'agents.claude/zshrc.zsh').read_text()
         helper = source[source.index('_claude_drive_env() {'):]
         helper = helper[:helper.index('\n}\n') + 3]
-        p = subprocess.run(['/bin/zsh', '-fc', helper + '_claude_drive_env "$1"; print -rl -- $reply',
+        p = subprocess.run(['/bin/zsh', '-fc', helper + '_claude_drive_env "$1"; print -rl -- $reply "scratch=$REPLY"',
                             'test', str(volumes)], cwd=cwd, env=self.env, capture_output=True, text=True, timeout=20)
         self.assertEqual(p.returncode, 0, p.stderr)
         return p.stdout.split()
@@ -6620,12 +6653,13 @@ class SessionDrive(Fixture):
         (self.path / 'workgroups').symlink_to(volumes / 'D/workgroups')
         env = self.drive_env(self.path / 'workgroups/repo', volumes)
         self.assertEqual(env, [f'CLAUDE_CODE_TMPDIR={volumes}/D/tmp',
-                               f'DOTFILES_CACHE_HOME={volumes}/D/cache/xdg'])
+                               f'DOTFILES_CACHE_HOME={volumes}/D/cache/xdg',
+                               f'scratch={volumes}/D/tmp'])
         self.assertTrue((volumes / 'D/tmp').is_dir() and (volumes / 'D/cache/xdg').is_dir())
 
     def test_a_directory_off_the_drives_changes_nothing(self):
         (self.path / 'Volumes').mkdir()
-        self.assertEqual(self.drive_env(self.path, self.path.resolve() / 'Volumes'), [])
+        self.assertEqual(self.drive_env(self.path, self.path.resolve() / 'Volumes'), ['scratch='])
 
     def test_shells_cache_on_the_drive_but_gitstead_keeps_its_cache(self):
         home = self.path / 'home'
