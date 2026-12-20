@@ -1,0 +1,21 @@
+{
+    "$schema": "https://schema.linearmouse.app/0.14.0",
+    "schemes": [
+        {
+            "buttons": {
+                "mappings": [
+                    {
+                        "trigger": {
+                            "input": {
+                                "button": 4
+                            }
+                        },
+                        "outcomes": {
+                            "shortPress": "missionControl"
+                        }
+                    }
+                ]
+            }
+        }
+    ]
+}

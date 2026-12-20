@@ -289,7 +289,7 @@ dotfiles forget muxy:appearance.dark_theme  # drop the earlier value of a settin
 ```
 
 `apply` links each tracked file into `$HOME` on its own (never a directory),
-writes managed copies for files a tool rewrites (gh, htop and Karabiner
+writes managed copies for files a tool rewrites (gh and htop
 settings, and everything under `~/Library` on macOS), renders the generated
 outputs in `~/.config/dotfiles/generated/` (the Brewfile, and the env, zsh, git
 and ssh fragments), creates one-line stubs for entry points installers
@@ -999,18 +999,18 @@ Loading the extension, the 1Password and Passwords app settings, and troubleshoo
 
 ## Mouse buttons
 
-Feature `tool.karabiner` (desktop profile) installs Karabiner-Elements with a managed
-`~/.config/karabiner/karabiner.json`: the G502 X PLUS's G5 button opens Mission Control,
-which G HUB used to do, and every other key and button behaves as it does without
-Karabiner. Once per Mac, install it from a terminal (its `.pkg` needs a password), then
-approve the driver and Input Monitoring that Karabiner asks for:
+Feature `tool.linearmouse` (opt-in, per Mac) installs LinearMouse, a managed copy of its
+configuration and a LaunchAgent that starts it at login. A mouse's forward button, the G502 X
+PLUS's G5, opens Mission Control, which G HUB used to do, and the button does so too when
+Synergy forwards the click from another Mac. Keyboards and every other button are left alone.
+Turn it on, then allow LinearMouse under **Privacy & Security > Accessibility** once:
 
 ```sh
-brew install --cask karabiner-elements
+dotfiles feature enable tool.linearmouse
 ```
 
-Checking the button with Karabiner-EventViewer, and troubleshooting:
-[docs/KARABINER.md](docs/KARABINER.md).
+Why LinearMouse, Synergy, removing G HUB, and troubleshooting:
+[docs/LINEARMOUSE.md](docs/LINEARMOUSE.md).
 
 ## Muxy remote servers
 

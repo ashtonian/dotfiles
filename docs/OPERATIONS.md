@@ -208,6 +208,7 @@ profiles enable without running an installer.
 | `com.ashtonian.gitstead` | `tool.gitstead` (dev) | Every hour and at load, through `gate-lock run` ([gitstead sync](#gitstead-sync)), under [drive-exec](#drive-access) | `/opt/homebrew/bin/gitstead`, `~/.local/bin/gate-lock`, `~/.local/libexec/drive-exec/drive-exec` |
 | `com.ashtonian.go-cache-trim` | `tool.go-cache-trim` (base) | Hourly and at load, under [drive-exec](#drive-access) | `/opt/homebrew/bin/go`, `~/.local/libexec/drive-exec/drive-exec` |
 | `com.ashtonian.gpg-agent` | `tool.gpg-agent` (base) | Service, GUI login only | `/opt/homebrew/bin/gpgconf` |
+| `com.ashtonian.linearmouse` | `tool.linearmouse` (opt-in) | At load: opens LinearMouse through LaunchServices ([LINEARMOUSE.md](LINEARMOUSE.md)) | `/Applications/LinearMouse.app` |
 | `com.ashtonian.muxy-reconcile` | `tool.muxy` (desktop) | At load, when a server list is added or removed, when apply rewrites its generated files (`muxy.reconcile`, `muxy.exclude_servers`), and hourly | `/Applications/Muxy.app`, `/opt/homebrew/bin/python3` |
 | `com.ashtonian.codex-remote-control` | `agents.codex` (dev) | Service | `/opt/homebrew/bin/codex` |
 | `com.ashtonian.codex-update` | `agents.codex` (dev) | Every 5 minutes and at load ([Codex service](#codex-service)) | `/opt/homebrew/bin/codex` |
