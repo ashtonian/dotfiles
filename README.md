@@ -682,7 +682,8 @@ plain commands, so a model-written `cd build` cannot jump to another tree and
 
 ### Reply layout
 
-Two parts make Claude Code's replies quick to skim:
+These parts make Claude Code's replies quick to skim, and give Codex the same
+colors:
 
 - **What Claude writes.** `agents.claude` links the output style
   [scannable.md](features/agents.claude/home/.claude/output-styles/scannable.md):
@@ -698,7 +699,6 @@ Two parts make Claude Code's replies quick to skim:
 - **Tables, charts and diagrams.** The mod hands these to the plugin
   [prismantis](https://github.com/NahumLitvin/prismantis) (MIT), which the
   mod's plugin list pins by SHA-256.
-
 - **Codex.** It has no mods, so `agents.codex.bash` gives it a theme file in the
   same colors, `~/.codex/themes/dracula-stream.tmTheme`, and names it in the
   system config. A theme picked with `/theme` wins. Codex has
@@ -732,12 +732,16 @@ Colors, symbols and lengths can be changed on one machine in
 `~/.claude/dracula-stream.json`, or for one session in `DRACULA_STREAM_`
 variables: see [the mod's options](https://github.com/ashtonian/dracula-stream#config).
 
-A new session picks all of this up. To go without, set `"claude:outputStyle" =
-"default"` under `[prefs]` in `machine.toml`, or disable `agents.claude.theme`,
-which also removes the theme and both plugins. If replies lose their colors:
+A new session picks all of this up. To go without the reply layout, set
+`"claude:outputStyle" = "default"` under `[prefs]` in `machine.toml`; that
+leaves the colors. To go without the colors, disable `agents.claude.theme`,
+which removes the theme and both plugins and leaves the reply layout. If
+replies lose their colors:
 
 1. Run `dotfiles doctor`. Claude Code turns the mod off while prismantis is
-   missing or disabled, and `dotfiles apply` puts it back.
+   missing or disabled, and `dotfiles apply` puts it back. When `claude
+   plugin` itself fails, doctor reports `agents.claude.theme` with `error:`
+   and the call that failed ([Agent troubleshooting](docs/OPERATIONS.md#agent-troubleshooting)).
 2. Follow the mod's
    [troubleshooting steps](https://github.com/ashtonian/dracula-stream#troubleshooting).
 
