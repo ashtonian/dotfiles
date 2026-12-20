@@ -100,7 +100,7 @@ print(mx)
   fi
 
   echo "Session: ${name}"
-  env "${session_env[@]}" claude --model "$model" --effort xhigh \
+  env "${session_env[@]}" claude --model "$model" --effort xhigh --autocompact 335000 \
     --dangerously-skip-permissions --permission-mode bypassPermissions \
     --name "$name" "${remote[@]}" "${worktrees[@]}" "$@"
   local rc=$?

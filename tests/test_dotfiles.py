@@ -2411,7 +2411,8 @@ else:
         self.converge('base,dev')
         for rel in ('.claude/agents/scout.md', '.claude/agents/reader.md', '.codex/agents/scout.toml',
                     '.codex/agents/reader.toml', '.config/agent-delegation/policy.md', '.claude/statusline-p10k.sh',
-                    '.claude/mcp/github-headers.sh', '.local/bin/claude-subagent-economics'):
+                    '.claude/mcp/github-headers.sh', '.local/bin/claude-subagent-economics',
+                    '.local/bin/agent-spend'):
             self.assertTrue((self.home / rel).is_symlink(), rel)
         launchers = 'claudemore claudemax' + (' gptmore gptmax' if sys.platform == 'darwin' else '')
         p = subprocess.run(['/bin/zsh', '-fc', f'source {self.home}/.config/dotfiles/generated/zshrc.zsh; whence -w {launchers}'],
@@ -3217,6 +3218,7 @@ class DotfilesAgents(Fixture):
         self.assertEqual(codex['shell_environment_policy']['set'], {'AGENT_SHELL': 'codex'})
         self.assertEqual(codex['project_doc_fallback_filenames'], ['CLAUDE.md'],
                          'a repository without an AGENTS.md gives Codex its CLAUDE.md')
+        self.assertEqual(codex['project_doc_max_bytes'], 65536)
         self.assertEqual(set(codex['hooks']), {'SessionStart'})
         self.assertEqual(stat.S_IMODE(self.codex.stat().st_mode), 0o644)
         [claude_start] = claude['hooks']['SessionStart']
@@ -3411,6 +3413,13 @@ class ClaudeLaunchers(Fixture):
     def test_connectors_are_opt_in_per_launch(self):
         _, _, env = self.launch('claudemore', CLAUDE_CONNECTORS='1')
         self.assertNotIn('ENABLE_CLAUDEAI_MCP_SERVERS', env)
+
+    def test_sessions_compact_at_the_shared_window(self):
+        shared = tomllib.loads((FEATURES / 'agents.claude/claude.toml').read_text())
+        for launcher in ('claudemore', 'claudemax'):
+            _, argv, _ = self.launch(launcher)
+            self.assertEqual(argv[argv.index('--autocompact') + 1], str(shared['autoCompactWindow']),
+                             'the flag and settings.json give the same window')
 
     def test_remote_control_follows_the_setting(self):
         _, argv, _ = self.launch('claudemore', 'x')

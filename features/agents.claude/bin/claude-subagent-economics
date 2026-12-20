@@ -7,8 +7,11 @@ Usage: claude-subagent-economics [--days N] [--projects DIR]
 Reads <projects>/<project>/<session>/subagents/agent-*.meta.json and the run
 transcripts beside them, for runs of the agent types listed in OFFLOADABLE
 changed in the last N days. Prices are Opus 5.5 API rates; Sonnet and Haiku
-are priced as fixed ratios of them. Exit status: 0 ok, 1 no runs found,
-64 usage.
+are priced as fixed ratios of them.
+
+agent-spend reports what whole sessions cost and why.
+
+Exit status: 0 ok, 1 no runs found, 64 usage.
 """
 import argparse
 import json
@@ -17,9 +20,10 @@ import sys
 import time
 from pathlib import Path
 
-# Opus 5.5 API rates, $/MTok. Cache write is taken as 1.25x input (it is not
-# in the published table); cache read and output are the published rates.
-OPUS = {"in": 4.0, "cw": 5.0, "cr": 0.20, "out": 20.0}
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agents.delegation/lib"))
+from agent_cost import OPUS
+
 SONNET_RATIO = 0.5    # Sonnet 5.5 is half of Opus 5.5 on every token class
 HAIKU_RATIO = 0.025   # Haiku 5.5, prompts under 100K tokens
 VERIFY_OUTPUT_TOKENS = 300  # the parent's Read calls that open the cited ranges
@@ -134,7 +138,8 @@ def main(argv):
         print("claude-subagent-economics: --days must be at least 1", file=sys.stderr)
         return 64
 
-    rows = price_runs(args.projects, time.time() - args.days * 86400)
+    cutoff = time.time() - args.days * 86400
+    rows = price_runs(args.projects, cutoff)
     if not rows:
         print(f"claude-subagent-economics: no subagent runs in {args.projects} in the last {args.days} days", file=sys.stderr)
         return 1
