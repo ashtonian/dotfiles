@@ -80,8 +80,8 @@ relocate the installer or rewrite LaunchAgent templates.
 | `CODEX_UPDATE_FORCE_HOURS` | Hours, 0 or more, decimals allowed | `24` | `bin/codex-update`: how long after a codex release is installed the app-server restart waits for its threads to go idle; after it, the restart cuts active turns. `0` restarts at once |
 | `CODEX_UPDATE_RESTART_WAIT` | Whole seconds | `120` | `bin/codex-update`: how long the restarted app-server has to answer on the installed release before the run fails |
 | `CODEX_UPDATE_TIMEOUT` | Whole seconds, at least 1 | `30` | `bin/codex-update`: the API request, each request to the app-server with its answer, `launchctl kickstart` and `codex-app-server --print-endpoint` |
-| `CODEX_UPDATE_VERIFY_TIMEOUT` | Whole seconds, at least 1 | `600` | `bin/codex-update`: `bin/unquarantine`'s check of a flagged release |
-| `CODEX_UPDATE_BREW_TIMEOUT` | Whole seconds, at least 1 | `900` | `bin/codex-update`: `brew update` and the cask upgrade together, the time it holds the sync lock for them. Keep it under the weekly update's `UPDATE_LOCK_WAIT` (1800), which gives up on a held lock after that long |
+| `CODEX_UPDATE_VERIFY_TIMEOUT` | Whole seconds, at least 1 | `600` | `bin/codex-update`: `bin/unquarantine`'s check of a flagged release; after an upgrade it runs under the sync lock |
+| `CODEX_UPDATE_BREW_TIMEOUT` | Whole seconds, at least 1 | `900` | `bin/codex-update`: `brew update` and the cask upgrade together. With `CODEX_UPDATE_VERIFY_TIMEOUT`, it bounds how long a run holds the sync lock: keep the two under the weekly update's `UPDATE_LOCK_WAIT` (1800), which gives up on a held lock after that long |
 | `CODEX_UPDATE_API_URL` | URL | `https://formulae.brew.sh/api/cask/codex.json` | `bin/codex-update`: the cask document it reads `version` from |
 | `CODEX_UPDATE_STAMP` | File path | `$XDG_STATE_HOME/codex-update/checked` (`~/.local/state/…` when unset, as under the LaunchAgent and in shells) | `bin/codex-update`: its mtime records the last check; one file |
 | `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` | `1` | `1` in interactive zsh (feature `agents.claude`'s fragment) | Turns on Claude Code's agent teams for sessions started from a terminal |
@@ -504,9 +504,10 @@ volumes require it. Releases from the same team keep matching the grant.
 Homebrew flags every file of a cask as downloaded from the Internet (the
 `com.apple.quarantine` attribute). The first launch of a flagged program by a
 launchd job opens a Gatekeeper dialog on the Mac, and every launch of that
-release, a terminal's `codex` included, waits until someone answers it. Two
-launchd jobs run codex: this service and `bin/disk-hygiene`'s daily
-`codex delete`. `bin/unquarantine` makes the check Gatekeeper makes and then
+release, a terminal's `codex` included, waits until someone answers it. Three
+launchd jobs run codex: this service, `bin/disk-hygiene`'s daily
+`codex delete`, and sync's github-mcp step (`codex mcp list`).
+`bin/unquarantine` makes the check Gatekeeper makes and then
 removes the flag: every Mach-O file of the release must carry a Developer ID
 Application signature with a notarization ticket, from OpenAI's team
 (`2DC432GLL2`, the one team the script lists for codex). It clears exactly the
@@ -540,7 +541,9 @@ minutes and at load:
    cask follows OpenAI's releases by a few hours (Homebrew's automatic bump).
 2. **Release check.** It runs `bin/unquarantine` on the installed release
    ([Quarantine](#quarantine)); a release with nothing flagged costs one
-   directory scan.
+   directory scan. After an upgrade it keeps the sync lock until this check
+   is done, so the next sync's `codex mcp list` never starts the new release
+   while it is still flagged.
 3. **Restart.** It asks the app-server on its socket which version it serves
    and which loaded threads are active: running a turn, or waiting on an
    approval or the user's input. When it serves another release than the

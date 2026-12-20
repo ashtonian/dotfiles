@@ -14,15 +14,16 @@ Upgrade. At most once every CODEX_UPDATE_CHECK_SECONDS it reads the codex
 cask's version from Homebrew's API (a ~4 KB JSON document). When that is newer
 than the installed release it runs `brew update` and `brew upgrade --cask
 codex`, holding the dotfiles sync lock (logs/sync.flock) so no sync's `brew
-bundle` or `dotfiles apply`, and no weekly update, runs beside it. A run that
-finds the lock held leaves the upgrade to the next run.
+bundle` or `dotfiles apply`, and no weekly update, runs beside it, and keeps
+holding it through the release check below. A run that finds the lock held
+leaves the upgrade to the next run.
 
 Release check. Every run then hands the installed release, however it was
 installed (this run, the weekly update, Codex's own update prompt, a `brew
 upgrade` by hand), to bin/unquarantine: once it passes the check Gatekeeper
 makes (every program notarized and signed by OpenAI's Developer ID team), its
 quarantine flag is cleared, so no launchd job that runs codex (the app-server,
-bin/disk-hygiene) waits on a Gatekeeper dialog. A release with nothing flagged
+bin/disk-hygiene, sync's github-mcp step) waits on a Gatekeeper dialog. A release with nothing flagged
 costs one directory scan. A release that fails is left flagged, logged as an
 error every run, and never restarted onto.
 
@@ -49,8 +50,8 @@ Environment (all optional):
                               server and its answer, and launchctl (30)
   CODEX_UPDATE_VERIFY_TIMEOUT seconds for checking a flagged release (600)
   CODEX_UPDATE_BREW_TIMEOUT   seconds for `brew update` and the upgrade
-                              together (900), which bounds how long a run holds
-                              the sync lock
+                              together (900); with the release check after
+                              them, the most a run holds the sync lock
   CODEX_UPDATE_API_URL        the cask's API document
                               (https://formulae.brew.sh/api/cask/codex.json)
   CODEX_UPDATE_STAMP          file whose mtime records the last check
@@ -380,42 +381,41 @@ def run_brew(config, deadline, *args):
     return True
 
 
-def upgrade(config, release):
-    """Upgrade the cask when Homebrew's API names another release. False on failure."""
+def available_upgrade(config, release):
+    """The newer release Homebrew's API names for the cask, when a check is due;
+    otherwise None."""
     if not check_due(config):
-        return True
+        return None
     try:
         latest = cask_version(config)
     except (OSError, ValueError) as err:
         # Retried at the next check, not every run, so an offline Mac logs this hourly.
         mark_checked(config)
         log('WARN', 'reading the codex cask version', url=config.api_url, error=repr(str(err)))
-        return True
+        return None
     try:
         newer = version_key(latest) > version_key(release.version)
     except ValueError as err:
         mark_checked(config)
         log('WARN', 'comparing codex versions', installed=release.version, available=latest,
             error=repr(str(err)))
-        return True
+        return None
     if not newer:
         mark_checked(config)
-        return True
-    fd = take_sync_lock(config)
-    if fd is None:
-        log('INFO', 'deferring the codex upgrade: a sync or update holds the sync lock',
-            installed=release.version, available=latest, lock=config.lock_file)
-        return True
-    try:
-        log('INFO', 'upgrading the codex cask', installed=release.version, available=latest)
-        mark_checked(config)
-        # One budget for both: it bounds how long this run holds the sync lock,
-        # which the weekly update waits UPDATE_LOCK_WAIT (1800) seconds for.
-        deadline = time.monotonic() + config.brew_timeout
-        upgraded = (run_brew(config, deadline, 'update', '--quiet')
-                    and run_brew(config, deadline, 'upgrade', '--cask', 'codex'))
-    finally:
-        os.close(fd)
+        return None
+    return latest
+
+
+def upgrade(config, release, latest):
+    """Upgrade the cask from RELEASE to LATEST, holding the sync lock. False on failure."""
+    log('INFO', 'upgrading the codex cask', installed=release.version, available=latest)
+    mark_checked(config)
+    # One budget for both: with the release check after them, it bounds how
+    # long this run holds the sync lock, which the weekly update waits
+    # UPDATE_LOCK_WAIT (1800) seconds for.
+    deadline = time.monotonic() + config.brew_timeout
+    upgraded = (run_brew(config, deadline, 'update', '--quiet')
+                and run_brew(config, deadline, 'upgrade', '--cask', 'codex'))
     return upgraded
 
 
@@ -757,10 +757,24 @@ def main(argv):
         if release is None:
             log('WARN', 'codex is not installed from the Homebrew cask', link=config.prefix / 'bin/codex')
             return 69
-        ok = upgrade(config, release)
-        # Whatever the upgrade did, check and roll out what is installed now.
-        release = installed_release(config.prefix) or release
-        if not unquarantine(config, release):
+        ok = True
+        latest = available_upgrade(config, release)
+        lock = take_sync_lock(config) if latest else None
+        if latest and lock is None:
+            log('INFO', 'deferring the codex upgrade: a sync or update holds the sync lock',
+                installed=release.version, available=latest, lock=config.lock_file)
+        try:
+            if lock is not None:
+                ok = upgrade(config, release, latest)
+            # Whatever the upgrade did, check what is installed now. After an
+            # upgrade the sync lock stays held until the new release is
+            # cleared: the next sync runs codex under launchd (github-mcp).
+            release = installed_release(config.prefix) or release
+            verified = unquarantine(config, release)
+        finally:
+            if lock is not None:
+                os.close(lock)
+        if not verified:
             return 1
         ok = roll_out(config, release) and ok
     except UsageError as err:

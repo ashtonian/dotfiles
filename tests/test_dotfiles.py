@@ -2708,12 +2708,14 @@ class CaskFlags:
     # properties under signatures/. Like codesign, --check-notarization alone
     # fails nothing; only the clauses the requirement names do. Without -R it
     # exits DOTFILES_TEST_CODESIGN; with -R it first sleeps
-    # DOTFILES_TEST_CODESIGN_SLEEP seconds when that is set.
+    # DOTFILES_TEST_CODESIGN_SLEEP seconds and runs the shell command
+    # DOTFILES_TEST_CODESIGN_HOOK, each when set.
     CODESIGN = r"""printf "%s\0" "$@" >> @AUDIT@; printf "\n" >> @AUDIT@
 req=
 for arg; do case $arg in -R=*) req=${arg#-R=} ;; esac; file=$arg; done
 [ -n "$req" ] || exit "${DOTFILES_TEST_CODESIGN:-0}"
 [ -z "${DOTFILES_TEST_CODESIGN_SLEEP:-}" ] || sleep "$DOTFILES_TEST_CODESIGN_SLEEP"
+[ -z "${DOTFILES_TEST_CODESIGN_HOOK:-}" ] || sh -c "$DOTFILES_TEST_CODESIGN_HOOK"
 sig=" $(cat "@SIGS@/$(basename "$file")" 2>/dev/null) "
 has() { case $sig in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 case $req in *notarized*) has notarized || exit 3 ;; esac
@@ -4187,6 +4189,27 @@ class CodexUpdate(CaskFlags, Fixture):
         self.assertEqual(self.brew_calls(), ['update --quiet', 'lock held', 'upgrade --cask codex', 'lock held'])
         self.assertEqual(len(self.kickstarts()), 1)
         self.assertIn('version=0.3.0', p.stdout)
+
+    def test_a_new_release_is_cleared_before_the_sync_lock_is_given_back(self):
+        self.stub_codesign()
+        self.sign('codex', 'devid notarized team=2DC432GLL2')
+        release = self.prefix / 'Caskroom/codex/0.3.0'
+        self.api.write_text(json.dumps({'token': 'codex', 'version': '0.3.0'}))
+        self.cli('brew', 'if [ "$1" = upgrade ]; then\n'
+                         f'  mkdir -p "{release}/bin" && cp /usr/bin/true "{release}/bin/codex"\n'
+                         f'  xattr -w com.apple.quarantine "{self.QUARANTINE}" "{release}/bin/codex"\n'
+                         f'  ln -sfn ../Caskroom/codex/0.3.0/bin/codex "{self.prefix}/bin/codex"\n'
+                         'fi')
+        checks = self.path / 'checks'
+        # Each codesign check records whether this run still holds the sync lock.
+        hook = (f'if (exec 9>>"{self.path}/logs/sync.flock"; /usr/bin/lockf -s -t 0 9); '
+                f'then echo free >> "{checks}"; else echo held >> "{checks}"; fi')
+        self.serve('0.2.0', self.IDLE, after_restart='0.3.0')
+        p = self.run_update(DOTFILES_TEST_CODESIGN_HOOK=hook)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(checks.read_text().split(), ['held'])
+        self.assertEqual(self.quarantined_files(release), [])
+        self.assertIn('the app-server serves the installed codex version=0.3.0', p.stdout)
 
     def test_versions_compare_as_numbers(self):
         self.api.write_text(json.dumps({'token': 'codex', 'version': '0.10.0'}))
