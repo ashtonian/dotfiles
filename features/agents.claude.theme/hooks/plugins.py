@@ -67,7 +67,12 @@ class Claude:
 def read_settings():
     if not SETTINGS.exists():
         return {}
-    return json.loads(SETTINGS.read_text())
+    text = SETTINGS.read_text()
+    try:
+        settings = json.loads(text)
+    except ValueError as error:
+        raise ValueError(f"reading {SETTINGS}: {error}") from None
+    return settings
 
 
 def write_settings(settings):
@@ -79,7 +84,11 @@ def write_settings(settings):
 
 
 def find_installed(claude):
-    listed = json.loads(claude.plugin("list", "--json"))
+    output = claude.plugin("list", "--json")
+    try:
+        listed = json.loads(output)
+    except ValueError as error:
+        raise ValueError(f"claude plugin list --json printed no JSON list: {error}") from None
     return {plugin["id"]: plugin for plugin in listed if plugin.get("scope") == "user"}
 
 
