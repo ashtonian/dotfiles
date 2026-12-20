@@ -1,4 +1,8 @@
 name: ci
+# A pull request run's title names the merge commit it tested, for
+# tested-merge.sh to compare with the commit that lands on master. An empty
+# run-name gives a push run GitHub's own title.
+run-name: ${{ github.event_name == 'pull_request' && format('PR merge {0}', github.sha) || '' }}
 
 on:
   push:
@@ -9,11 +13,36 @@ permissions:
   contents: read
 
 jobs:
+  merge:
+    # No name: the check is named by its id, which tested-merge.sh leaves out
+    # of the tested run's jobs as $GITHUB_JOB.
+    if: github.event_name == 'push' && github.run_attempt == '1'
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      covered: ${{ steps.check.outputs.covered }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: .github/scripts/tested-merge.sh
+
   engine:
     # Pull requests from forks run nothing: CI here is for this repository's
     # own branches. A maintainer runs an outside change by pushing it to a
     # branch here.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: merge
+    if: >-
+      !cancelled() && needs.merge.outputs.covered != 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     name: engine (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -26,7 +55,13 @@ jobs:
         with:
           go-version-file: go.mod
       - name: gofmt
-        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+        if: runner.os == 'Linux'
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "$unformatted"
+            exit 1
+          fi
       - name: vet
         run: go vet ./...
       - name: test
@@ -36,7 +71,10 @@ jobs:
     # Pull requests from forks run nothing: CI here is for this repository's
     # own branches. A maintainer runs an outside change by pushing it to a
     # branch here.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: merge
+    if: >-
+      !cancelled() && needs.merge.outputs.covered != 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     name: shell and sync (macos)
     runs-on: macos-latest
     steps:
@@ -49,7 +87,10 @@ jobs:
         run: python3 -B -m unittest discover -s tests -v
 
   finder:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: merge
+    if: >-
+      !cancelled() && needs.merge.outputs.covered != 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     name: Finder (macOS 27)
     runs-on: xcode-27
     timeout-minutes: 10
