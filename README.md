@@ -1153,13 +1153,20 @@ The [Markdown configuration](.markdownlint.json) permits wide command tables and
 keyboard markup, and keeps table spacing consistent.
 
 CI ([`ci.yml`](.github/workflows/ci.yml)) runs the engine tests on macOS and
-Linux and this suite on macOS, for pushes to `master` and pull requests from
-this repository's own branches. A push skips those three jobs only if the
-latest successful PR run for that head tested the identical tree and parents
-and passed all three jobs. A direct push, missing evidence or manual rerun
-runs the suite. A pull request from a fork runs nothing, and
-its skipped jobs count as passing, so check an outside change by pushing its
-commits to a branch here.
+Linux, this suite on macOS and the Finder checks on macOS 27, for pushes to
+`master` and pull requests from this repository's own branches; gofmt runs once,
+on Linux. A push to `master` skips all of them when it lands exactly a merge
+that CI already tested: the pushed commit is a merge whose first parent is the
+previous tip, and the latest pull request run for its second parent came from
+this repository, passed every job on its first attempt, and tested a merge
+commit with the same tree and the same parents in the same order. That is a
+"Create a merge commit" merge made while `master` still points where the pull
+request run tested it. Every other push runs them all: single-parent pushes
+such as `auto: sync`, squash and rebase merges, merges made after `master`
+moved, and pushes whose pull request run is missing, failed, re-run or
+unreadable. Re-running a push run also runs them all. A pull request from a
+fork runs nothing, and its skipped jobs count as passing, so check an outside
+change by pushing its commits to a branch here.
 
 ## Security
 

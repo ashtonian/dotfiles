@@ -11,6 +11,8 @@ permissions:
 
 jobs:
   merge:
+    # No name: the check is named by its id, which the evidence check below
+    # leaves out of the tested run's jobs as $GITHUB_JOB.
     if: github.event_name == 'push' && github.run_attempt == '1'
     permissions:
       actions: read
@@ -31,7 +33,8 @@ jobs:
           shape='[.tree.sha, [.parents[].sha]]'
           merged=$(gh api "$repo/git/commits/$GITHUB_SHA" --jq "$shape") || exit 0
           head=$(jq -er --arg base "$BEFORE" '.[1] | select(length == 2 and .[0] == $base) | .[1]' <<<"$merged") || exit 0
-          run=$(gh api "$repo/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$head&per_page=1" --jq '.workflow_runs[0]') || exit 0
+          workflow=${GITHUB_WORKFLOW_REF%@*}
+          run=$(gh api "$repo/actions/workflows/${workflow##*/}/runs?event=pull_request&head_sha=$head&per_page=1" --jq '.workflow_runs[0]') || exit 0
           tested=$(jq -er --arg repo "$GITHUB_REPOSITORY" --arg head "$head" '
             select(.head_repository.full_name == $repo and .head_sha == $head and
               .conclusion == "success" and .run_attempt == 1) |
@@ -39,10 +42,12 @@ jobs:
           candidate=$(gh api "$repo/git/commits/$tested" --jq "$shape") || exit 0
           [[ "$candidate" == "$merged" ]] || exit 0
           id=$(jq -er '.id' <<<"$run") || exit 0
-          gh api "$repo/actions/runs/$id/jobs" | jq -e '
-            .total_count == 4 and
-            ([.jobs[] | select(.conclusion == "success") | .name] | sort) ==
-              ["engine (macos-latest)", "engine (ubuntu-latest)", "shell and sync (macos)"]' >/dev/null || exit 0
+          # The tested tree holds this workflow file, so its run had the same jobs
+          # as this one: every job but this check must have passed, from a
+          # complete list.
+          gh api "$repo/actions/runs/$id/jobs?filter=latest&per_page=100" | jq -e --arg self "$GITHUB_JOB" '
+            .total_count == (.jobs | length) and
+            ([.jobs[] | select(.name != $self) | .conclusion] | length > 0 and all(. == "success"))' >/dev/null || exit 0
           echo 'covered=true' >> "$GITHUB_OUTPUT"
 
   engine:
@@ -97,7 +102,10 @@ jobs:
         run: python3 -B -m unittest discover -s tests -v
 
   finder:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: merge
+    if: >-
+      !cancelled() && needs.merge.outputs.covered != 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     name: Finder (macOS 27)
     runs-on: xcode-27
     timeout-minutes: 10
