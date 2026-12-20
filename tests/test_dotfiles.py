@@ -4332,15 +4332,53 @@ class CodexUpdate(CaskFlags, Fixture):
                          {'installed': '0.2.0', 'serving': '0.1.0', 'loaded_threads': 3, 'active_threads': 1})
         self.assertEqual(self.kickstarts(), [])
 
-    @unittest.skipUnless(shutil.which('codex'), 'codex required')
+    def runnable_codex(self):
+        """A codex this suite may start. Never a quarantined one: launched from a
+        process with no terminal, it opens a Gatekeeper dialog on the Mac, and
+        every launch of that release, the user's included, waits until someone
+        answers it. A cask release is cloned and cleared by bin/unquarantine."""
+        found = shutil.which('codex')
+        if found is None:
+            self.skipTest('codex required')
+        codex = Path(os.path.realpath(found))
+        release = codex.parent.parent
+        if codex.parent.name == 'bin' and release.parent.name == 'codex' and release.parent.parent.name == 'Caskroom':
+            clone = self.path / 'codex-release'
+            if subprocess.run(['cp', '-Rc', release, clone], capture_output=True, timeout=120).returncode != 0:
+                self.skipTest(f'{release} cannot be cloned into {self.path}')
+            cleared = subprocess.run(['/bin/zsh', '-f', str(ROOT / 'bin/unquarantine'), 'codex', str(clone)],
+                                     env=self.env, capture_output=True, text=True, timeout=300)
+            if cleared.returncode != 0:
+                self.skipTest(f'{release} fails bin/unquarantine (offline?): {cleared.stderr.strip()}')
+            codex = clone / 'bin/codex'
+        flagged = subprocess.run(['xattr', '-p', 'com.apple.quarantine', codex], capture_output=True)
+        if flagged.returncode == 0:
+            self.skipTest(f'{codex} is quarantined')
+        return codex
+
     def test_a_real_app_server_reports_its_version_and_threads(self):
+        codex = self.runnable_codex()
         codex_home = Path(self.env['CODEX_HOME'])
-        (codex_home / 'dotfiles-app-server.sock').unlink()
-        server = subprocess.Popen(['codex', 'app-server', '--listen', f'unix://{codex_home}/dotfiles-app-server.sock'],
+        endpoint = codex_home / 'dotfiles-app-server.sock'
+        endpoint.unlink()
+        server = subprocess.Popen([codex, 'app-server', '--listen', f'unix://{endpoint}'],
                                   env=dict(self.env, CODEX_HOME=str(codex_home), HOME=str(self.path)),
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(lambda: server.poll() is None and (server.kill(), server.wait(timeout=10)))
-        version = subprocess.run(['codex', '--version'], capture_output=True, text=True, check=True).stdout.split()[-1]
+
+        def stop():
+            # Codex links the endpoint to a short socket in /private/tmp and
+            # leaves both behind when it is stopped.
+            short = os.path.realpath(endpoint)
+            if server.poll() is None:
+                server.terminate()
+                server.wait(timeout=10)
+            if short != str(endpoint) and '/codex-daemon-' in short:
+                for leftover in (short, short + '.lock'):
+                    Path(leftover).unlink(missing_ok=True)
+
+        self.addCleanup(stop)
+        version = subprocess.run([codex, '--version'], capture_output=True, text=True, check=True,
+                                 timeout=60).stdout.split()[-1]
         for _ in range(100):
             report = json.loads(self.run_update('--status').stdout)
             if report.get('serving'):
