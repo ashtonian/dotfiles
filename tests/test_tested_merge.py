@@ -26,7 +26,7 @@ RUNS = f'{API}/actions/workflows/ci.yml/runs?event=pull_request&head_sha={HEAD}&
 JOBS = f'{API}/actions/runs/{RUN_ID}/jobs?filter=latest&per_page=100'
 
 # gh api with --jq, answered from FAKE_GH_RESPONSES; a path missing from it
-# fails the way gh does on an HTTP error.
+# fails the way gh does on an HTTP error, and a number is an exit status.
 FAKE_GH = '''\
 import json, os, subprocess, sys
 args = sys.argv[1:]
@@ -38,6 +38,8 @@ with open(os.environ['FAKE_GH_RESPONSES']) as f:
 if args[0] != 'api' or path not in responses:
     sys.stderr.write('gh: Not Found (HTTP 404)\\n')
     sys.exit(1)
+if isinstance(responses[path], int):
+    sys.exit(responses[path])
 body = json.dumps(responses[path])
 if '--jq' not in args:
     print(body)
@@ -117,6 +119,10 @@ class TestedMerge(unittest.TestCase):
         gh = stubs / 'gh'
         gh.write_text(f'#!{sys.executable}\n{FAKE_GH}')
         gh.chmod(0o755)
+        # macOS has no timeout(1); the fake gh never hangs, so pass the call on.
+        shim = stubs / 'timeout'
+        shim.write_text('#!/bin/sh\nshift\nexec "$@"\n')
+        shim.chmod(0o755)
         self.stubs = stubs
 
     def decide(self, api):
@@ -138,8 +144,10 @@ class TestedMerge(unittest.TestCase):
             'FAKE_GH_RESPONSES': str(responses),
             'FAKE_GH_LOG': str(calls),
         }
-        result = subprocess.run([SCRIPT], env=env, capture_output=True, text=True, timeout=60)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        # One stream, as the job log shows it.
+        result = subprocess.run([SCRIPT], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout)
         return output.read_text(), result.stdout, calls.read_text().splitlines()
 
     def test_exact_tested_merge_is_covered(self):
@@ -166,6 +174,7 @@ class TestedMerge(unittest.TestCase):
             ('octopus merge', put(COMMIT_PUSHED, commit(TREE, [BEFORE, HEAD, OTHER])),
              'not a merge whose first parent'),
             ('run list unreadable', drop(RUNS), 'cannot list the pull request runs'),
+            ('run list timed out', put(RUNS, 124), 'timed out after 15s'),
             ('no pull request run', put(RUNS, {'total_count': 0, 'workflow_runs': []}),
              'no pull request run tested'),
             ('run from a fork', set_run(head_repository={'full_name': 'someone/dotfiles'}),
