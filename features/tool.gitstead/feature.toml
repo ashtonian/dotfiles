@@ -2,7 +2,8 @@ id = "tool.gitstead"
 description = "gitstead, its shared settings (a managed copy) and its scheduled sync every hour under the host gate lock"
 category = "tools"
 platforms = ["darwin"]
-requires = ["brew.base"]
+# The job runs under drive-exec (macos.drive-access).
+requires = ["brew.base", "macos.drive-access"]
 
 [provides]
 cask = ["ashtonian/tap/gitstead"]
@@ -16,7 +17,7 @@ zshrc = "zshrc.zsh"
 plist = "launchagents/com.ashtonian.gitstead.plist"
 # The job runs gitstead through the gate lock's shim, which the lock's own
 # install.sh puts on PATH; a Mac without the lock waits rather than syncing ungated.
-when_exists = ["/opt/homebrew/bin/gitstead", "~/.local/bin/gate-lock"]
+when_exists = ["/opt/homebrew/bin/gitstead", "~/.local/bin/gate-lock", "~/.local/libexec/drive-exec/drive-exec"]
 
 [settings."gitstead.route_agents"]
 type = "bool"

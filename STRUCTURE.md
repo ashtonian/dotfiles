@@ -13,6 +13,7 @@ This file maps the checked-in implementation.
 ├── sync.sh                  # Signed Git publication, engine build and apply, packages, native Claude Code
 ├── go.mod                   # The feature engine's Go module
 ├── cmd/dotfiles/            # Engine command: init, apply, doctor, status, check, adopt
+├── cmd/drive-exec/          # The launcher the drive jobs run under, so one grant per kind of drive covers them (macOS)
 ├── internal/manifest/       # Feature, profile and machine manifests from the repository and overlays; strict parsing and validation
 ├── internal/resolve/        # Defaults, profiles, machine overrides; requirements, conflicts, platforms, settings
 ├── internal/plan/           # Links, managed copies, generated outputs, stubs, LaunchAgents and app settings to install
@@ -20,9 +21,11 @@ This file maps the checked-in implementation.
 ├── internal/launchd/        # LaunchAgent plist reading; launchctl print, bootstrap and bootout in gui/<uid>
 ├── internal/prefs/          # App settings owned key by key: prefs files, and the Muxy and Claude Code stores
 ├── internal/atomicfile/     # Write beside, then rename into place
+├── internal/driveexec/      # drive-exec: start a job's command, pass stop signals on, start nothing while a drive without a grant is mounted; the grant probe and check (standard library only)
 ├── features/<id>/           # feature.toml, home/ (mirrors $HOME), fragments such as gitconfig, launchagents/, prefs files
 ├── profiles/                # Named feature sets: base, dev, desktop, server, work, studio
-├── .github/workflows/ci.yml # Engine tests on macOS and Ubuntu; shell suite on macOS
+├── .github/workflows/ci.yml # Engine tests on macOS and Ubuntu; shell suite on macOS; Finder checks on macOS 27
+├── .github/scripts/tested-merge.sh # Lets a push to master skip the jobs its tested pull request merge already passed
 ├── bin/                     # Executable entry points
 ├── lib_sh/                  # Libraries sourced by Zsh or config.sh
 ├── tests/test_dotfiles.py   # Regression suite
@@ -91,7 +94,8 @@ A feature's `hooks/` holds the scripts its `[hooks]` and `[check]` tables name
 | `dotfiles.update` | base | darwin | LaunchAgent `com.dotfiles.update` |
 | `git` | base | darwin, linux | `~/.config/git`; stubs `~/.gitconfig` (an existing one is kept) |
 | `git.keychain` | base | darwin | gitconfig fragment |
-| `macos.disk-hygiene` | base | darwin | LaunchAgent `com.ashtonian.disk-hygiene`; setting `disk_hygiene.cache_drive` |
+| `macos.disk-hygiene` | base | darwin | LaunchAgent `com.ashtonian.disk-hygiene`, under drive-exec; setting `disk_hygiene.cache_drive`; requires `macos.drive-access` |
+| `macos.drive-access` | required by `macos.disk-hygiene`, `tool.go-cache-trim`, `tool.gitstead` | darwin | `~/.local/libexec/drive-exec`, built by `dotfiles-drive-access` hooks when its sources change; `~/.local/bin/dotfiles-drive-access`; the check reports `drift` while a drive the build holds no grant for is mounted ([Drive access](docs/OPERATIONS.md#drive-access)) |
 | `macos.host-metrics` | an overlay profile | darwin | Brewfile: `node_exporter`, `macmon`, `smartmontools`; `~/.config/otel-agent/conf.d/host-metrics.yaml`; LaunchAgents `com.ashtonian.node-exporter`, `com.ashtonian.macmon`, `com.ashtonian.host-metrics` (once otel-agent is enrolled); settings `host_metrics.*`; check and apply hooks keep the scrape targets right; requires `agents.otel-agent` |
 | `macos.local-network` | an overlay profile | darwin | Root-owned `/Library/Preferences/com.apple.network.local-network.plist` through `bin/dotfiles-local-network` hooks (`sudo`); settings `local_network.ethernet`, `local_network.wifi`; the check reports `pending` until the restart that puts them into effect |
 | `macos.spotlight` | base | darwin | `~/.config/spotlight`, `~/.local/bin/spotlight-exclusions`; check and apply hooks keep the listed folders excluded |
@@ -101,8 +105,8 @@ A feature's `hooks/` holds the scripts its `[hooks]` and `[check]` tables name
 | `tool.atuin` | base | all | `~/.config/atuin` |
 | `tool.colorls` | base | darwin, linux | `~/.config/colorls` |
 | `tool.gh` | base | all | copies `~/.config/gh/config.yml`; gitconfig fragment: gh as the credential helper for `github.com` and `gist.github.com` |
-| `tool.gitstead` | dev | darwin | copies `~/.config/gitstead/config.yaml` (settings shared by every Mac; the overlays add `config.d` fragments); zshrc fragment: `_gitstead_route_here`, `_gitstead_run`, which the agent launchers call; setting `gitstead.route_agents`; LaunchAgent `com.ashtonian.gitstead` (with gitstead and the gate lock's `gate-lock`); Brewfile: 1 cask |
-| `tool.go-cache-trim` | base | darwin | LaunchAgent `com.ashtonian.go-cache-trim` (with Homebrew's go) |
+| `tool.gitstead` | dev | darwin | copies `~/.config/gitstead/config.yaml` (settings shared by every Mac; the overlays add `config.d` fragments); zshrc fragment: `_gitstead_route_here`, `_gitstead_run`, which the agent launchers call; setting `gitstead.route_agents`; LaunchAgent `com.ashtonian.gitstead` (with gitstead and the gate lock's `gate-lock`), under drive-exec; Brewfile: 1 cask; requires `macos.drive-access` |
+| `tool.go-cache-trim` | base | darwin | LaunchAgent `com.ashtonian.go-cache-trim` (with Homebrew's go), under drive-exec; requires `macos.drive-access` |
 | `tool.gpg-agent` | base | darwin | LaunchAgent `com.ashtonian.gpg-agent` (with Homebrew's gnupg) |
 | `tool.helm` | base | darwin, linux | `~/.config/helm/registry/config.json`, created once by its apply hook (0600, a placeholder entry) and never linked, copied or changed after, since `helm registry login` writes to it; its check reports one that names no registry or that other users can read; setting `helm.registry_config` (`HELM_REGISTRY_CONFIG`) |
 | `tool.htop` | base | darwin, linux | copies `~/.config/htop/htoprc` |
@@ -204,6 +208,7 @@ respect `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`.
 | [features/agents.rules/home/.claude/CLAUDE.md](features/agents.rules/home/.claude/CLAUDE.md) | The rules every coding agent follows: Claude Code's `~/.claude/CLAUDE.md` and the start of Codex's `~/.codex/AGENTS.md` |
 | [features/agents.claude/home/.claude/rules/claude-code.md](features/agents.claude/home/.claude/rules/claude-code.md) | Claude Code's own rules, which Codex doesn't get |
 | [bin/stable-exec](bin/stable-exec) | Refresh a verified Homebrew copy under `~/.local/libexec/<tool>-stable`, then execute it |
+| [features/macos.drive-access/bin/dotfiles-drive-access](features/macos.drive-access/bin/dotfiles-drive-access) | Build drive-exec when its sources change (`install`), say whether its jobs start (`check`, `--json` for the `macos.drive-access` check), raise and record its grants at the screen (`grant`) |
 | [bin/codex-app-server](bin/codex-app-server) | Call `stable-exec codex app-server` on its own socket, with `--remote-control` unless setting `codex.remote_control` is false; `--print-endpoint` prints it |
 | [bin/opencode-server](bin/opencode-server) | Load local password, then call `stable-exec opencode serve` |
 | [features/agents.agent-mcp/home/.local/bin/agent-mcp](features/agents.agent-mcp/home/.local/bin/agent-mcp) | Start an MCP server by name with its pinned binary and flags, per harness (Claude Code, Codex) |
