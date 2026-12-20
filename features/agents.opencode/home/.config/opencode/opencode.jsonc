@@ -45,27 +45,25 @@
   // Both aliases are the one model the gateway keeps resident, so switching
   // between them never reloads the GPU. The default thinks (the build and plan
   // agents code on it); -fast turns thinking off for the coordinator and for
-  // titles and summaries, where a reasoning trace at ~30 tok/s is pure latency.
-  "model": "homelab/qwen3.8-27b",
-  "small_model": "homelab/qwen3.8-27b-fast",
+  // titles and summaries.
+  "model": "homelab/qwen4-35b-a3b",
+  "small_model": "homelab/qwen4-35b-a3b-fast",
 
   "provider": {
     "homelab": {
       "npm": "@ai-sdk/openai-compatible",
       "name": "Homelab",
-      // headerTimeout: the server sends no headers until prefill ends, and a
-      // cold prompt filling the whole window takes ~11 minutes on the local card
-      // (OpenCode's default is 5); 30 minutes leaves room to queue behind another.
+      // A cold long prompt can spend minutes in prefill before the first headers.
       "options": {
         "headerTimeout": 1800000
       },
-      // Limits match the server: the model's native 262,144-token window.
+      // Limits match the server: the configured 262,144-token window.
       // options are sent as request fields; chat_template_kwargs is what turns
       // Qwen's thinking on or off per request. interleaved returns earlier
       // reasoning as reasoning_content, which the chat template preserves.
       "models": {
-        "qwen3.8-27b": {
-          "name": "Qwen3.8 27B (thinking)",
+        "qwen4-35b-a3b": {
+          "name": "Qwen4 35B-A3B (thinking)",
           "tool_call": true,
           "reasoning": true,
           "interleaved": { "field": "reasoning_content" },
@@ -74,9 +72,9 @@
           "limit": { "context": 262144, "output": 32768 },
           "options": { "chat_template_kwargs": { "enable_thinking": true } }
         },
-        "qwen3.8-27b-fast": {
-          "id": "qwen3.8-27b",
-          "name": "Qwen3.8 27B (no thinking)",
+        "qwen4-35b-a3b-fast": {
+          "id": "qwen4-35b-a3b",
+          "name": "Qwen4 35B-A3B (no thinking)",
           "tool_call": true,
           "attachment": true,
           "modalities": { "input": ["text", "image"], "output": ["text"] },
