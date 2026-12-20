@@ -81,7 +81,7 @@ relocate the installer or rewrite LaunchAgent templates.
 | `CODEX_UPDATE_RESTART_WAIT` | Whole seconds | `120` | `bin/codex-update`: how long the restarted app-server has to answer on the installed release before the run fails |
 | `CODEX_UPDATE_TIMEOUT` | Whole seconds, at least 1 | `30` | `bin/codex-update`: the API request, each request to the app-server with its answer, `launchctl kickstart` and `codex-app-server --print-endpoint` |
 | `CODEX_UPDATE_VERIFY_TIMEOUT` | Whole seconds, at least 1 | `600` | `bin/codex-update`: `bin/unquarantine`'s check of a flagged release |
-| `CODEX_UPDATE_BREW_TIMEOUT` | Whole seconds, at least 1 | `1800` | `bin/codex-update`: `brew update`, and then the cask upgrade, each |
+| `CODEX_UPDATE_BREW_TIMEOUT` | Whole seconds, at least 1 | `900` | `bin/codex-update`: `brew update` and the cask upgrade together, the time it holds the sync lock for them. Keep it under the weekly update's `UPDATE_LOCK_WAIT` (1800), which gives up on a held lock after that long |
 | `CODEX_UPDATE_API_URL` | URL | `https://formulae.brew.sh/api/cask/codex.json` | `bin/codex-update`: the cask document it reads `version` from |
 | `CODEX_UPDATE_STAMP` | File path | `$XDG_STATE_HOME/codex-update/checked` (`~/.local/state/…` when unset, as under the LaunchAgent and in shells) | `bin/codex-update`: its mtime records the last check; one file |
 | `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` | `1` | `1` in interactive zsh (feature `agents.claude`'s fragment) | Turns on Claude Code's agent teams for sessions started from a terminal |

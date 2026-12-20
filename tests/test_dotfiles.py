@@ -4278,6 +4278,15 @@ class CodexUpdate(CaskFlags, Fixture):
         with open(self.path / 'logs/sync.flock', 'a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
+    def test_brew_update_and_the_upgrade_share_one_budget(self):
+        self.api.write_text(json.dumps({'token': 'codex', 'version': '0.3.0'}))
+        self.cli('brew', 'if [ "$1" = update ]; then sleep 2; else sleep 3; fi')
+        self.serve('0.2.0')
+        p = self.run_update(CODEX_UPDATE_BREW_TIMEOUT='4')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('ERROR brew timed out; stopped it with what it started command=upgrade --cask codex seconds=4',
+                      p.stdout)
+
     def test_a_run_that_reaches_its_deadline_is_stopped_with_what_it_started(self):
         self.api.write_text(json.dumps({'token': 'codex', 'version': '0.3.0'}))
         child = self.hanging_brew()

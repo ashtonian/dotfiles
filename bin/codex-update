@@ -48,8 +48,9 @@ Environment (all optional):
   CODEX_UPDATE_TIMEOUT        seconds for the API request, each request to the
                               server and its answer, and launchctl (30)
   CODEX_UPDATE_VERIFY_TIMEOUT seconds for checking a flagged release (600)
-  CODEX_UPDATE_BREW_TIMEOUT   seconds for `brew update` and for the upgrade,
-                              each (1800)
+  CODEX_UPDATE_BREW_TIMEOUT   seconds for `brew update` and the upgrade
+                              together (900), which bounds how long a run holds
+                              the sync lock
   CODEX_UPDATE_API_URL        the cask's API document
                               (https://formulae.brew.sh/api/cask/codex.json)
   CODEX_UPDATE_STAMP          file whose mtime records the last check
@@ -169,7 +170,7 @@ class Config:
             restart_wait=whole_seconds(env, 'CODEX_UPDATE_RESTART_WAIT', 120),
             timeout=whole_seconds(env, 'CODEX_UPDATE_TIMEOUT', 30, minimum=1),
             verify_timeout=whole_seconds(env, 'CODEX_UPDATE_VERIFY_TIMEOUT', 600, minimum=1),
-            brew_timeout=whole_seconds(env, 'CODEX_UPDATE_BREW_TIMEOUT', 1800, minimum=1),
+            brew_timeout=whole_seconds(env, 'CODEX_UPDATE_BREW_TIMEOUT', 900, minimum=1),
             api_url=env.get('CODEX_UPDATE_API_URL') or DEFAULT_API_URL,
             stamp=Path(env.get('CODEX_UPDATE_STAMP') or state / 'codex-update/checked'),
             prefix=Path(env.get('HOMEBREW_PREFIX') or '/opt/homebrew'),
@@ -358,10 +359,13 @@ def take_sync_lock(config):
     return fd
 
 
-def run_brew(config, *args):
+def run_brew(config, deadline, *args):
+    """Run brew ARGS in what is left of the upgrade's budget, which ends at
+    DEADLINE (time.monotonic). False on failure."""
     env = dict(os.environ, HOMEBREW_NO_AUTO_UPDATE='1', HOMEBREW_NO_SUDO='1', HOMEBREW_NO_ENV_HINTS='1')
+    remaining = max(deadline - time.monotonic(), 0)
     try:
-        done = run_command(['brew', *args], config.brew_timeout, env=env)
+        done = run_command(['brew', *args], remaining, env=env)
     except subprocess.TimeoutExpired:
         log('ERROR', 'brew timed out; stopped it with what it started', command=' '.join(args),
             seconds=config.brew_timeout)
@@ -405,7 +409,11 @@ def upgrade(config, release):
     try:
         log('INFO', 'upgrading the codex cask', installed=release.version, available=latest)
         mark_checked(config)
-        upgraded = run_brew(config, 'update', '--quiet') and run_brew(config, 'upgrade', '--cask', 'codex')
+        # One budget for both: it bounds how long this run holds the sync lock,
+        # which the weekly update waits UPDATE_LOCK_WAIT (1800) seconds for.
+        deadline = time.monotonic() + config.brew_timeout
+        upgraded = (run_brew(config, deadline, 'update', '--quiet')
+                    and run_brew(config, deadline, 'upgrade', '--cask', 'codex'))
     finally:
         os.close(fd)
     return upgraded
