@@ -512,8 +512,11 @@ removes the flag: every Mach-O file of the release must carry a Developer ID
 Application signature with a notarization ticket, from OpenAI's team
 (`2DC432GLL2`, the one team the script lists for codex). It clears exactly the
 files and directories it found flagged before the check, never through a link,
-and a release that fails keeps every flag. A command-line program cannot carry a stapled ticket, so the check
-goes online (about 2 seconds for a codex release).
+and a release that fails keeps every flag (exit 77). So does a release in which
+any of those entries was replaced or changed while the check ran, such as a
+reinstall of the same version (exit 75); the next run checks it again. A
+command-line program cannot carry a stapled ticket, so the check goes online
+(about 2 seconds for a codex release).
 
 - `bin/codex-update` runs it on the installed cask release every run, before it
   considers a restart, so a release installed by any path is cleared within 5

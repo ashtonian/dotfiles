@@ -26,7 +26,8 @@
 # Gatekeeper dialog.
 #
 # EXIT STATUS: 69 (EX_UNAVAILABLE) when <tool> is not a Homebrew release; 77
-# (EX_NOPERM) when a quarantined release fails bin/unquarantine's check.
+# (EX_NOPERM) when a quarantined release fails bin/unquarantine's check; 75
+# (EX_TEMPFAIL) when it changed during that check (launchd's next start retries).
 set -euo pipefail
 zmodload zsh/system
 

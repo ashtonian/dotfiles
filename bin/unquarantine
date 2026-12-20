@@ -19,7 +19,8 @@
 #     signature with a notarization ticket, signed by the team TEAMS lists for
 #     <tool> when it lists one.
 # The flag is then removed from exactly the files and directories that carried
-# it before the check, never through a link. A release with nothing flagged is
+# it before the check, never through a link, and only when none of them was
+# replaced or changed while the check ran. A release with nothing flagged is
 # left alone. A command-line program cannot carry a stapled ticket, so the check
 # goes online.
 #
@@ -27,8 +28,9 @@
 # on the installed codex cask (docs/OPERATIONS.md, Codex service).
 #
 # EXIT STATUS: 0 cleared, or nothing flagged; 64 (EX_USAGE) usage; 77
-# (EX_NOPERM) a file failed the check, and nothing was cleared; 1 the flag
-# could not be removed.
+# (EX_NOPERM) a file failed the check, and nothing was cleared; 75
+# (EX_TEMPFAIL) a flagged entry changed during the check, and nothing was
+# cleared; 1 the flag could not be removed.
 set -euo pipefail
 
 # The Developer ID team each tool's publisher signs with.
@@ -47,6 +49,18 @@ team=${TEAMS[$tool]:-}
 # Listed once, before the check: a file that appears later is not cleared.
 flagged=(${(0)"$(find $dir \( -type f -o -type d \) -xattrname com.apple.quarantine -print0)"})
 (( ${#flagged} )) || exit 0
+
+# identities ENTRY...: each entry's device, inode, size and change time, to the
+# nanosecond, a line each. An entry replaced, rewritten or flagged again gets
+# another line.
+identities() {
+	print -rN -- "$@" | xargs -0 stat -f '%d:%i:%z:%Fc'
+}
+changed() {
+	print -u2 "unquarantine: $dir changed during the check; leaving the release quarantined"
+	exit 75
+}
+before=$(identities $flagged 2>/dev/null) || changed
 
 is_macho() {
 	local magic
@@ -80,6 +94,11 @@ for file in $dir/**/*(.ND); do
 		exit 77
 	fi
 done
+
+# The check takes seconds, online. An entry replaced meanwhile (a reinstall of
+# the same version) was never checked, so then nothing is cleared.
+after=$(identities $flagged 2>/dev/null) || changed
+[[ $after == $before ]] || changed
 
 # Removing an attribute takes the owner's write permission, lent and taken back.
 locked=()

@@ -2921,6 +2921,22 @@ class Unquarantine(CaskFlags, Fixture):
                 self.assertIn('resources/helper', p.stderr)
                 self.assertEqual(len(self.quarantined_files(self.release)), 3)
 
+    def test_a_release_replaced_during_the_check_keeps_its_flags(self):
+        self.flagged_release(self.release, 'fixture')
+        data = self.release / 'resources/data.json'
+        # A reinstall of the same version while codesign runs: a new file, flagged.
+        swap = (f'[ -e "{self.path}/swapped" ] || {{ touch "{self.path}/swapped"; '
+                f'printf "{{}}" > "{data}.new" && xattr -w com.apple.quarantine "{self.QUARANTINE}" "{data}.new" '
+                f'&& mv "{data}.new" "{data}"; }}')
+        self.env['DOTFILES_TEST_CODESIGN_HOOK'] = swap
+        p = self.run_unquarantine('fixture', str(self.release))
+        self.assertEqual(p.returncode, 75, p.stderr)
+        self.assertIn(f'{self.release.resolve()} changed during the check; leaving the release quarantined', p.stderr)
+        self.assertEqual(len(self.quarantined_files(self.release)), 3, 'nothing is cleared')
+        p = self.run_unquarantine('fixture', str(self.release))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.quarantined_files(self.release), [])
+
     def test_an_unsigned_fat64_program_is_checked(self):
         self.flagged_release(self.release, 'fixture')
         fat64 = self.release / 'resources/fat64'
