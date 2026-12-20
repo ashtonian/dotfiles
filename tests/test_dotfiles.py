@@ -3862,7 +3862,10 @@ class FakeAppServer:
     Misbehaviour on request: thread/read answers an error for the threads in
     VANISHING, which then leave the loaded list, and for those in UNREADABLE,
     which stay; ENDLESS_LIST pages empty lists forever; MUTE answers initialize
-    with nothing but notifications."""
+    with nothing but notifications.
+
+    Like Codex, the user agent names ORIGINATOR, the first client's name, when
+    one is given, rather than each client's own."""
 
     GUID = b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 
@@ -3870,10 +3873,11 @@ class FakeAppServer:
         pass
 
     def __init__(self, path, audit, version, statuses=(), after_restart=None, vanishing=(), unreadable=(),
-                 endless_list=False, mute=False):
+                 endless_list=False, mute=False, originator=None):
         import socket
         import threading
         self.audit, self.version, self.after_restart = audit, version, after_restart
+        self.originator = originator
         self.statuses = list(statuses)
         self.vanishing, self.unreadable, self.gone = set(vanishing), set(unreadable), set()
         self.endless_list, self.mute = endless_list, mute
@@ -3954,7 +3958,8 @@ class FakeAppServer:
         method, params = message['method'], message.get('params') or {}
         if method == 'initialize':
             name = params['clientInfo']['name']
-            return {'userAgent': f'{name}/{self.serving()} (Mac OS 26.0; arm64) unknown ({name}; 1)'}
+            originator = self.originator or name
+            return {'userAgent': f'{originator}/{self.serving()} (Mac OS 26.0; arm64) unknown ({name}; 1)'}
         if method == 'thread/loaded/list':
             if self.endless_list:
                 return {'data': [], 'nextCursor': 'more'}
@@ -4083,6 +4088,16 @@ class CodexUpdate(CaskFlags, Fixture):
         p = self.run_update()
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, '', ''))
         self.assertEqual(self.kickstarts(), [])
+
+    def test_the_version_is_read_whatever_the_first_client_was_called(self):
+        for originator in ('Codex Desktop', 'a/b'):
+            with self.subTest(originator=originator):
+                self.socket.unlink(missing_ok=True)
+                self.serve('0.2.0', self.IDLE, originator=originator)
+                p = self.run_update()
+                self.assertEqual((p.returncode, p.stdout), (0, ''), p.stderr)
+                self.assertEqual(self.kickstarts(), [])
+                self.assertEqual(json.loads(self.run_update('--status').stdout)['serving'], '0.2.0')
 
     def test_a_server_that_is_not_answering_is_reported_not_restarted(self):
         p = self.run_update()

@@ -93,6 +93,10 @@ WS_MAX_MESSAGE_BYTES = 16 << 20
 MAX_LIST_PAGES = 1_000
 MAX_LOADED_THREADS = 10_000
 WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+# The server's user agent is "<originator>/<version> (<os>; <arch>) ...". The
+# originator is the name the first client to initialize this server process
+# gave, for every later client too, and may hold spaces or slashes.
+SERVER_VERSION = re.compile(r'^.*?/([0-9]+(?:\.[0-9]+)+\S*) \(', re.DOTALL)
 SCRIPT_DIR = Path(__file__).resolve().parent
 
 
@@ -520,9 +524,8 @@ def server_state(path, timeout):
     try:
         hello = client.call('initialize', {'clientInfo': {'name': CLIENT_NAME, 'version': '1'}})
         client.notify('initialized')
-        # The user agent is "<client name>/<server version> (...)".
         user_agent = hello.get('userAgent')
-        match = re.match(r'[^/\s]+/(\S+)', user_agent) if isinstance(user_agent, str) else None
+        match = SERVER_VERSION.match(user_agent) if isinstance(user_agent, str) else None
         if not match:
             raise ValueError(f'no server version in the user agent {user_agent!r}')
         version = match.group(1)
