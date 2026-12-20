@@ -30,12 +30,13 @@ gopls only in Go code.
 | --- | --- | --- | --- |
 | `AGENT_MCP_HOME` | environment | `~/.claude/mcp` | Install root of the pinned servers (`node/`, `bin/`, launchers). |
 | `AGENT_MCP_CONFIG` | environment | `~/.config/agent-mcp` | Holds `serena-claude-code.yml` (feature `agents.agent-mcp`). |
+| `HOMEBREW_PREFIX` | environment | `/opt/homebrew` | Its `bin`, `/usr/local/bin` and Linuxbrew's `bin` go ahead of `PATH` when the launcher looks up `mise` (github, codebase-memory) and `gh` (github), for desktop clients that start it without a login shell's `PATH`. |
 | serena | `agent-mcp` | `serena start-mcp-server --project-from-cwd --add-mode no-memories --enable-web-dashboard false --open-web-dashboard false --enable-gui-log-window false` | Serena 2.1.0 (`uv tool install -p 3.13 serena-agent==2.1.0`), REPL interface. No memories or onboarding, since they would duplicate AGENTS.md and CLAUDE.md. No dashboard, so there is no web server per session. |
 | | Claude | `--context ~/.config/agent-mcp/serena-claude-code.yml` | Upstream's claude-code context without its ban on Claude's Read and Edit, so LSP diagnostics after edits keep working. |
 | | Codex | `--context codex` | Upstream's Codex context. |
 | | each Go repository | `.serena/project.yml` | Languages (`go`, plus `typescript` where the repository has a web console), ignored paths and gopls's build (`ls_specific_settings.go.gopls_settings`): the repository's test build tags, or `GOOS=linux` for a Linux-only engine. Without it Serena writes a per-clone default with no language servers. `.serena/.gitignore` ignores its cache and local files. |
 | | `~/.serena/serena_config.yml` | `trusted_project_path_patterns` | The clones of the Go repositories that enable Serena. Serena ignores a project's `ls_specific_settings` unless its root matches. |
-| codebase-memory | `agent-mcp` | `~/.local/libexec/codebase-memory-mcp/0.12.1/codebase-memory-mcp`; Codex adds `--tool-profile=analysis` | Code graph. Config (`codebase-memory-mcp config list`): `auto_index=true`, `auto_watch=true`, `ui_enabled=false`. Indexes in `~/.cache/codebase-memory-mcp`, one per clone. A repository's `.cbmignore` excludes its non-code trees. The launcher turns off git's rename detection (`diff.renames=false`) and lazy fetching (`GIT_NO_LAZY_FETCH=1`) for it: the indexer reads history with `git log --name-only`, and with renames on, a partial (`blob:none`) clone fetches each missing blob from the remote. |
+| codebase-memory | `agent-mcp` | codebase-memory-mcp 0.13.0 from the feature's mise configuration (`~/.config/mise/conf.d/agent-mcp.toml`): the release's darwin archive on macOS and its static `-portable` archive on Linux, checked against GitHub's digest and the release's artifact attestation, with only the server on `PATH`. Codex adds `--tool-profile=analysis` | Code graph. The launcher sets `auto_index=true` and `ui_enabled=false` at every start; `auto_watch=true` is the default. Settings and indexes, one per clone (about 500 MB for a large Go application), are in `~/.cache/codebase-memory-mcp`, which `bin/disk-hygiene` deletes after 14 unused days, and starts afresh on the cache drive when it moves the cache there (`DISK_HYGIENE_RELOCATE`). A repository's `.cbmignore` excludes its non-code trees. The launcher turns off git's rename detection (`diff.renames=false`) and lazy fetching (`GIT_NO_LAZY_FETCH=1`) for it: the indexer reads history with `git log --name-only`, and with renames on, a partial (`blob:none`) clone fetches each missing blob from the remote. |
 | playwright | `agent-mcp` | `@playwright/mcp` 0.0.83, `--browser chromium --headless --isolated --output-dir ~/.cache/playwright-mcp` | Needs Playwright's Chromium 1247 in `$PLAYWRIGHT_BROWSERS_PATH` (`node node_modules/playwright-core/cli.js install chromium` in `~/.claude/mcp/node`). |
 | postgres | `agent-mcp` | `@bytebase/dbhub` 1.5.0 and its `pg` 8.23.1 driver; `agent-mcp postgres <harness> <databases>` reads `~/.claude/mcp/dbhub/<databases>.toml` | Read-only SQL against the repository's development databases, each on its own host port; the overlay's docs list each repository's config name, database and port. dbhub lists `pg` only as an optional dependency and, without it, starts but answers every query with `No connector found for DSN`. |
 | kubernetes | `agent-mcp` | kubernetes-mcp-server v0.0.67 `--read-only --disable-destructive --disable-multi-cluster`, `~/.kube/mcp-homelab.yaml` | Single context, `admin@talos-homelab`. |
@@ -51,9 +52,10 @@ gopls only in Go code.
 
 ## External Dependencies
 
-- `~/.claude/mcp` with its pinned installs; the runbook there lists every version and the upgrade steps. The credential helpers in it, `github-headers.sh` and `context7-headers.sh` (`headersHelper` scripts named in `~/.claude.json`) and `grafana.sh`, are links into this feature; the installs stay untracked.
+- `~/.claude/mcp` with its pinned installs of the servers other than github and codebase-memory; the runbook there lists every version and the upgrade steps. The credential helpers in it, `github-headers.sh` and `context7-headers.sh` (`headersHelper` scripts named in `~/.claude.json`) and `grafana.sh`, are links into this feature; the installs stay untracked.
 - An active github.com login in `gh` on each workstation. Run `gh auth login --hostname github.com` if needed. The desktop client can access a macOS login keychain that an SSH shell cannot.
 - `uv` (Serena), Go and gopls (`~/go/bin`), and mise's default Node, through its shims (Playwright, dbhub, the LSP servers).
+- mise (feature `tool.mise`) and its pins of github-mcp-server and codebase-memory-mcp in `~/.config/mise/conf.d/agent-mcp.toml`. Each sync installs a pin that is missing (`mise -C ~ install`), so a version bump there reaches every machine without a manual step. Downloads come from GitHub releases.
 - The keychain items `claude-mcp-grafana` (`url`, `token`) and, optionally, `claude-mcp-context7` (`api-key`).
 - `~/.local/bin` on `PATH`: `~/.config/shell/env.sh` puts it there for shells, and the Codex and OpenCode LaunchAgents set it in their `PATH`.
 
@@ -86,6 +88,7 @@ installed (the message names it), 78 when Serena's Claude context file is missin
 
 ```sh
 ./sync.sh github-mcp                 # register installed clients in their user configs
+mise -C ~ which codebase-memory-mcp  # the pinned server the launcher runs
 claude mcp get github
 codex mcp get github
 opencode mcp list
@@ -123,10 +126,28 @@ To add a server to a repository, add its name to that repository's
 
 - *`<server>: … is not installed`* in `/mcp`: install it as the runbook in
   `~/.claude/mcp/README.md` describes.
+- *`github: install the pinned server with mise -C ~ install`*, or the same for
+  codebase-memory: the pin is not installed yet, because sync has not run
+  since the pull that moved it or its install failed. Run `mise -C ~ install`
+  in a terminal for mise's error, usually no network or an attestation it
+  could not verify. The next sync retries.
 - *Codex shows no project servers*: the clone is not trusted. Open Codex there
   once and accept, or add a `[projects."<path>"]` entry.
 - *Serena reports no language server, or a new `.serena/project.yml` appears*:
   the clone predates the committed `.serena/project.yml`. Pull.
+- *Serena times out on a symbol search*: without a path, the first search in a
+  large repository can pass Serena's 240 s limit. Give `find_symbol` a
+  `relative_path`; that takes seconds.
+- *codebase-memory lists no project*: it never indexes a clone under
+  `/Volumes` by itself, and disk-hygiene deletes unused indexes. Call
+  `index_repository` with the clone's path, about a minute for a large one.
+- *codebase-memory gives wrong answers, such as stale callers, after a version
+  bump*: a session indexes a clone by itself only when the clone has no
+  index, so an index an older version built keeps answering until something
+  reindexes the clone: `index_repository`, or its git watcher after a change.
+  A reindex rebuilds an index of an older format in full (0.13.0 reports
+  `format_migration: true` for one 0.12.1 built). Call `index_repository`
+  with the clone's path once for each clone after a bump.
 - *`go.work.sum` changes in a clone*: gopls (from Serena or the gopls-lsp
   plugin) records missing checksums. Commit or discard it like any other
   toolchain change.
@@ -161,6 +182,7 @@ To add a server to a repository, add its name to that repository's
 | File | Purpose |
 | --- | --- |
 | [features/agents.agent-mcp/home/.local/bin/agent-mcp](../features/agents.agent-mcp/home/.local/bin/agent-mcp) | Launcher: server name → pinned binary and flags |
+| [features/agents.agent-mcp/home/.config/mise/conf.d/agent-mcp.toml](../features/agents.agent-mcp/home/.config/mise/conf.d/agent-mcp.toml) | mise pins of github-mcp-server and codebase-memory-mcp, with the codebase-memory archive per platform |
 | [features/agents.agent-mcp/home/.config/agent-mcp/serena-claude-code.yml](../features/agents.agent-mcp/home/.config/agent-mcp/serena-claude-code.yml) | Serena context for Claude Code |
 | [features/agents.agent-mcp/home/.claude/mcp/github-headers.sh](../features/agents.agent-mcp/home/.claude/mcp/github-headers.sh) | `headersHelper`: the GitHub server's `Authorization` header from `gh auth token` |
 | [features/agents.agent-mcp/home/.claude/mcp/context7-headers.sh](../features/agents.agent-mcp/home/.claude/mcp/context7-headers.sh) | `headersHelper`: Context7's API key from keychain service `claude-mcp-context7`, or no header |

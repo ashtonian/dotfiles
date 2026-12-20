@@ -16,13 +16,16 @@
 # databases, ~/.claude/mcp/dbhub/<databases>.toml.
 #
 # Servers: github, serena, codebase-memory, playwright, postgres, kubernetes, terraform,
-# pprof, grafana. Installs and pinned versions: ~/.claude/mcp/README.md and
-# docs/AGENT-MCP.md.
+# pprof, grafana. github and codebase-memory are pinned in this feature's mise
+# configuration (~/.config/mise/conf.d/agent-mcp.toml), which sync installs; the
+# rest are installs in ~/.claude/mcp (its README.md). See docs/AGENT-MCP.md.
 set -eu
 
 mcp=${AGENT_MCP_HOME:-$HOME/.claude/mcp}
 config=${AGENT_MCP_CONFIG:-$HOME/.config/agent-mcp}
-readonly cbm_version=0.12.1
+# Desktop clients start servers without a login shell's PATH, so mise and gh
+# are looked up in Homebrew's prefixes as well.
+brew_path="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin"
 
 die() { # die <exit status> <message>
 	echo "agent-mcp: $2" >&2
@@ -36,6 +39,13 @@ run() {
 	exec "$@"
 }
 
+# pinned <tool>: print the path of the tool at the version mise pins for the
+# user, resolved from $HOME so the repository an agent opens cannot change it.
+# Fails when the pin is not installed: mise never installs from here.
+pinned() {
+	env PATH="$brew_path:$PATH" mise -C "$HOME" which "$1"
+}
+
 server=${1:-}
 harness=${2:-claude}
 case $harness in
@@ -45,11 +55,9 @@ esac
 
 case $server in
 	github)
-		# Desktop clients need the Homebrew prefix even outside a login shell.
-		PATH="${HOMEBREW_PREFIX:-/opt/homebrew}/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin:$PATH"
+		PATH="$brew_path:$PATH"
 		export PATH
-		# Resolve the user pin independently of the repository an agent opens.
-		github_server=$(mise -C "$HOME" which github-mcp-server) ||
+		github_server=$(pinned github-mcp-server) ||
 			die 69 "github: install the pinned server with mise -C ~ install"
 		GITHUB_PERSONAL_ACCESS_TOKEN=$(gh auth token --hostname github.com) ||
 			die 77 "github: sign in with gh auth login --hostname github.com"
@@ -74,7 +82,8 @@ case $server in
 	codebase-memory)
 		# Codex loads every tool schema up front; the analysis profile keeps the
 		# eleven inspection tools. Claude Code defers schemas, so it gets all.
-		cbm=$HOME/.local/libexec/codebase-memory-mcp/$cbm_version/codebase-memory-mcp
+		cbm=$(pinned codebase-memory-mcp) ||
+			die 69 "codebase-memory: install the pinned server with mise -C ~ install"
 		# The indexer reads history with `git log --name-only`. Rename detection
 		# (the user config sets diff.renames=copies) needs blob contents, and in a
 		# partial clone each missing blob is fetched from the remote one request
@@ -84,6 +93,18 @@ case $server in
 		n=${GIT_CONFIG_COUNT:-0}
 		export "GIT_CONFIG_KEY_$n=diff.renames" "GIT_CONFIG_VALUE_$n=false"
 		export GIT_CONFIG_COUNT=$((n + 1)) GIT_NO_LAZY_FETCH=1
+		# Its settings live in its cache, which bin/disk-hygiene deletes after two
+		# unused weeks, and a new machine has none. The defaults index nothing and
+		# serve a graph UI. They are saved before the server starts because the
+		# daemon reads them when the first session starts it; auto_index has no
+		# flag or environment variable, and --ui=false is saved only once the
+		# daemon, already serving the UI, is up. A failure leaves the saved or
+		# default value, so the server still starts.
+		for setting in auto_index=true ui_enabled=false; do
+			if ! out=$("$cbm" config set "${setting%%=*}" "${setting#*=}" 2>&1); then
+				echo "agent-mcp: codebase-memory: could not set $setting: $out" >&2
+			fi
+		done
 		if [ "$harness" = codex ]; then
 			run "$cbm" --tool-profile=analysis
 		fi
