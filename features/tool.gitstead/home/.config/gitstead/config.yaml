@@ -11,6 +11,11 @@ sync:
 workspace_defaults:
   # Full clones: an agent's copy shares no worktree state with the others.
   isolation: clone
+  # Replicas a workspace may grow to past its agents, made as sessions started
+  # in its folder (through the launchers) and their subagents' worktrees claim
+  # them; a claim past this fails rather than share a copy. Kept warm for the
+  # next claim; `gitstead ws prune` removes the idle ones.
+  max_agents: 12
 # Agent profiles. Each command is typed into an interactive zsh in the agent's
 # copy, so the launchers from dotfiles' zsh config work as they do by hand; a
 # copy an agent ran in before gets `resume` (`--fresh` starts over). The first

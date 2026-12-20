@@ -15,20 +15,30 @@
 ## Investigate before you recommend
 
 - **Start from why it exists.** Before proposing to remove, replace or upstream anything local (a custom image, fork, patch, wrapper, override, workaround), find the commit and reason that introduced it. A workaround for our own change (a dependency bump, a config choice) is fixed by revisiting that change, not by changing upstream.
-- **Check what already exists, cheapest first:** the option in the version we pin, the option in upstream's latest release, a maintained alternative project or image, and only then an upstream change. A patch that the pinned version's values, flags or environment already cover is a downstream fix.
+- **Check what already exists before writing or recommending a change, cheapest first:** the option in the version we pin, the option in upstream's latest release, a maintained alternative project or image, and only then an upstream change. Show the check: list each thing that fails and the setting, flag or environment variable that already controls it, or the search that found none. A patch that the pinned version already covers is a downstream fix.
+- **Start the design over when the approach is questioned.** When a maintainer rejects it, I ask for something simpler, or the fix grows its own subsystem, stop building. Redo that list from the original failure and compare the smallest option with the current one. On a project I don't own, agree a large approach with the maintainer before building it.
 - **Trace the code path the running system uses.** Before saying an upstream change fixes us, name the module our deployed artifact actually loads and show the change is in it. Comments, READMEs and commit messages in our repositories are leads, not evidence; they can name the wrong upstream.
 - **Merged, released and deployed are different states.** For every upstream fix, state which it is: merged (commit), released (version and date), in our pin. Check the latest release before calling a fix pending.
-- **Read external state the day you cite it.** For every PR, issue or release you link, record its state, author, last activity and the maintainers' latest position. Never call something "ours" because we use it, or "open" because it once was.
+- **Read external state the day you cite it.** For every PR, issue or release you link, record its state, author, last activity and the maintainers' latest position. Read the linked issue as well as the PR. Never call something "ours" because we use it, or "open" because it once was.
 - **Run the cheap, decisive check first.** A signature verification, `git log`, values lookup or issue read that could overturn the conclusion comes before builds, test rigs or benchmarks.
 - **Rank by maintenance removed.** For each proposal, count what it deletes locally (builds, patches, files, policies) and what remains. When the same pattern recurs across components or charts, propose the change that covers all of it, or say why not.
 - **Every claim carries its evidence.** Each factual claim in a recommendation or report cites the command, file:line or link that established it, or is marked inferred. A trade-off presented as a blocker (provenance, compatibility, release cadence) is checked, not asserted.
 - **Review before anything leaves the machine.** A report, recommendation or upstream contribution gets a review pass against the code and current upstream state before it is published, filed or posted, ideally by a reviewer given the material rather than the author's reasoning. Opening or commenting on PRs and issues in a project I don't own, and agreeing to its contributor licence agreement, need my explicit approval each time.
 - **One subject per session.** When the work changes subject, start a fresh session with a written brief instead of carrying a compacted context into it.
 
+## Keep contexts small
+
+Every call re-reads the whole conversation, so a long one costs more than the work it carries. None of this lowers the quality bar below.
+
+- **A subagent takes one unit of work, then stops.** A unit is one fix, one PR or one round of review changes. At the end it writes a handoff (state, decisions, files, checks run and their results, what is open) and finishes. The next unit goes to a fresh subagent with a written brief.
+- **A subagent reports what is outside its brief instead of fixing it**, with the evidence and the fix it recommends, unless the problem blocks the brief. Inside the brief, *Do the real fix* holds in full.
+- **Long output goes to a file.** Redirect builds, test suites and logs, print the result and the failing lines, and read more of the file only when you need it.
+
 ## Check long-running work every 10 minutes, for up to an hour
 
 - **Anything that can run past a few minutes gets checked at least every 10 minutes** — gates, test and Linux-leg runs, benches, container rigs, image pulls, CI runs, deploys, lock queues, background commands and subagents. Never fire-and-forget, and never sit idle waiting for a completion notification.
 - Run it in the background, and set a 10-minute tick beside it (e.g. a background `sleep 600`, or a Monitor). On each tick, read its progress — log tail, lock holder/queue, container state, CI status — and give the user a one-line status. Act as soon as it goes wrong: a hang, an error in the log, no progress since the last tick.
+- **A subagent doesn't tick.** It starts one background command that returns when the job finishes, fails or stalls (no new output and no CPU progress for 10 minutes), and does nothing until it does. In Claude Code a subagent's prompt cache lasts 5 minutes, so each tick pays for its whole context again. The session that started it keeps the ticks.
 - A queued job counts too: check what is ahead of it and whether that holder is still making progress.
 - **Subagents and forks you are waiting on: never let 30 minutes pass without checking each one.** A hung agent never sends its completion notice, so waiting for it is how a session stalls. Check how recently its output file changed, following the symlink (`stat -L -f %m <file>` on macOS; without `-L` you read the link's own time), not its contents, or message it for a one-line status. If it has not moved since the last check, ask what it is blocked on; if it stays stuck, stop it and take the work back.
 - **Stop polling after an hour.** Each wait gets at most six ticks: an hour of checking the same CI run, deploy, queue or subagent. If it is still running then, tell the user its state, what it is waiting on and how to check it, and end the ticks. Resume only when the user asks or the work reports back. Every tick costs tokens, and an open-ended loop across many parallel waits can spend a week's budget in an afternoon.
@@ -177,7 +187,7 @@ Tested with `helm template` and on a kind cluster with the default, `sizeLimit: 
 - Never put personal reminders, asides, or working notes in documentation.
 - Full template: `~/.claude/references/doc-standards.md`
 - Plans and specs live in the repository they concern, in its established format and place; personal, site-specific or sensitive detail goes in the private repository where there is one. Publish to an external destination, such as a hosted page or doc, only when I ask.
-- Interim findings go in the plan or spec. A README changes once per unit of work, after its tests meet the acceptance criteria, in the same PR as the code.
+- **Docs change once, at the end of each unit of work.** Write the plan or spec once, before the work, and change it again only when the plan itself changes. Progress, interim findings and what is left go in the PR description, or the issue where the repository keeps status, edited as the work moves. READMEs, RFCs, ledgers, inventories and other committed docs change in one pass after the code meets its acceptance criteria and before it merges, in the same PR; don't edit them commit by commit while planning and implementing. Records a repository coordinates through, such as a claimed ledger row, stay current as its rules say.
 - A repository's agent rules and style guides (CLAUDE.md, AGENTS.md, `.claude/rules`) are canonical: follow them where they are, never copy their rules elsewhere, and change one only when I ask.
 
 ## Configuration
@@ -222,6 +232,13 @@ Tested with `helm template` and on a kind cluster with the default, `sizeLimit: 
 - Prefer CI for full validation; locally run what CI cannot plus focused checks. `gate-lock status` shows both lanes' holders, cores and queues.
 - Never copy, vendor, patch or run another copy of the lock, and never remove its files by hand. Lock changes land in the lock's own repository and reach every agent through its `install.sh`. A retained admission is recovered with `gate-lock recover <receipt>`; the lock's README covers operations.
 - The `gate-lock` skill covers the rest: deadlines and supervision, batching work while queued, exit statuses and recovery. Read it before gated work.
+
+## Working copies — one gitstead replica per agent
+
+- **Work only in your own copy.** A session in a gitstead workspace runs in a replica of its own, under its lease: `gitstead ws where` prints the workspace and your agent. Edit, build, commit and push there. Never clone, add a worktree or check out a branch beside it in the workspace's folder, and never change another replica.
+- **A second copy is a claim.** When the work needs another independent copy, such as a subagent that edits code or a parallel branch, `gitstead ws claim --label <what>` prints the path of a replica that starts fresh at the base on its own branch and is held until your session ends. Take its work in (`git fetch <path> <branch>`, then merge or cherry-pick, or push its branch), then run `gitstead ws release <path>`. In Claude Code, an Agent call with `isolation: "worktree"` claims one through the worktree hook; release it the same way once you have its work, since Claude Code doesn't when the subagent ends. Read-only subagents need no copy.
+- **At the ceiling, stop.** A claim past the workspace's `max_agents` fails and names what holds each replica. Release the claims you are done with, or tell me; never work around it with a clone.
+- **No replica, no edits in the workspace.** When `gitstead ws where` names a workspace but no agent, you are in its own folder with no replica and cannot claim one: tell me, and don't clone there. A replica with unfinished work that no session holds is its last agent's; leave it alone.
 
 ## macOS local network access
 

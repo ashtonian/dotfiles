@@ -1,12 +1,14 @@
 import json
 import os
 import plistlib
+import pty
 import re
 from pathlib import Path
 import shlex
 import shutil
 import signal
 import stat
+import select
 import subprocess
 import sys
 import tempfile
@@ -80,6 +82,8 @@ class Fixture(unittest.TestCase):
         for name in ('DOTFILES_SYNC_PUBLISH', 'DOTFILES_SYNC_AUX_REPOS', 'DOTFILES_CLAUDE_REMOTE_CONTROL',
                      'DOTFILES_CODEX_REMOTE_CONTROL'):
             self.env.pop(name, None)
+        # Nor a run's caches, when the suite runs inside a sync or update.
+        self.env.pop('DOTFILES_RUN_CACHES', None)
         # No test reaches the real sudo; one that needs root to be available stubs it again.
         self.cli('sudo', 'exit 1')
         # Nor the real launchd: a GUI domain kept as one file per loaded label,
@@ -124,10 +128,12 @@ class Fixture(unittest.TestCase):
                               capture_output=True, text=True, timeout=20)
 
     def bash(self, code, *args, source='sync.sh', timeout=20):
+        """CODE in bash with SOURCE loaded, in a session of its own: without a
+        terminal, as launchd and CI run the scripts, however the suite is started."""
         return subprocess.run(['/bin/bash', '-c', 'source "$1"; shift; ' + code,
                                'test', str(ROOT / source), *args],
                               cwd=self.path, env=self.env, capture_output=True,
-                              text=True, timeout=timeout)
+                              text=True, timeout=timeout, start_new_session=True)
 
 
 class Credentials(Fixture):
@@ -502,6 +508,79 @@ class SyncLock(Fixture):
         self.assertEqual(p.returncode, 1)
         self.assertIn('whole number of seconds', p.stderr)
 
+    def test_a_malformed_run_deadline_is_refused(self):
+        self.cli('brew', 'printf "brew %s\\n" "$*" >> "$DOTFILES_TEST_AUDIT"')
+        p = self.update('--brew', UPDATE_RUN_TIMEOUT='4h')
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("UPDATE_RUN_TIMEOUT must be a whole number of seconds, at least 1, not '4h'", p.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_an_update_that_hangs_is_stopped_at_its_deadline_and_frees_the_lock(self):
+        child = self.path / 'child.pid'
+        # Like a stage waiting on a prompt nobody sees under launchd.
+        self.cli('brew', f'case "$*" in update) sleep 300 & echo $! > {child}; wait ;; esac')
+        p = self.update('--brew', UPDATE_RUN_TIMEOUT='2')
+        self.assertEqual(p.returncode, 124, p.stderr)
+        self.assertIn('The update did not finish within 2s and was stopped with everything it started', p.stderr)
+        pid = int(child.read_text())
+        self.addCleanup(lambda: subprocess.run(['kill', str(pid)], capture_output=True))
+        for _ in range(50):
+            if subprocess.run(['kill', '-0', str(pid)], capture_output=True).returncode != 0:
+                break
+            time.sleep(0.1)
+        self.assertNotEqual(subprocess.run(['kill', '-0', str(pid)], capture_output=True).returncode, 0,
+                            'what the stage started is stopped with it')
+        q = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'check'], env=self.env,
+                           capture_output=True, text=True, timeout=30, start_new_session=True)
+        self.assertIn('lock is available', q.stdout)
+
+    def test_the_updates_sync_uses_its_caches_and_the_update_removes_them(self):
+        (self.path / '.git').mkdir()
+        # The real sync, building the engine with a go that records the caches
+        # it sees and every run cache directory there is meanwhile.
+        self.cli('go', '''printf '%s\\n' "$DOTFILES_RUN_CACHES" "$GOCACHE" >> "$DOTFILES_TEST_AUDIT"
+ls -d "$TMPDIR"/dotfiles-run-caches.* >> "$DOTFILES_TEST_AUDIT"
+while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
+printf '#!/bin/sh\\n' > "$out" && chmod +x "$out"''')
+        sync = self.path / 'sync.sh'
+        sync.write_text(f'''#!/bin/sh
+/bin/bash {ROOT / "sync.sh"} build || exit
+[ -d "$DOTFILES_RUN_CACHES" ] && echo kept >> "$DOTFILES_TEST_AUDIT"
+''')
+        sync.chmod(0o755)
+        for name in ('GOCACHE', 'GOMODCACHE', 'GOTMPDIR', 'DOTFILES_RUN_CACHES'):
+            self.env.pop(name, None)
+        p = self.update('--sync', DOTFILES_BIN=str(self.path / 'engine/dotfiles'))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        run, gocache, *during, kept = self.calls()
+        self.assertTrue(Path(run).name.startswith('dotfiles-run-caches.'), run)
+        self.assertEqual(gocache, f'{run}/go-build')
+        self.assertEqual(during, [run], 'sync makes no caches of its own')
+        self.assertEqual(kept, 'kept', 'sync leaves the update\'s caches to the update')
+        self.assertEqual(list(self.path.glob('dotfiles-run-caches.*')), [])
+
+    def test_stopping_the_update_job_stops_its_stages_and_frees_the_lock(self):
+        child = self.path / 'child.pid'
+        self.cli('brew', f'case "$*" in update) sleep 300 & echo $! > {child}; wait ;; esac')
+        p = subprocess.Popen(['/bin/bash', str(ROOT / 'bin/dotfiles-update.sh'), '--quiet', '--brew'], env=self.env,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(lambda: p.poll() is None and p.kill())
+        for _ in range(200):
+            if child.exists() and child.read_text().strip():
+                break
+            time.sleep(0.1)
+        # launchd stops a job by signalling its main process alone.
+        p.send_signal(signal.SIGTERM)
+        self.assertEqual(p.wait(timeout=30), 143)
+        pid = int(child.read_text())
+        self.addCleanup(lambda: subprocess.run(['kill', str(pid)], capture_output=True))
+        self.assertNotEqual(subprocess.run(['kill', '-0', str(pid)], capture_output=True).returncode, 0,
+                            'the stage is stopped before the update exits')
+        q = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'check'], env=self.env,
+                           capture_output=True, text=True, timeout=30, start_new_session=True)
+        self.assertIn('lock is available', q.stdout)
+        self.assertEqual(list(self.path.glob('dotfiles-run-caches.*')), [], 'the stopped stages removed their caches')
+
     def test_no_sync_runs_while_the_update_upgrades_packages(self):
         # Mid-upgrade, brew starts a sync, as the 4-hourly job would.
         self.cli('brew', f'case "$*" in "upgrade --formula") /bin/bash {ROOT / "sync.sh"} check >> "$DOTFILES_TEST_AUDIT" 2>&1 ;; esac')
@@ -830,24 +909,39 @@ esac''')
     def test_a_run_that_hangs_is_stopped_at_its_deadline_and_frees_the_lock(self):
         child = self.hanging_curl()
         p = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'sync'], env=dict(self.env, SYNC_RUN_TIMEOUT='2'),
-                           capture_output=True, text=True, timeout=60)
+                           capture_output=True, text=True, timeout=60, start_new_session=True)
         self.assertEqual(p.returncode, 124, p.stdout + p.stderr)
         self.assertIn('the run did not finish within 2s and was stopped with everything it started', p.stdout)
         self.assert_stopped_and_unlocked(child)
 
     def test_stopping_a_run_stops_what_it_started(self):
-        child = self.hanging_curl()
-        p = subprocess.Popen(['/bin/bash', str(ROOT / 'sync.sh'), 'sync'], env=self.env,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        self.addCleanup(lambda: p.poll() is None and p.kill())
-        for _ in range(200):
-            if child.exists() and child.read_text().strip():
-                break
-            time.sleep(0.1)
-        # launchd stops a job by signalling its process group, as Ctrl-C does a terminal's.
-        os.killpg(p.pid, signal.SIGTERM)
-        p.wait(timeout=30)
-        self.assert_stopped_and_unlocked(child)
+        # launchd stops a job by signalling its main process, and kill(1) a
+        # process group; the run is in a group of its own either way.
+        for target in ('process', 'group'):
+            with self.subTest(target):
+                child = self.hanging_curl()
+                p = subprocess.Popen(['/bin/bash', str(ROOT / 'sync.sh'), 'sync'], env=self.env,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                self.addCleanup(lambda p=p: p.poll() is None and p.kill())
+                for _ in range(200):
+                    if child.exists() and child.read_text().strip():
+                        break
+                    time.sleep(0.1)
+                if target == 'process':
+                    p.send_signal(signal.SIGTERM)
+                else:
+                    os.killpg(p.pid, signal.SIGTERM)
+                self.assertEqual(p.wait(timeout=30), 143)
+                self.assert_stopped_and_unlocked(child)
+                child.unlink()
+
+    def test_a_deadline_stops_what_a_deadline_nested_in_it_started(self):
+        child = self.path / 'child.pid'
+        # The inner step ignores TERM, and its own deadline is far off.
+        p = self.bash(f'run_with_deadline 2 run_with_deadline 300 /bin/sh -c \'trap "" TERM; echo $$ > {child}; '
+                      f'while :; do sleep 1; done\'', source='lib_sh/deadline.sh', timeout=60)
+        self.assertEqual(p.returncode, 124, p.stdout + p.stderr)
+        self.assert_stopped(child)
 
     def test_a_malformed_deadline_is_refused(self):
         for name in ('SYNC_RUN_TIMEOUT', 'SYNC_AGENT_CLI_TIMEOUT', 'SYNC_BUILD_TIMEOUT', 'CLAUDE_CODE_INSTALL_TIMEOUT'):
@@ -856,6 +950,129 @@ esac''')
                                    capture_output=True, text=True, timeout=30)
                 self.assertEqual(p.returncode, 1)
                 self.assertIn(f"{name} must be a whole number of seconds, at least 1, not '2h'", p.stdout)
+
+    def test_a_step_in_a_terminal_can_read_it_past_its_deadline(self):
+        # sudo asks for a password on the terminal, which stops a reader in a
+        # background group; the person at it answers after the deadline.
+        code = ('source "$1"; run_with_deadline 1 /bin/bash -c \'IFS= read -r x </dev/tty; echo "read:$x"\'; '
+                'echo "status:$?"; set -m; { has_terminal && echo background:yes || echo background:no; } & wait')
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execve('/bin/bash', ['/bin/bash', '-c', code, 'test', str(ROOT / 'lib_sh/deadline.sh')], self.env)
+        output, answered, start = b'', False, time.monotonic()
+        while time.monotonic() - start < 15:
+            if not answered and time.monotonic() - start > 2:
+                os.write(fd, b'secret\n')
+                answered = True
+            if select.select([fd], [], [], 0.2)[0]:
+                try:
+                    chunk = os.read(fd, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                output += chunk
+        os.close(fd)
+        _, status = os.waitpid(pid, 0)
+        text = output.decode().replace('\r', '')
+        self.assertEqual(os.waitstatus_to_exitcode(status), 0, text)
+        self.assertIn('read:secret\nstatus:0', text)
+        self.assertIn('background:no', text, 'a run started with & keeps its deadlines')
+
+    def go_recording_caches(self):
+        """A go that, like Go, writes to its caches and leaves its module cache
+        read-only, then makes the -o output; the file it returns lists the
+        GOCACHE, GOMODCACHE, GOTMPDIR, MISE_CACHE_DIR, UV_CACHE_DIR and
+        DOTFILES_RUN_CACHES it ran with."""
+        audit = self.path / 'go-caches'
+        self.cli('go', f'''printf '%s\\n' "$GOCACHE" "$GOMODCACHE" "$GOTMPDIR" "$MISE_CACHE_DIR" "$UV_CACHE_DIR" "$DOTFILES_RUN_CACHES" > {audit}
+mkdir -p "$GOCACHE/00" "$GOMODCACHE/example.com/m@v1.0.0" || exit 1
+touch "$GOCACHE/00/entry" "$GOMODCACHE/example.com/m@v1.0.0/go.mod" || exit 1
+chmod -R a-w "$GOMODCACHE"
+while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
+printf '#!/bin/sh\\n' > "$out" && chmod +x "$out"''')
+        for name in ('GOCACHE', 'GOMODCACHE', 'GOTMPDIR', 'MISE_CACHE_DIR', 'UV_CACHE_DIR', 'DOTFILES_RUN_CACHES'):
+            self.env.pop(name, None)
+        self.env['DOTFILES_BIN'] = str(self.path / 'engine/dotfiles')
+        return audit
+
+    def sync_build(self):
+        return subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'build'], env=self.env,
+                              capture_output=True, text=True, timeout=60, start_new_session=True)
+
+    def test_a_run_gives_go_mise_and_uv_caches_of_its_own_and_removes_them(self):
+        audit = self.go_recording_caches()
+        p = self.sync_build()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        caches = audit.read_text().splitlines()
+        run = Path(caches[5])
+        self.assertEqual(run.parent, self.path, 'under TMPDIR, on the internal disk')
+        self.assertTrue(run.name.startswith('dotfiles-run-caches.'), run)
+        self.assertEqual(caches[:5], [str(run / name) for name in ('go-build', 'go-mod', 'go-tmp', 'mise', 'uv')])
+        self.assertFalse(run.exists(), 'the run removes its caches, read-only modules included')
+        self.assertTrue((self.path / 'engine/dotfiles').exists())
+
+    def test_a_run_keeps_the_caches_its_environment_names(self):
+        audit = self.go_recording_caches()
+        mine = self.path / 'mine'
+        self.env['GOCACHE'] = str(mine)
+        p = self.sync_build()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        caches = audit.read_text().splitlines()
+        self.assertEqual(caches[0], str(mine))
+        self.assertEqual(caches[1], str(Path(caches[5]) / 'go-mod'), 'the others are still the run\'s own')
+        self.assertTrue((mine / '00/entry').exists(), 'a cache the environment named stays')
+
+    def run_caches_prefix(self, logs):
+        """The name lib_sh/run-caches.sh gives the runs under the lock in LOGS."""
+        st = os.stat(logs)
+        return f'dotfiles-run-caches.{st.st_dev}-{st.st_ino}'
+
+    def test_a_run_removes_the_caches_a_stopped_run_left(self):
+        left = self.path / f'{self.run_caches_prefix(self.path / "logs")}.left'
+        (left / 'go-mod/example.com/m@v1.0.0').mkdir(parents=True)
+        (left / 'go-mod/example.com/m@v1.0.0/go.mod').touch()
+        subprocess.run(['chmod', '-R', 'a-w', str(left / 'go-mod')], check=True)
+        p = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'check'], env=self.env,
+                           capture_output=True, text=True, timeout=30, start_new_session=True)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(list(self.path.glob('dotfiles-run-caches.*')), [])
+
+    def test_a_run_leaves_another_checkouts_caches(self):
+        # Another checkout's run, in progress under its own lock.
+        other = self.path / 'other/logs'
+        other.mkdir(parents=True)
+        p = self.bash('run_caches_open "$1" && echo "$DOTFILES_RUN_CACHES"', str(other), source='lib_sh/run-caches.sh')
+        theirs = Path(p.stdout.strip())
+        self.assertTrue(theirs.is_dir(), p.stdout + p.stderr)
+        q = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'check'], env=self.env,
+                           capture_output=True, text=True, timeout=30, start_new_session=True)
+        self.assertEqual(q.returncode, 0, q.stdout + q.stderr)
+        self.assertTrue(theirs.is_dir())
+
+    @unittest.skipUnless(shutil.which('go'), 'Go required to build the engine')
+    def test_the_engine_builds_when_go_env_puts_the_caches_where_the_job_cannot_write(self):
+        # Like `go env -w GOCACHE=/Volumes/<drive>/...` on a drive a LaunchAgent cannot read.
+        modules = go_caches()['GOMODCACHE']
+        # Not TMPDIR itself: Go ignores a go.mod at the temporary directory's root.
+        repo = self.path / 'repo'
+        (repo / 'logs').mkdir(parents=True)
+        copy_engine_sources(repo)
+        self.env['DOTFILES_DIR'] = str(repo)
+        drive = self.path / 'drive'
+        drive.mkdir(mode=0o500)
+        self.addCleanup(drive.chmod, 0o700)
+        goenv = Path(self.env['HOME']) / 'Library/Application Support/go/env'
+        goenv.parent.mkdir(parents=True)
+        goenv.write_text(f'GOCACHE={drive}/go-build\nGOTMPDIR={drive}/tmp\n')
+        for name in ('GOCACHE', 'GOTMPDIR', 'GOENV', 'GOFLAGS', 'DOTFILES_RUN_CACHES'):
+            self.env.pop(name, None)
+        # The machine's module cache, named in the environment, saves a download.
+        self.env.update(GOMODCACHE=modules, DOTFILES_BIN=str(self.path / 'engine/dotfiles'))
+        p = self.sync_build()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue((self.path / 'engine/dotfiles').exists())
+        self.assertEqual(list(drive.iterdir()), [])
 
     def test_sync_converges_the_telemetry_collector_and_reports_failure(self):
         audit = self.path / 'otel-audit'
@@ -2007,6 +2224,31 @@ else:
         self.assertIn('teardown    macos.local-network -> hooks.teardown', p.stdout)
         self.assertEqual(plistlib.loads(plist.read_bytes()), {})
 
+    def test_every_shell_names_helms_registry_config_which_apply_creates_once(self):
+        self.converge('base')
+        config = self.home / '.config/helm/registry/config.json'
+        self.assertFalse(config.is_symlink(), 'helm registry login writes credentials into it')
+        self.assertEqual(json.loads(config.read_text()), {'auths': {'registry.invalid': {}}})
+        self.assertEqual(stat.S_IMODE(config.stat().st_mode), 0o600)
+        env_sh = self.home / '.config/dotfiles/generated/env.sh'
+        p = subprocess.run(['/bin/sh', '-c', '. "$1"; printf %s "$HELM_REGISTRY_CONFIG"', 'sh', str(env_sh)],
+                           env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin'}, capture_output=True, text=True, timeout=20)
+        self.assertEqual((p.returncode, p.stdout), (0, str(config)), p.stderr)
+
+        config.write_text('{"auths": {}}\n')  # emptied by hand: helm would reach the keychain again
+        p = self.dotfiles('apply')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn(f'problem     tool.helm: hooks.apply ran, and the check still reports drift: {config} names no registry',
+                      p.stdout)
+        self.assertEqual(config.read_text(), '{"auths": {}}\n', 'apply never rewrites the file')
+
+        machine = self.home / '.config/dotfiles/machine.toml'
+        machine.write_text(machine.read_text() + '\n[features]\ndisable = ["tool.helm"]\n')
+        p = self.dotfiles('apply')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue(config.exists(), 'turning the feature off keeps the file and any logins in it')
+        self.assertNotIn('HELM_REGISTRY_CONFIG', env_sh.read_text())
+
     def test_doctor_reports_an_xdg_config_home_it_does_not_install_into(self):
         self.converge('base')
         self.env['XDG_CONFIG_HOME'] = str(self.path / 'elsewhere')
@@ -2169,7 +2411,8 @@ else:
         self.converge('base,dev')
         for rel in ('.claude/agents/scout.md', '.claude/agents/reader.md', '.codex/agents/scout.toml',
                     '.codex/agents/reader.toml', '.config/agent-delegation/policy.md', '.claude/statusline-p10k.sh',
-                    '.claude/mcp/github-headers.sh', '.local/bin/claude-subagent-economics'):
+                    '.claude/mcp/github-headers.sh', '.local/bin/claude-subagent-economics',
+                    '.local/bin/agent-spend'):
             self.assertTrue((self.home / rel).is_symlink(), rel)
         launchers = 'claudemore claudemax' + (' gptmore gptmax' if sys.platform == 'darwin' else '')
         p = subprocess.run(['/bin/zsh', '-fc', f'source {self.home}/.config/dotfiles/generated/zshrc.zsh; whence -w {launchers}'],
@@ -3218,6 +3461,7 @@ class DotfilesAgents(Fixture):
         self.assertEqual(codex['shell_environment_policy']['set'], {'AGENT_SHELL': 'codex'})
         self.assertEqual(codex['project_doc_fallback_filenames'], ['CLAUDE.md'],
                          'a repository without an AGENTS.md gives Codex its CLAUDE.md')
+        self.assertEqual(codex['project_doc_max_bytes'], 65536)
         self.assertEqual(set(codex['hooks']), {'SessionStart'})
         self.assertEqual(stat.S_IMODE(self.codex.stat().st_mode), 0o644)
         [claude_start] = claude['hooks']['SessionStart']
@@ -3413,6 +3657,13 @@ class ClaudeLaunchers(Fixture):
         _, _, env = self.launch('claudemore', CLAUDE_CONNECTORS='1')
         self.assertNotIn('ENABLE_CLAUDEAI_MCP_SERVERS', env)
 
+    def test_sessions_compact_at_the_shared_window(self):
+        shared = tomllib.loads((FEATURES / 'agents.claude/claude.toml').read_text())
+        for launcher in ('claudemore', 'claudemax'):
+            _, argv, _ = self.launch(launcher)
+            self.assertEqual(argv[argv.index('--autocompact') + 1], str(shared['autoCompactWindow']),
+                             'the flag and settings.json give the same window')
+
     def test_remote_control_follows_the_setting(self):
         _, argv, _ = self.launch('claudemore', 'x')
         self.assertEqual(argv[argv.index('--remote-control') + 1], argv[argv.index('--name') + 1],
@@ -3460,6 +3711,90 @@ class CodexLaunchers(Fixture):
         home = self.path / 'custom codex'
         argv = self.launch('gptmore', CODEX_HOME=str(home))
         self.assertEqual(argv[:2], ['--remote', f'unix://{home}/dotfiles-app-server.sock'])
+
+
+class GitsteadRouting(Fixture):
+    """The agent launchers started in a gitstead workspace go through gitstead ws run (tool.gitstead)."""
+
+    def setUp(self):
+        super().setUp()
+        self.work = self.path / 'work/app'
+        self.work.mkdir(parents=True)
+        self.out = self.path / 'out'
+        self.out.mkdir()
+        self.cli('claude', f'printf "%s\\n" "$@" > {self.out}/claude')
+        self.cli('codex', f'printf "%s\\n" "$@" > {self.out}/codex')
+        # Each call's arguments, one a line, then a line of its own to end it.
+        self.cli('gitstead', f'printf "%s\\n" "$@" @@ >> {self.out}/gitstead\n'
+                             '[ "$1 $2" = "ws where" ] && exit "${WHERE_EXIT:-0}"\nexit 0')
+        self.env.update(HOME=str(self.path))
+        for name in ('GITSTEAD_RUN', 'GITSTEAD_WORKSPACE', 'GITSTEAD_AGENT', 'DOTFILES_GITSTEAD_ROUTE_AGENTS',
+                     'CODEX_HOME'):
+            self.env.pop(name, None)
+
+    def launch(self, launcher, *args, **env):
+        fragments = ''.join(f'source {FEATURES / feature / "zshrc.zsh"}; '
+                            for feature in ('tool.gitstead', 'agents.claude', 'agents.codex'))
+        p = subprocess.run(['/bin/zsh', '-fc', fragments + '"$@"', 'test', launcher, *args], cwd=self.work,
+                           env=dict(self.env, **env), capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        calls = self.out / 'gitstead'
+        lines = calls.read_text().splitlines() if calls.exists() else []
+        gitstead, call = [], []
+        for line in lines:
+            if line == '@@':
+                gitstead.append(call)
+                call = []
+                continue
+            call.append(line)
+        return gitstead
+
+    def started(self, agent):
+        file = self.out / agent
+        return file.read_text().splitlines() if file.exists() else None
+
+    def test_a_launch_in_a_workspace_runs_through_ws_run(self):
+        calls = self.launch('claudemore', 'two words', '--resume', 'x')
+        self.assertEqual(calls, [['ws', 'where'], ['ws', 'run', '--no-shell', '--command',
+                                                   "claudemore 'two words' --resume x"]])
+        self.assertIsNone(self.started('claude'), 'ws run starts the launcher in the replica, not here')
+        calls = self.launch('claudemax')
+        self.assertEqual(calls[-1], ['ws', 'run', '--no-shell', '--command', 'claudemax'])
+
+    def test_codex_launches_route_the_same_way(self):
+        calls = self.launch('gptmore', 'resume', '--last')
+        self.assertEqual(calls[-1], ['ws', 'run', '--no-shell', '--command', 'gptmore resume --last'])
+        self.assertIsNone(self.started('codex'))
+
+    def test_outside_a_workspace_the_launcher_starts_here(self):
+        calls = self.launch('claudemore', 'x', WHERE_EXIT='1')
+        self.assertEqual(calls, [['ws', 'where']])
+        argv = self.started('claude')
+        self.assertEqual(argv[-1], 'x')
+        self.assertNotIn('--settings', argv, 'worktree hooks only inside a run')
+
+    def test_the_setting_turns_routing_off(self):
+        calls = self.launch('claudemore', DOTFILES_GITSTEAD_ROUTE_AGENTS='false')
+        self.assertEqual(calls, [])
+        self.assertIsNotNone(self.started('claude'))
+
+    def test_inside_a_run_claude_claims_its_worktrees_from_gitstead(self):
+        calls = self.launch('claudemore', 'x', GITSTEAD_RUN='4242', GITSTEAD_WORKSPACE='app', GITSTEAD_AGENT='agent-2')
+        self.assertEqual(calls, [], "a run's agent command starts where it is")
+        argv = self.started('claude')
+        self.assertRegex(argv[argv.index('--name') + 1], r'^app-agent-2@.+-1$')
+        hooks = json.loads(argv[argv.index('--settings') + 1])['hooks']
+        self.assertEqual(hooks['WorktreeCreate'][0]['hooks'][0]['command'],
+                         'gitstead ws claim --hook claude-worktree-create')
+        self.assertEqual(hooks['WorktreeRemove'][0]['hooks'][0]['command'],
+                         'gitstead ws release --hook claude-worktree-remove')
+        self.assertEqual(argv[-1], 'x', 'arguments still pass through last')
+
+    def test_the_shell_a_run_leaves_routes_again(self):
+        # GITSTEAD_AGENT without GITSTEAD_RUN: the shell left after a run,
+        # whose lease is released; a new agent there takes it again.
+        calls = self.launch('claudemore', GITSTEAD_WORKSPACE='app', GITSTEAD_AGENT='agent-2')
+        self.assertEqual(calls[-1], ['ws', 'run', '--no-shell', '--command', 'claudemore'])
 
 
 class CodexAppServer(Fixture):
@@ -6298,6 +6633,90 @@ fi''')
         p = subprocess.run([str(self.WRAPPER), '--version'], env=self.env, capture_output=True, text=True, timeout=20)
         self.assertEqual(p.returncode, 69)
         self.assertIn('no-such.app/Contents/MacOS/muxy is missing', p.stderr)
+
+
+class HelmRegistryConfig(Fixture):
+    """tool.helm's check and apply hooks against a registry config of the test's own."""
+
+    def setUp(self):
+        super().setUp()
+        self.config = self.path / 'home/.config/helm/registry/config.json'
+        self.env['HELM_REGISTRY_CONFIG'] = str(self.config)
+
+    def hook(self, name):
+        return subprocess.run([str(FEATURES / 'tool.helm/hooks' / name)], cwd=self.path, env=self.env,
+                              capture_output=True, text=True, timeout=20)
+
+    def check(self):
+        p = self.hook('check')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout)
+
+    def write(self, text, mode=0o600):
+        self.config.parent.mkdir(parents=True, exist_ok=True)
+        self.config.write_text(text)
+        self.config.chmod(mode)
+
+    def test_apply_creates_a_private_file_the_check_accepts(self):
+        self.assertEqual(self.check(), {'state': 'missing',
+                                        'detail': f'{self.config} does not exist; apply creates it with a placeholder entry'})
+        p = self.hook('apply')
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, '', ''))
+        self.assertEqual(json.loads(self.config.read_text()), {'auths': {'registry.invalid': {}}})
+        self.assertFalse(self.config.is_symlink())
+        for path, mode in ((self.config, 0o600), (self.config.parent, 0o700), (self.config.parent.parent, 0o700)):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode, path)
+        self.assertEqual([p.name for p in self.config.parent.iterdir()], ['config.json'], 'no temporary file is left')
+        self.assertEqual(self.check(), {'state': 'ok', 'detail': ''})
+
+    def test_apply_never_changes_a_file_that_exists(self):
+        for text, mode in (('{"auths": {"registry.example": {}}}', 0o600), ('{"auths": {}}', 0o600),
+                           ('not json', 0o600), ('{"auths": {}}', 0o644)):
+            with self.subTest(text=text, mode=oct(mode)):
+                self.write(text, mode)
+                p = self.hook('apply')
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertIn(f'{self.config} exists, so it is left as it is', p.stderr)
+                self.assertEqual(self.config.read_text(), text)
+                self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), mode)
+
+    def test_the_check_counts_registries_as_helm_does(self):
+        # Any auths entry, credsStore or credHelpers stops helm's fallback to
+        # the platform's credential helper; an empty or absent auths does not.
+        for text in ('{"auths": {"registry.example": {}}}', '{"credsStore": "pass"}',
+                     '{"credHelpers": {"registry.example": "pass"}}'):
+            with self.subTest(text):
+                self.write(text)
+                self.assertEqual(self.check(), {'state': 'ok', 'detail': ''})
+        for text in ('', ' \n', 'null', '{}', '{"auths": {}}', '{"auths": null, "credsStore": "", "credHelpers": {}}'):
+            with self.subTest(text):
+                self.write(text)
+                self.assertEqual(self.check(), {'state': 'drift', 'detail':
+                    f'{self.config} names no registry, so helm falls back to the system credential store '
+                    '(on macOS, the keychain), which agent sessions cannot use; add "registry.invalid": {} '
+                    'under "auths", or delete the file and run `dotfiles apply`'})
+        for text in ('not json', '[]', '{"auths": []}', '{"credsStore": 1}'):
+            with self.subTest(text):
+                self.write(text)
+                result = self.check()
+                self.assertEqual(result['state'], 'error')
+                self.assertIn('helm cannot load it', result['detail'])
+        self.config.unlink()
+        self.config.mkdir()
+        self.assertEqual(self.check(), {'state': 'error', 'detail': f'{self.config} is not a regular file'})
+
+    def test_a_file_other_users_can_read_is_drift(self):
+        self.write('{"auths": {"registry.example": {}}}', 0o644)
+        self.assertEqual(self.check(), {'state': 'drift', 'detail':
+            f'{self.config} is open to other users (mode 0644) and holds registry logins; run chmod 600 {self.config}'})
+
+    def test_a_relative_path_is_refused(self):
+        self.env['HELM_REGISTRY_CONFIG'] = 'config.json'
+        self.assertEqual(self.check(), {'state': 'error', 'detail':
+            "HELM_REGISTRY_CONFIG 'config.json' is not an absolute path; set helm.registry_config to an absolute or ~/ path"})
+        p = self.hook('apply')
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertFalse((self.path / 'config.json').exists(), 'nothing is created')
 
 
 class Karabiner(unittest.TestCase):

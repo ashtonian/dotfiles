@@ -9,9 +9,17 @@ cask = ["ashtonian/tap/gitstead"]
 # A managed copy, not a link: `gitstead setup` and `clone --save` edit the
 # config file, and a link would publish their edits here.
 copy = [".config/gitstead/config.yaml"]
+# _gitstead_route_here and _gitstead_run, which the agent launchers call.
+zshrc = "zshrc.zsh"
 
 [[provides.launch_agent]]
 plist = "launchagents/com.ashtonian.gitstead.plist"
 # The job runs gitstead through the gate lock's shim, which the lock's own
 # install.sh puts on PATH; a Mac without the lock waits rather than syncing ungated.
 when_exists = ["/opt/homebrew/bin/gitstead", "~/.local/bin/gate-lock"]
+
+[settings."gitstead.route_agents"]
+type = "bool"
+default = true
+env = "DOTFILES_GITSTEAD_ROUTE_AGENTS"
+doc = "claudemore, claudemax, gptmore and gptmax started in a gitstead workspace's folder or replica run through gitstead ws run, in a replica of their own under its lease. False starts them where they are"

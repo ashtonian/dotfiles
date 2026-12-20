@@ -13,6 +13,10 @@
 #   The whole run holds the sync lock (lib_sh/sync-lock.sh), so no sync runs
 #   while packages upgrade; it waits up to UPDATE_LOCK_WAIT seconds (default
 #   1800) for a sync in progress, and fails without updating anything after.
+#   Outside a terminal's foreground, the run is stopped, with everything it
+#   started, after UPDATE_RUN_TIMEOUT seconds (default 14400), so the lock
+#   always comes back (lib_sh/deadline.sh). Go, mise and uv cache in a
+#   directory of the run's own, which its sync shares (lib_sh/run-caches.sh).
 #   Designed to run weekly via LaunchAgent or manually.
 #
 # USAGE:
@@ -38,12 +42,16 @@ set -euo pipefail
 
 # shellcheck source=lib_sh/rotate-log.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../lib_sh/rotate-log.sh"
+# shellcheck source=lib_sh/deadline.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../lib_sh/deadline.sh"
 # shellcheck source=lib_sh/brew-root.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../lib_sh/brew-root.sh"
 # shellcheck source=lib_sh/machine-setting.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../lib_sh/machine-setting.sh"
 # shellcheck source=lib_sh/sync-lock.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../lib_sh/sync-lock.sh"
+# shellcheck source=lib_sh/run-caches.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../lib_sh/run-caches.sh"
 
 #===============================================================================
 # CONFIGURATION
@@ -54,6 +62,11 @@ LOG_FILE="${LOG_DIR}/update.log"
 # Seconds to wait for a sync (or another update) in progress to release the
 # sync lock before failing. A sync rarely takes more than a few minutes.
 UPDATE_LOCK_WAIT="${UPDATE_LOCK_WAIT:-1800}"
+# The bound on a whole run outside a terminal's foreground, its sync stage
+# included (which stops itself after SYNC_RUN_TIMEOUT). A stage that never
+# returned would hold the sync lock, and stop every scheduled sync, until
+# someone ended it.
+UPDATE_RUN_TIMEOUT="${UPDATE_RUN_TIMEOUT:-14400}"
 QUIET=false
 # Set by update_brew: the environment of every brew command after `brew
 # update`, and whether this run can ask for a password.
@@ -407,11 +420,31 @@ main() {
         esac
     done
 
+    if ! is_deadline "$UPDATE_RUN_TIMEOUT"; then
+        log_error "UPDATE_RUN_TIMEOUT must be a whole number of seconds, at least 1, not '$UPDATE_RUN_TIMEOUT'"
+        return 1
+    fi
     take_sync_lock || return 1
     rotate_log "$LOG_FILE"
-    # This shell holds the lock until the run ends. Stages run without its
-    # descriptor, except sync, which runs inside it.
-    case "$action" in
+    if ! run_caches_open "$LOG_DIR"; then
+        log_error "Cannot make this run's tool caches under ${TMPDIR:-/tmp}; nothing was updated"
+        return 1
+    fi
+    # This shell holds the lock until it returns, and stops the run when
+    # launchd stops the job; the stages run within UPDATE_RUN_TIMEOUT and
+    # remove their caches as they end.
+    local status=0
+    supervise_with_deadline "$UPDATE_RUN_TIMEOUT" closing_run_caches run_action "$action" || status=$?
+    if [[ $status -eq 124 ]]; then
+        log_error "The update did not finish within ${UPDATE_RUN_TIMEOUT}s and was stopped with everything it started, which frees the sync lock; see $LOG_FILE for the stage it was in"
+    fi
+    return "$status"
+}
+
+# run_action ACTION: one run's stages. main's shell holds the lock until the run
+# ends. Stages run without its descriptor, except sync, which runs inside it.
+run_action() {
+    case "$1" in
         brew)   without_sync_lock update_brew ;;
         uv)     without_sync_lock update_uv_tools ;;
         go)     without_sync_lock update_go_pin ;;

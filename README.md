@@ -41,6 +41,11 @@ accepting; it is optional. Open a new terminal after installation.
 
 ## First login
 
+- **Finder tools.** [Finder setup and macOS 27 checks](docs/FINDER.md) cover
+  the optional preferences, Zsh commands, Quick Look and the Developer Tools
+  Quick Action. Run `~/.dotfiles/bin/configure-desktop finder` to change only
+  Finder-related settings. Run `~/.dotfiles/bin/configure-desktop check-finder`
+  to inspect saved preferences.
 - **Dock and Finder.** The optional macOS setup replaces the current user's Dock
   with the configured apps present on this Mac and adds existing folders to
   Finder Favorites (home, projects, Downloads, Desktop, Documents, Applications
@@ -322,18 +327,20 @@ removed.
 
 | Profile | Enables |
 | ------- | ------- |
-| `base` | Shared environment and zsh, git, ssh, gh/atuin/htop/colorls/mise settings, command-line packages, Spotlight exclusions (macOS) |
+| `base` | Shared environment and zsh, git, ssh, gh/atuin/htop/colorls/mise settings, helm's registry config, command-line packages, Spotlight exclusions (macOS) |
 | `dev` | Development apps, VS Code extensions, Go tools, Claude Code and MCP configs, the skills Claude Code and Codex share, Claude Code's Dracula theme |
 | `desktop` | Desktop and App Store apps (`brew.apps`, `brew.mas`), personal ones (`brew.desktop`: games, media, messaging, VPN; `brew.mas.personal`), OrbStack under its personal licence (`brew.dev-apps.personal`), the home cluster's command-line tools (`brew.homelab`), the RescueTime and WakaTime trackers, OpenCode and the agent telemetry collector (both reach the home cluster), the Mackup config, passkey prompts turned off (`browser.passkeys-off`), the Karabiner mouse mapping (`tool.karabiner`), Muxy with its shared settings (Dracula, FiraCode Nerd Font at 14), its command line tool and the other Macs as its remote servers |
 | `server` | Nothing yet; power, remote login and firewall settings arrive with `config.sh`'s migration |
 | `work` | A client's own machine, after `base` and `dev`: this repository is receive-only (`sync.publish`), `~/.sync` is left alone (`sync.aux_repos`) and Claude Code and Codex run without remote control (`claude.remote_control`, `codex.remote_control`). It installs no applications: the client's overlay lists them. See [Client machines](docs/OPERATIONS.md#client-machines) |
 | `studio` | Host facts only: Playwright's browsers and the agent dashboard's data on the E2TB volume |
+| `workspace` | A Coder workspace, on its own: zsh, git and gh settings, htop, and Claude Code's rules, settings, delegation policy, MCP launcher, skills and managed-settings drop-in. No packages, schedulers or publishing: the workspace image provides the tools |
 
 | Machine | Profiles | Overlays |
 | ------- | -------- | -------- |
 | studio | `base, dev, desktop, studio` | `personal` and the clients worked from it |
 | Mac mini | `base, dev, desktop, server` | `personal` and the clients worked from it |
 | A client's machine | `base, dev, work` | that client's only |
+| A Coder workspace | `workspace` | `personal` |
 
 Override one feature, setting or app setting for one machine in `machine.toml`:
 
@@ -422,6 +429,7 @@ profiles = ["base", "dev", "desktop", "studio", "personal"]
 ├── 30-plugins.zsh     # Zinit plugins (turbo mode)
 ├── 40-keybindings.zsh # Key bindings + Atuin
 ├── 50-aliases.zsh     # Aliases
+├── 55-finder.zsh      # Finder and clipboard (macOS)
 ├── 60-functions.zsh   # Functions & external sources
 └── 70-greeting.zsh    # Optional terminal greeting
 ```
@@ -519,8 +527,12 @@ leftover cask: `brew uninstall --cask claude-code`.
 | --------- | ------- | -------- | ---------- |
 | `gptmore [args...]` | GPT-6.1 Sol | `xhigh` | Connects to the local remote-control server in the current directory (`-C "$PWD"`; without it the session runs in the server's `~`) and skips Codex approvals and sandboxing. Leaves out the ChatGPT connectors (`--disable apps`) unless the launch sets `CODEX_CONNECTORS=1`. The server gives the session the delegation policy |
 | `gptmax [args...]` | GPT-6 Astra | `max` | Same, with Astra |
-| `claudemore [args...]` | `opus[1m]` | `xhigh` | Names the session, enables Remote Control, and skips Claude permission checks. Leaves out the claude.ai connectors (`ENABLE_CLAUDEAI_MCP_SERVERS=false`) unless the launch sets `CLAUDE_CONNECTORS=1`, and appends the delegation policy (`--append-system-prompt-file ~/.config/agent-delegation/policy.md`). Started on a drive under `/Volumes`, the session keeps its scratch and its commands' caches on that drive (`CLAUDE_CODE_TMPDIR`, `DOTFILES_CACHE_HOME`; docs/OPERATIONS.md) |
+| `claudemore [args...]` | `opus[1m]` | `xhigh` | Names the session, enables Remote Control, skips Claude permission checks, and compacts near 300K tokens (`--autocompact 335000`). Leaves out the claude.ai connectors (`ENABLE_CLAUDEAI_MCP_SERVERS=false`) unless the launch sets `CLAUDE_CONNECTORS=1`, and appends the delegation policy (`--append-system-prompt-file ~/.config/agent-delegation/policy.md`). Started on a drive under `/Volumes`, the session keeps its scratch and its commands' caches on that drive (`CLAUDE_CODE_TMPDIR`, `DOTFILES_CACHE_HOME`; docs/OPERATIONS.md) |
 | `claudemax [args...]` | `fable[1m]` | `xhigh` | Same behavior with the Fable alias |
+
+Started in a gitstead workspace's folder or one of its replicas, each launcher
+starts through `gitstead ws run` instead, so the session gets a replica of its
+own ([Agent workspaces](#agent-workspaces-and-fleets-gitstead)).
 
 The model and effort defaults are listed above. The launchers forward additional
 arguments. Both GPT launchers require the local Codex app
@@ -580,11 +592,13 @@ branches, commits, pushes, pull requests, issues, comments, releases and tags.
 Both harnesses load the file in every session on the machines of that context,
 and the repository's name stays in the overlay, out of this repository.
 
-Codex includes the whole global file in every session: a 49 KB `AGENTS.md`
-came through `codex debug prompt-input` intact on 0.172, and 0.174 reads it
-without a size limit. Its `project_doc_max_bytes` limit (32 KiB) applies to a
-repository's own instruction files; above it Codex prints a warning that counts
-the global file too, and loads it all.
+Codex includes the whole global file in every session. The separate
+`project_doc_max_bytes` budget covers the repository's instruction files
+together. The managed system config sets it to 65536 bytes (upstream default
+32768). A larger budget admits the end of longer rules and costs more prompt
+tokens only when more text is available. It can still run out before a nested
+file. In a new session, use `codex debug prompt-input` locally to check for
+the last expected rule. Keep the prompt private.
 
 A repository's own rules reach the two harnesses differently. Claude Code
 loads each CLAUDE.md from the repository root down to the working directory,
@@ -617,7 +631,8 @@ turn off apps and plugins and rely on their instructions to stay read-only;
 the Claude Code subagents' tool lists include Bash, so the same holds there.
 
 `~/.config/agent-delegation/policy.md` says what the session hands them and what
-it keeps on its own model, and that their reports are leads to check, not facts.
+it keeps on its own model, that their reports are leads to check, not facts, and
+that a subagent that writes code gets one unit of work and a brief of its own.
 A `SessionStart` hook in each harness's managed settings, installed by
 `dotfiles apply --sudo` (see [Agent shells](#agent-shells)), prints it
 into the context of every top-level session, whichever way it starts: the
@@ -641,8 +656,12 @@ restart.
 `~/.claude/projects`) prices the recent `scout`, `reader`, Explore and
 general-purpose runs from the Claude Code transcripts at Opus rates, and the
 break-even size of the main session re-reading what a cheaper subagent cited.
-Codex has no counterpart: its transcripts record usage in another shape, and
-nothing reads them yet.
+
+For both clients, [agent-spend](docs/AGENT-SPEND.md) reports where the money
+went: main sessions and each kind of subagent, priced by model and effort and
+split into re-reading the context, adding to it, writing it again after the
+cache expired, and output. It also compares the cost per accepted task of two
+ways of working, with explicit quality checks.
 
 `~/.claude/statusline-p10k.sh`, the status line `settings.json` runs, is linked
 by `agents.claude`, which also owns the `settings.json` keys every machine
@@ -652,7 +671,8 @@ shares ([features/agents.claude/claude.toml](features/agents.claude/claude.toml)
 | --- | --- | --- |
 | `model` | `opus` | What a plain `claude` starts with; the launchers pass their own |
 | `effortLevel` | `xhigh` | The launchers' effort, for a plain `claude` too |
-| `autoCompactEnabled`, `autoCompactWindow` | `true`, `400000` | Compact long before the 1M window fills |
+| `autoCompactEnabled`, `autoCompactWindow` | `true`, `335000` | Compact near 300K tokens, long before the 1M window fills (Claude Code starts about 35K below the window). A window saved for one model with `/autocompact` wins over this key, so the launchers pass the same number as `--autocompact`, which subagents inherit |
+| `bashOutputMaxChars` | `10000` | Longer command output goes to a file, and the session gets a preview and its path (Claude Code's default is 30000) |
 | `statusLine` | `bash ~/.claude/statusline-p10k.sh` | The linked status line |
 | `skipDangerousModePermissionPrompt` | `true` | The launchers start in bypass mode |
 | `agentPushNotifEnabled` | `true` | Push notifications for agent sessions |
@@ -695,7 +715,7 @@ hand.
 | File | Effect |
 | ---- | ------ |
 | `/Library/Application Support/ClaudeCode/managed-settings.d/50-dotfiles.json` (`/etc/claude-code/...` on Linux) | Sets `CLAUDE_CODE_SHELL` to Homebrew bash, and `"attribution": false`, which hides Claude Code's commit trailer, PR line and session link (Claude Code 2.1.281 or later). Managed settings outrank user and project settings, a CLAUDE.md rule cannot override their attribution, and `env` merges per variable. Its `SessionStart` hook prints the delegation policy (see [Subagents and the delegation policy](#subagents-and-the-delegation-policy)); managed hooks run beside the user's own, and `disableAllHooks` outside managed settings cannot turn them off |
-| `/etc/codex/config.toml` | Codex's system config layer: turns shell snapshots off and sets `AGENT_SHELL` in every command shell. Codex always starts the passwd login shell (`zsh -lc <command>`), and `~/.zshenv` hands a marked command to bash. It also registers the delegation policy's managed `SessionStart` hook, and sets `project_doc_fallback_filenames = ["CLAUDE.md"]` so a repository without an AGENTS.md gives Codex its CLAUDE.md (see Agent rules, above) |
+| `/etc/codex/config.toml` | Codex's system config layer: turns shell snapshots off and sets `AGENT_SHELL` in every command shell. Codex always starts the passwd login shell (`zsh -lc <command>`), and `~/.zshenv` hands a marked command to bash. It also registers the delegation policy's managed `SessionStart` hook, sets `project_doc_max_bytes = 65536` and sets `project_doc_fallback_filenames = ["CLAUDE.md"]` so a repository without an AGENTS.md gives Codex its CLAUDE.md (see Agent rules, above) |
 
 `dotfiles-agents` never overwrites a file it did not write (exit 73), and
 `~/.codex/config.toml` can still override any Codex key for one user (hooks
@@ -729,6 +749,20 @@ keeps them; gitstead merges the files into one config. Fleet
 sessions run `claudemore` or `claudemax`, which leave the claude.ai connectors
 out of every launch, so gitstead's agent profiles need no
 `ENABLE_CLAUDEAI_MCP_SERVERS` of their own.
+
+Every agent works in a replica of its own. A launcher (`claudemore`,
+`claudemax`, `gptmore`, `gptmax`) started in a workspace's folder, as a Muxy
+project's terminal is, runs through `gitstead ws run`, which claims the first
+free replica with no unfinished work, or makes the next one, up to the shared
+`workspace_defaults.max_agents: 12`; past that it refuses and names what holds
+each replica. Started in a replica, it runs there under that replica's lease,
+and is refused while another session runs in it. Inside a run, `claudemore`
+and `claudemax` pass Claude Code `WorktreeCreate` and `WorktreeRemove` hooks
+(`--settings`), so a subagent's `isolation: "worktree"` and `--worktree` get a
+replica claimed from gitstead, counted against the same ceiling and released
+when the session ends or by `gitstead ws release <path>`. Codex has no such
+hooks; its agents claim one with `gitstead ws claim` by rule. Setting
+`gitstead.route_agents = false` starts the launchers where they are.
 
 ### Coordinator (OpenCode)
 
@@ -904,6 +938,31 @@ muxy-reconcile --mode report   # what it would change, checked by Muxy; writes n
 The algorithm, configuration, exit statuses and troubleshooting:
 [docs/MUXY.md](docs/MUXY.md).
 
+## Helm OCI charts
+
+Feature `tool.helm` (base profile) gives helm a registry config of its own,
+`~/.config/helm/registry/config.json` (setting `helm.registry_config`), which
+every shell and agent exports as `HELM_REGISTRY_CONFIG`. When helm's registry
+config names no registry, helm looks every registry up in the system credential
+store; on macOS that is the keychain, and a lookup for a registry it holds a
+login for fails in agent and SSH sessions (`keychain cannot be accessed because
+the current session does not allow user interaction`), so
+`kustomize build --enable-helm` failed on public OCI charts. `dotfiles apply`
+creates the file once, mode 0600, with the placeholder entry
+`"registry.invalid": {}`, because an empty `"auths"` still names no registry.
+kustomize runs helm with a temporary `HELM_CONFIG_HOME`, so the variable, not
+helm's default path, is what reaches it.
+
+apply never links, copies over or changes the file after creating it:
+`helm registry login` keeps its credentials there, base64-encoded rather than in
+the keychain, and turning the feature off leaves the file and its logins. On
+macOS, registries logged in to before, which helm kept in the keychain, need
+`helm registry login` again. `dotfiles doctor` reports a file that names no
+registry, or that other users can read, for you to fix by hand. For a registry
+its own file has no login for, helm still reads Docker's config next; when a
+pull still reaches the keychain, see
+[Agent troubleshooting](docs/OPERATIONS.md#agent-troubleshooting).
+
 ## Multi-Machine Setup
 
 This repo is designed to sync across multiple machines via LaunchAgent (every 4 hours). Each machine converges on the features its profiles enable and installs their missing packages; app settings backup returns with rollout step 8 (see [Mackup](#mackup-app-config-backup)).
@@ -945,7 +1004,7 @@ current Go before the migration reaches it; see
 - **Features**: Sync runs `dotfiles apply` right after the merge. Files are linked one at a time, so no directory in `$HOME` is a link into the repository and a tool writing next to its config never writes into the repository.
 - **Git sync**: Repositories with an unfinished merge, rebase, cherry-pick or bisect are skipped. Sync creates signed commits and merges and verifies signatures locally. A repository without a complete signing identity (user.name, user.email, user.signingkey and a working gpg.program) is only fast-forwarded: an overlay that supplies the identity still arrives, and the apply after it installs the identity. Its local edits, local commits or a diverged branch then fail the run until the identity is set. Source conflicts abort the merge; backup repositories retain their local-wins merge policy. Detached HEADs and branches without a matching `origin` tracking branch are skipped.
 - **Publishing**: Gitleaks scans staged dotfiles and outgoing commits with redacted output; auxiliary repos are not scanned. Missing tools, scan failures, signing failures and merge failures stop publication. GitHub verification is checked after the push and does not undo publication on failure; bad_email requires correcting the signing identity.
-- **Locking**: macOS `lockf` holds `logs/sync.flock` open during sync and during the weekly update, so packages never upgrade while a sync runs `brew bundle` or `dotfiles apply` (`lib_sh/sync-lock.sh`). A sync that finds the lock held skips its run; the update waits up to `UPDATE_LOCK_WAIT` seconds (30 minutes) and runs its own sync inside its lock. A sync run is stopped, with everything it started, after `SYNC_RUN_TIMEOUT` seconds (2 hours), each `claude` or `codex` call in it after `SYNC_AGENT_CLI_TIMEOUT` (60 seconds), and each `go build` of the engine after `SYNC_BUILD_TIMEOUT` (10 minutes), because launchd starts no new sync while one is still running, and a run that never returned would otherwise stop them all. The file remains after exit, and its presence does not mean the lock is held. Check availability with `sync.sh check`.
+- **Locking**: macOS `lockf` holds `logs/sync.flock` open during sync and during the weekly update, so packages never upgrade while a sync runs `brew bundle` or `dotfiles apply` (`lib_sh/sync-lock.sh`). A sync that finds the lock held skips its run; the update waits up to `UPDATE_LOCK_WAIT` seconds (30 minutes) and runs its own sync inside its lock. Outside a terminal's foreground, a sync run is stopped, with everything it started, after `SYNC_RUN_TIMEOUT` seconds (2 hours), each `claude` or `codex` call in it after `SYNC_AGENT_CLI_TIMEOUT` (60 seconds), each `go build` of the engine after `SYNC_BUILD_TIMEOUT` (10 minutes), and an update run after `UPDATE_RUN_TIMEOUT` (4 hours), because launchd starts no new run of a job while one is still running, and a run that never returned would otherwise stop them all and hold the lock. A run in the foreground of a terminal has no deadlines, so sudo can ask there for a password ([Deadlines](docs/OPERATIONS.md#deadlines)). Each run gives the Go, mise and uv it starts caches of its own on the internal disk, so a scheduled run never waits on a macOS prompt for caches kept on an external drive ([Run caches](docs/OPERATIONS.md#run-caches)). The file remains after exit, and its presence does not mean the lock is held. Check availability with `sync.sh check`.
 - **Failures**: Sync returns a nonzero status when an operation fails and records the failure in `logs/sync.log`.
 - **Local overrides**: `machine.toml`, the stubs, `.gitconfig.local`, `.zshrc.local`, `.ssh/config.local`, `Brewfile.local` and `~/.config/spotlight/exclusions.local` are never tracked.
 
