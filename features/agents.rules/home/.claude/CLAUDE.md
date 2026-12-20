@@ -203,6 +203,11 @@ Before drafting anything for a project I don't own (an issue, a PR title and des
 - **At the ceiling, stop.** A claim past the workspace's `max_agents` fails and names what holds each replica. Release the claims you are done with, or tell me; never work around it with a clone.
 - **No replica, no edits in the workspace.** When `gitstead ws where` names a workspace but no agent, you are in its own folder with no replica and cannot claim one: tell me, and don't clone there. A replica with unfinished work that no session holds is its last agent's; leave it alone.
 
+## macOS command line
+
+- Homebrew's `python3` has no third-party packages and PEP 668 refuses `pip`: use `uv run --with <pkg> python3 -`, or `uv run` a PEP 723 script.
+- BSD userland: `cat -vet`, not `cat -A`; `/usr/bin/grep` rejects `{n,m}` above 255. GNU tools are `ggrep`, `gsed`, `gdate`, `timeout`; never put them first on PATH, since scripts use BSD `stat -f` and `sed -i ''`.
+
 ## macOS local network access
 
 - macOS lets a program reach the LAN only once it is granted Local Network access, per executable; Apple's own tools (`/usr/bin/curl`, `nc`, `ssh`, `ping`) are exempt. A program without the grant fails at once with `No route to host` (`EHOSTUNREACH`, errno 65) while `ping` reaches the address. That is the grant, not an outage.
