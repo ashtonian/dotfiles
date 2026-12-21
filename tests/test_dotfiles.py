@@ -2475,11 +2475,15 @@ else:
 
     def test_a_dev_machine_gets_the_agent_launchers_and_subagents(self):
         self.converge('base,dev')
-        for rel in ('.claude/agents/scout.md', '.claude/agents/reader.md', '.codex/agents/scout.toml',
-                    '.codex/agents/reader.toml', '.config/agent-delegation/policy.md', '.claude/statusline-p10k.sh',
-                    '.claude/mcp/github-headers.sh', '.local/bin/claude-subagent-economics',
-                    '.local/bin/agent-spend', '.claude/references/upstream-writing.md'):
+        for rel in ('.claude/agents/scout.md', '.claude/agents/reader.md', '.config/agent-delegation/policy.md',
+                    '.claude/statusline-p10k.sh', '.claude/mcp/github-headers.sh',
+                    '.local/bin/claude-subagent-economics', '.local/bin/agent-spend',
+                    '.claude/references/upstream-writing.md'):
             self.assertTrue((self.home / rel).is_symlink(), rel)
+        for rel in ('.codex/agents/scout.toml', '.codex/agents/reader.toml'):
+            role = self.home / rel
+            self.assertFalse(role.is_symlink(), f'{rel}: Codex refuses a role file that is a symlink')
+            self.assertEqual(role.read_text(), (FEATURES / 'agents.delegation/home' / rel).read_text())
         launchers = 'claudemore claudemax' + (' gptmore gptmax' if sys.platform == 'darwin' else '')
         p = subprocess.run(['/bin/zsh', '-fc', f'source {self.home}/.config/dotfiles/generated/zshrc.zsh; whence -w {launchers}'],
                            env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin'}, capture_output=True, text=True, timeout=20)
@@ -3658,7 +3662,7 @@ class DotfilesAgents(Fixture):
         feature = tomllib.loads((FEATURES / 'agents.codex.bash/feature.toml').read_text())
         self.assertIn(theme, feature['provides']['link'], 'Codex warns at every start about a theme it cannot find')
         plistlib.loads((FEATURES / 'agents.codex.bash/home' / theme).read_bytes())
-        self.assertEqual(set(codex['hooks']), {'SessionStart'})
+        self.assertEqual(set(codex['hooks']), {'SessionStart', 'PreToolUse'})
         self.assertEqual(stat.S_IMODE(self.codex.stat().st_mode), 0o644)
         [claude_start] = claude['hooks']['SessionStart']
         self.assertNotIn('matcher', claude_start, 'every source: startup, resume, clear, compact')
@@ -3690,6 +3694,118 @@ class DotfilesAgents(Fixture):
         p = subprocess.run(['/bin/sh', '-c', hook['command']], env={'HOME': str(home), 'PATH': '/usr/bin:/bin'},
                            capture_output=True, text=True, timeout=10)
         self.assertEqual((p.returncode, p.stdout), (0, ''), 'a home without the feature adds nothing')
+
+    def subagent_names(self):
+        """The name each Claude Code subagent file in agents.delegation gives."""
+        names = set()
+        for path in (FEATURES / 'agents.delegation/home/.claude/agents').glob('*.md'):
+            front = path.read_text().split('---\n', 2)[1]
+            fields = dict(line.split(': ', 1) for line in front.strip().splitlines())
+            names.add(fields['name'])
+        return names
+
+    def installed_gates(self):
+        """The managed PreToolUse hook entries after install: Claude Code's, then Codex's."""
+        if not shutil.which('jq'):
+            self.skipTest('jq required by the subagent gate')
+        self.agents('install')
+        [claude] = json.loads(self.claude.read_text())['hooks']['PreToolUse']
+        [codex] = tomllib.loads(self.codex.read_text())['hooks']['PreToolUse']
+        return claude, codex
+
+    def run_gate(self, command, stdin, shell='/bin/sh', path=None):
+        env = {'HOME': str(self.path), 'PATH': path or os.environ['PATH']}
+        return subprocess.run([shell, '-c', command], input=stdin, env=env, capture_output=True, text=True,
+                              timeout=10)
+
+    def assert_gate(self, entry, allowed, refused):
+        """The hook lets each allowed call run and refuses each refused one, naming the subagents."""
+        self.assertEqual(entry['matcher'], '*')
+        [hook] = entry['hooks']
+        self.assertEqual((hook['type'], hook['timeout']), ('command', 10))
+        subagents = self.subagent_names()
+        for shell in ('/bin/sh', '/bin/bash', '/bin/zsh'):
+            for call in allowed:
+                with self.subTest(shell=shell, allowed=call):
+                    p = self.run_gate(hook['command'], json.dumps(call), shell)
+                    self.assertEqual((p.returncode, p.stdout, p.stderr), (0, '', ''))
+            for call in refused:
+                with self.subTest(shell=shell, refused=call):
+                    p = self.run_gate(hook['command'], json.dumps(call), shell)
+                    self.assertEqual((p.returncode, p.stderr), (0, ''))
+                    decision = json.loads(p.stdout)['hookSpecificOutput']
+                    self.assertEqual((decision['hookEventName'], decision['permissionDecision']),
+                                     ('PreToolUse', 'deny'))
+                    for name in subagents:
+                        self.assertIn(name, decision['permissionDecisionReason'])
+
+    def test_claude_sessions_offer_and_run_only_the_delegation_subagents(self):
+        entry, _ = self.installed_gates()
+        claude = json.loads(self.claude.read_text())
+        self.assertIs(claude['disableWorkflows'], True, 'a workflow starts agents of its own')
+        subagents = self.subagent_names()
+        self.assertEqual(subagents, {'scout', 'reader'})
+        for rule in claude['permissions']['deny']:
+            match = re.fullmatch(r'Agent\((.+)\)', rule)
+            self.assertIsNotNone(match, rule)
+            self.assertNotIn(match.group(1), subagents)
+        # Every tool, since a forked skill's agent works without the Agent tool. The main session's own calls
+        # carry no agent_type.
+        allowed = [{'tool_name': 'Bash', 'tool_input': {'command': 'ls'}}]
+        for name in sorted(subagents):
+            allowed.append({'tool_name': 'Agent', 'tool_input': {'subagent_type': name, 'prompt': 'x'}})
+            allowed.append({'agent_type': name, 'tool_name': 'Bash', 'tool_input': {'command': 'ls'}})
+        refused = [
+            {'tool_name': 'Agent', 'tool_input': {'subagent_type': 'Explore', 'prompt': 'x'}},
+            {'tool_name': 'Agent', 'tool_input': {'prompt': 'x'}},
+            {'tool_name': 'Agent', 'tool_input': {'subagent_type': 'fork', 'prompt': 'x'}},
+            {'tool_name': 'Agent', 'tool_input': {'subagent_type': 'reader', 'prompt': 'x', 'isolation': 'worktree'}},
+            {'tool_name': 'Agent', 'tool_input': {'subagent_type': 'scout', 'prompt': 'x', 'isolation': 'remote'}},
+            # A skill with `context: fork` works as general-purpose; a plugin's agent under its own name.
+            {'agent_type': 'general-purpose', 'tool_name': 'Bash', 'tool_input': {'command': 'ls'}},
+            {'agent_type': 'plugin:writer', 'tool_name': 'Edit', 'tool_input': {}},
+        ]
+        self.assert_gate(entry, allowed, refused)
+
+    def test_codex_sessions_spawn_only_the_delegation_roles_without_history(self):
+        _, entry = self.installed_gates()
+        roles = set()
+        for path in (FEATURES / 'agents.delegation/home/.codex/agents').glob('*.toml'):
+            roles.add(tomllib.loads(path.read_text())['name'])
+        self.assertEqual(roles, self.subagent_names())
+        # Codex 0.179 names the tool collaborationspawn_agent; its docs say spawn_agent.
+        spawns = ('collaborationspawn_agent', 'spawn_agent')
+        allowed = [{'tool_name': 'Bash', 'tool_input': {'command': 'ls'}},
+                   {'tool_name': 'collaborationwait_agent', 'tool_input': {'timeout_ms': 1000}}]
+        refused = []
+        for tool in spawns:
+            for name in sorted(roles):
+                allowed.append({'tool_name': tool, 'tool_input': {'agent_type': name, 'fork_turns': 'none',
+                                                                  'task_name': 't', 'message': 'x'}})
+                # fork_turns defaults to "all": the parent's whole history.
+                refused.append({'tool_name': tool, 'tool_input': {'agent_type': name, 'task_name': 't',
+                                                                  'message': 'x'}})
+                refused.append({'tool_name': tool, 'tool_input': {'agent_type': name, 'fork_turns': 'all',
+                                                                  'task_name': 't', 'message': 'x'}})
+            for role in ('explorer', 'worker', 'default'):
+                refused.append({'tool_name': tool, 'tool_input': {'agent_type': role, 'fork_turns': 'none',
+                                                                  'task_name': 't', 'message': 'x'}})
+            refused.append({'tool_name': tool, 'tool_input': {'fork_turns': 'none', 'task_name': 't',
+                                                              'message': 'x'}})
+        self.assert_gate(entry, allowed, refused)
+
+    def test_the_subagent_gates_fail_closed(self):
+        call = json.dumps({'tool_name': 'Bash', 'tool_input': {'command': 'ls'}})
+        empty = self.path / 'empty'
+        empty.mkdir()
+        for harness, entry in zip(('claude', 'codex'), self.installed_gates()):
+            [hook] = entry['hooks']
+            with self.subTest(harness=harness):
+                p = self.run_gate(hook['command'], call, path=str(empty))
+                self.assertEqual(p.returncode, 2, 'without jq, exit 2 refuses the call')
+                self.assertIn('jq', p.stderr)
+                p = self.run_gate(hook['command'], 'not json')
+                self.assertEqual(p.returncode, 2, 'input it cannot read is refused')
 
     def test_check_reports_an_edited_config(self):
         self.agents('install')

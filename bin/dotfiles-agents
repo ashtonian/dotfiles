@@ -2,7 +2,8 @@
 #===============================================================================
 # dotfiles-agents - system configs that make Claude Code and Codex use bash,
 #                   keep Claude Code's attribution out of commits and PRs, give
-#                   every session the delegation policy, and give Codex a
+#                   every session the delegation policy, limit Claude Code's
+#                   subagents to scout and reader, and give Codex a
 #                   repository's CLAUDE.md when it has no AGENTS.md
 #===============================================================================
 #
@@ -23,12 +24,22 @@
 # settings outrank user and project settings, a CLAUDE.md rule cannot override
 # their attribution, `env` merges per variable, and Claude Code never writes
 # the file itself.
+# The same file makes scout and reader (feature agents.delegation) the only
+# background workers a Claude Code session can start. Claude Code has no
+# setting that allows some agent types and refuses the rest, and in bypass mode
+# an allow rule decides nothing, so a PreToolUse hook refuses an Agent call for
+# any other type, a call that names none, a fork and any isolation, and refuses
+# every tool call an agent of any other type makes, however it started. Deny
+# rules take the built-in types out of the Agent tool's listing, and
+# disableWorkflows removes the Workflow tool, which starts agents of its own.
 # Codex: it always runs the passwd login shell, with no setting to change it.
 # Its system config layer turns shell snapshots off and marks every command
 # shell with AGENT_SHELL; ~/.zshenv then hands the command to bash. Hooks in
 # this layer are managed: they run without a trust prompt and a user config
-# cannot turn them off. Commit and PR attribution has no local setting in
-# Codex 0.171: the account's
+# cannot turn them off. Its PreToolUse hook lets spawn_agent start only scout
+# and reader, each without the parent's history (fork_turns "none"); a spawned
+# agent cannot spawn another (agents.max_depth, default 1).
+# Commit and PR attribution has no local setting in Codex 0.171: the account's
 # commit_attribution_enabled decides it (README: Agent shells).
 # Codex takes a repository's project instructions from AGENTS.md alone unless
 # project_doc_fallback_filenames names more; naming CLAUDE.md gives it the
@@ -67,10 +78,15 @@ die() {
     exit "$1"
 }
 
+# json_escape <text>: the text as the inside of a JSON string literal.
+json_escape() {
+    local text=${1//\\/\\\\}
+    printf '%s' "${text//\"/\\\"}"
+}
+
 # json_result <state> <detail>: one feature check result (manifest.Check).
 json_result() {
-    local detail=${2//\\/\\\\}
-    printf '{"state": "%s", "detail": "%s"}\n' "$1" "${detail//\"/\\\"}"
+    printf '{"state": "%s", "detail": "%s"}\n' "$1" "$(json_escape "$2")"
 }
 
 # A bash new enough for model-written commands. macOS's /bin/bash is 3.2.
@@ -90,12 +106,89 @@ agent_bash() {
 # session context in each; a home without the policy adds nothing.
 policy_hook='cat ~/.config/agent-delegation/policy.md 2>/dev/null || true'
 
+# The subagents a session may start, in either harness: the two
+# agents.delegation defines, both read-only.
+allowed_agents=(scout reader)
+
+# allowed_list: allowed_agents for a sentence, as "scout, reader".
+allowed_list() {
+    local list
+    printf -v list '%s, ' "${allowed_agents[@]}"
+    printf '%s' "${list%, }"
+}
+
+# The output that refuses a call: the same in both harnesses' PreToolUse hooks.
+# shellcheck disable=SC2016 # jq's variables, not the shell's
+deny_output='{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $why}}'
+
+# gate_command <reason> <filter>: a PreToolUse hook command that runs the jq
+# filter over the hook's input, with $why set to the reason and
+# $ARGS.positional to allowed_agents. The filter prints deny_output or nothing,
+# and nothing lets the call run. It fails closed: when jq is missing or the
+# input is not JSON, exit 2 refuses the call with jq's error in both harnesses.
+gate_command() {
+    printf "jq -c --arg why '%s' '%s' --args %s || exit 2" "$1" "$2" "${allowed_agents[*]}"
+}
+
+# Claude Code's built-in agent types and its fork (2.1.353). Each deny rule takes
+# one out of the Agent tool's listing, which every request carries, so the model
+# is offered scout and reader alone. The gate refuses what this list misses,
+# such as a plugin's agent or a newer built-in.
+builtin_agents=(general-purpose Explore Plan claude claude-code-guide statusline-setup web-fetch fork)
+
+# deny_rules: an Agent(<type>) deny rule for each built-in type, one JSON string
+# per line.
+deny_rules() {
+    local agent separator=""
+    for agent in "${builtin_agents[@]}"; do
+        printf '%s      "Agent(%s)"' "$separator" "$agent"
+        separator=$',\n'
+    done
+}
+
+# claude_gate: Claude Code's PreToolUse hook command, for every tool. It
+# refuses two kinds of call:
+#   - an Agent call that would start a type outside allowed_agents, names no
+#     type (Claude Code's general-purpose agent), forks, or asks for isolation
+#     (a worktree, or a remote cloud agent);
+#   - any call made by an agent of another type (agent_type), however it
+#     started. A skill with `context: fork` starts its agent without the Agent
+#     tool, so only this refuses its work.
+claude_gate() {
+    local why filter
+    why="Claude Code here lets only these subagents work, without isolation: $(allowed_list) (managed settings from ~/.dotfiles/bin/dotfiles-agents). Do this work in the main session."
+    # shellcheck disable=SC2016 # jq's variables, not the shell's
+    filter='select((.agent_type != null and (.agent_type | IN($ARGS.positional[]) | not)) or (.tool_name == "Agent" and ((.tool_input.subagent_type | IN($ARGS.positional[]) | not) or .tool_input.isolation != null))) | '"$deny_output"
+    gate_command "$why" "$filter"
+}
+
+# codex_gate: Codex's PreToolUse hook command, for spawn_agent (named
+# collaborationspawn_agent when its tools come as a namespace). It refuses a
+# role outside allowed_agents, a call that names none (the default role), and
+# a fork: fork_turns other than "none" hands the child the parent's whole
+# history, and is spawn_agent's default. A Codex hook cannot tell which agent
+# made a call, but spawn_agent is the only way a Codex session starts one, and
+# a spawned agent cannot spawn its own (agents.max_depth, default 1).
+codex_gate() {
+    local why filter
+    why="Codex here spawns only these roles, with fork_turns \"none\" and a brief that stands alone: $(allowed_list) (managed config from ~/.dotfiles/bin/dotfiles-agents). Do this work in the main session."
+    # shellcheck disable=SC2016 # jq's variables, not the shell's
+    filter='select((.tool_name | endswith("spawn_agent")) and ((.tool_input.agent_type | IN($ARGS.positional[]) | not) or .tool_input.fork_turns != "none")) | '"$deny_output"
+    gate_command "$why" "$filter"
+}
+
 render_claude() {
     cat <<EOF
 {
   "attribution": false,
   "env": {
     "CLAUDE_CODE_SHELL": "$1"
+  },
+  "disableWorkflows": true,
+  "permissions": {
+    "deny": [
+$(deny_rules)
+    ]
   },
   "hooks": {
     "SessionStart": [
@@ -104,6 +197,18 @@ render_claude() {
           {
             "type": "command",
             "command": "$policy_hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$(json_escape "$(claude_gate)")",
             "timeout": 10
           }
         ]
@@ -147,6 +252,18 @@ command = '$policy_hook'
 timeout = 10
 # Codex caps the context a hook adds; this leaves the policy ample room.
 additionalContextLimit = 8000
+
+# Only the scout and reader roles, each started without the parent's history.
+# Every tool: a matcher must name the tool whole, and Codex 0.179 calls it
+# collaborationspawn_agent where its docs say spawn_agent. The filter picks the
+# spawn tool out by name.
+[[hooks.PreToolUse]]
+matcher = "*"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "$(json_escape "$(codex_gate)")"
+timeout = 10
 EOF
 }
 

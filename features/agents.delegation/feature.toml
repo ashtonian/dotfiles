@@ -11,7 +11,12 @@ link = [
   # User subagents reach every Claude Code session: launched, bare and -p.
   ".claude/agents/scout.md",
   ".claude/agents/reader.md",
-  # Codex roles for spawn_agent's agent_type, the same two subagents.
+]
+copy = [
+  # Codex roles for spawn_agent's agent_type, the same two subagents. Copies,
+  # not links: Codex reads a role file without following a symlink at its last
+  # path component (exec-server's read_sensitive_file_to_string), and a linked
+  # role fails every spawn with "agent type is currently not available".
   ".codex/agents/scout.toml",
   ".codex/agents/reader.toml",
 ]
