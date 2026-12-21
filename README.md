@@ -666,6 +666,10 @@ tokens to under 4K), and state the few rules their role needs under
 role can only take capabilities away, not narrow the tool list, so the roles
 turn off apps and plugins and rely on their instructions to stay read-only;
 the Claude Code subagents' tool lists include Bash, so the same holds there.
+The Codex roles are managed copies, not links: Codex reads a role file without
+following a symlink at its last path component, and a linked role fails every
+spawn with `agent type is currently not available`. An edit to a role reaches
+`~/.codex/agents/` at the next `dotfiles apply`, which sync runs.
 
 `~/.config/agent-delegation/policy.md` says what the session hands them and what
 it keeps on its own model, that their reports are leads to check, not facts, and

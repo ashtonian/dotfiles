@@ -2475,11 +2475,15 @@ else:
 
     def test_a_dev_machine_gets_the_agent_launchers_and_subagents(self):
         self.converge('base,dev')
-        for rel in ('.claude/agents/scout.md', '.claude/agents/reader.md', '.codex/agents/scout.toml',
-                    '.codex/agents/reader.toml', '.config/agent-delegation/policy.md', '.claude/statusline-p10k.sh',
-                    '.claude/mcp/github-headers.sh', '.local/bin/claude-subagent-economics',
-                    '.local/bin/agent-spend', '.claude/references/upstream-writing.md'):
+        for rel in ('.claude/agents/scout.md', '.claude/agents/reader.md', '.config/agent-delegation/policy.md',
+                    '.claude/statusline-p10k.sh', '.claude/mcp/github-headers.sh',
+                    '.local/bin/claude-subagent-economics', '.local/bin/agent-spend',
+                    '.claude/references/upstream-writing.md'):
             self.assertTrue((self.home / rel).is_symlink(), rel)
+        for rel in ('.codex/agents/scout.toml', '.codex/agents/reader.toml'):
+            role = self.home / rel
+            self.assertFalse(role.is_symlink(), f'{rel}: Codex refuses a role file that is a symlink')
+            self.assertEqual(role.read_text(), (FEATURES / 'agents.delegation/home' / rel).read_text())
         launchers = 'claudemore claudemax' + (' gptmore gptmax' if sys.platform == 'darwin' else '')
         p = subprocess.run(['/bin/zsh', '-fc', f'source {self.home}/.config/dotfiles/generated/zshrc.zsh; whence -w {launchers}'],
                            env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin'}, capture_output=True, text=True, timeout=20)
