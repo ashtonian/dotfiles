@@ -41,7 +41,7 @@ relocate the installer or rewrite LaunchAgent templates.
 | `XDG_DATA_HOME` | Directory path | `~/.local/share` | Zinit installation and weekly update lookup; mise's tools and shims (`mise/`) |
 | `MISE_DATA_DIR` | Directory path | `$XDG_DATA_HOME/mise` | mise's installed tools and `shims/`, which `env.sh` puts on PATH |
 | `XDG_CACHE_HOME` | Directory path | `~/.cache`; in a drive session's shells, `DOTFILES_CACHE_HOME` | Cached Helm completion and tool init scripts (`zsh/init-*.zsh`); delete one to force regeneration. Every XDG-aware tool caches here, and `bin/disk-hygiene` deletes a tool's directory once nothing in it was used for `DISK_HYGIENE_CACHE_DAYS` |
-| `CLAUDE_CODE_TMPDIR` | Directory path | unset (`/tmp`); `claudemore`/`claudemax` set `<drive>/tmp` for a session whose working directory is on a drive under `/Volumes` | Base of Claude Code's per-session scratch, `claude-<uid>/<project>/<session>`. `bin/disk-hygiene` deletes a session's scratch unused for `DISK_HYGIENE_SCRATCH_DAYS`. `claudemore`/`claudemax` pass `<base>/claude-<uid>`, resolved (`/private/tmp/claude-<uid>` on macOS when unset), as `--add-dir`, so a `cd` into the session's scratch outlasts the command instead of being reset. Not the whole base: Claude Code loads skills and subagents from an added directory's `.claude`, and anyone can write to `/tmp`. The launchers create the directory with mode 0700, as Claude Code does, and leave the flag out unless it is a directory, not a link, owned by the user with no group or other write bit. On a drive mounted `noowners` (`mount \| grep noowners`), ownership and mode bits keep no other local account out of it |
+| `CLAUDE_CODE_TMPDIR` | Directory path | unset (`/tmp`); `claudemore`/`claudemax` set `<drive>/tmp` for a session whose working directory is on a drive under `/Volumes` | Base of Claude Code's per-session scratch, `claude-<uid>/<project>/<session>`, and scratchpads, `claude-<uid>/s/<id>/scratchpad`. `bin/disk-hygiene` deletes either unused for `DISK_HYGIENE_SCRATCH_DAYS`. `claudemore`/`claudemax` pass `<base>/claude-<uid>`, resolved (`/private/tmp/claude-<uid>` on macOS when unset), as `--add-dir`, so a `cd` into the session's scratch outlasts the command instead of being reset. Not the whole base: Claude Code loads skills and subagents from an added directory's `.claude`, and anyone can write to `/tmp`. The launchers create the directory with mode 0700, as Claude Code does, and leave the flag out unless it is a directory, not a link, owned by the user with no group or other write bit. On a drive mounted `noowners` (`mount \| grep noowners`), ownership and mode bits keep no other local account out of it |
 | `DOTFILES_CACHE_HOME` | Directory path | unset; `claudemore`/`claudemax` set `<drive>/cache/xdg` alongside `CLAUDE_CODE_TMPDIR` | `env.sh` exports it as `XDG_CACHE_HOME` in that session's shells, so the commands an agent runs cache on the drive it works on. The `claude` process keeps `~/.cache`: it stages its own updates there. Ignored unless the directory exists |
 | `GITSTEAD_CACHE` | Directory path | `$XDG_CACHE_HOME/gitstead` as it was before `DOTFILES_CACHE_HOME` moved it | gitstead's workspace records. `env.sh` pins it when it moves `XDG_CACHE_HOME`, so every shell uses the same records |
 | `HISTFILE` | File path | `~/.zsh_history` | Shared shell history |
@@ -314,8 +314,10 @@ wake when the Mac slept through it. Nothing else removes what agent sessions
 and repository scripts leave behind, so each run deletes:
 
 - a Claude Code session's scratch (`<tmp>/claude-<uid>/<project>/<session id>`)
-  unused for `DISK_HYGIENE_SCRATCH_DAYS` (7), in `/private/tmp` and in each
-  drive's `tmp`. Other entries there, such as Claude Code's bundled skills, stay.
+  and its scratchpad (`<tmp>/claude-<uid>/s/<12-digit id>`, one per session and
+  subagent) unused for `DISK_HYGIENE_SCRATCH_DAYS` (7), in `/private/tmp` and in
+  each drive's `tmp`. Other entries there, such as Claude Code's bundled skills,
+  stay.
 - a tool's cache directory in `~/.cache` and in each drive's `cache/xdg` unused
   for `DISK_HYGIENE_CACHE_DAYS` (14), whole, because one entry can depend on
   another. A keyed cache (`DISK_HYGIENE_KEYED`: one directory per branch, agent
