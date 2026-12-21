@@ -159,7 +159,7 @@ Before drafting anything for a project I don't own (an issue, a PR title and des
 ## Shared state
 
 - **Never use NATS JetStream KV**, and never use a message bus as a state store. NATS is a message bus only.
-- Shared or runtime state (feature flags, runtime config, cross-replica coordination) goes in the KV stores and databases the system already runs, such as Redis or Postgres. Don't add a new store or new infrastructure coupling for it without asking.
+- Shared or runtime state (feature flags, runtime config, cross-replica coordination) goes in the KV stores and databases the system already runs, such as Valkey or Postgres. Don't add a new store or new infrastructure coupling for it without asking.
 
 ## Personal and client boundaries
 
