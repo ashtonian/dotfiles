@@ -327,7 +327,7 @@ removed.
 
 | Profile | Enables |
 | ------- | ------- |
-| `base` | Shared environment and zsh, git, ssh, gh/atuin/htop/colorls/mise settings, helm's registry config, command-line packages, Spotlight exclusions (macOS) |
+| `base` | Shared environment and zsh, git, ssh, gh/atuin/htop/colorls/mise settings, helm's registry config, command-line packages, Spotlight exclusions and Night Shift all day (macOS) |
 | `dev` | Development apps, VS Code extensions, Go tools, Claude Code and MCP configs, the skills Claude Code and Codex share, Claude Code's Dracula theme |
 | `desktop` | Desktop and App Store apps (`brew.apps`, `brew.mas`), personal ones (`brew.desktop`: games, media, messaging, VPN; `brew.mas.personal`), OrbStack under its personal licence (`brew.dev-apps.personal`), the home cluster's command-line tools (`brew.homelab`), the RescueTime and WakaTime trackers, OpenCode and the agent telemetry collector (both reach the home cluster), the Mackup config, passkey prompts turned off (`browser.passkeys-off`), the Karabiner mouse mapping (`tool.karabiner`), Muxy with its shared settings (Dracula, FiraCode Nerd Font at 14), its command line tool and the other Macs as its remote servers |
 | `server` | Nothing yet; power, remote login and firewall settings arrive with `config.sh`'s migration |
@@ -1034,6 +1034,26 @@ dotfiles apply --sudo     # write the lists; restart the Mac to put them into ef
 
 `dotfiles doctor` lists it as waiting until the restart. Details and
 troubleshooting: [docs/LOCAL-NETWORK.md](docs/LOCAL-NETWORK.md).
+
+## Night Shift all day
+
+Feature `macos.night-shift` (base profile) keeps Night Shift on around the
+clock at `night_shift.kelvin` (3500 K). macOS has no all-day mode: its 00:00
+to 23:59 schedule still fades the display to neutral for a few minutes around
+midnight. The feature sets that schedule and the temperature on every apply.
+Its LaunchAgent puts Night Shift in a forced-on state that skips the fade, at
+login and at 23:50 each night. It builds a small CoreBrightness helper on each
+Mac; no root, and nothing to approve.
+
+```sh
+dotfiles-night-shift status     # temperature, schedule, mode and override now
+dotfiles-night-shift check      # exit 1 unless it is on all day at the setting
+```
+
+Set `night_shift.kelvin` in `machine.toml` for a warmer or cooler Mac.
+Turning the feature off puts back the settings the Mac had before. Details,
+the display daemon's behaviour and troubleshooting:
+[docs/NIGHT-SHIFT.md](docs/NIGHT-SHIFT.md).
 
 ## Passkeys off
 

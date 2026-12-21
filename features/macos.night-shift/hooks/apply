@@ -1,0 +1,3 @@
+#!/bin/sh
+# hooks.apply: build the helper, then set the temperature and schedule and force Night Shift on.
+exec "$DOTFILES_DIR/features/macos.night-shift/bin/dotfiles-night-shift" apply

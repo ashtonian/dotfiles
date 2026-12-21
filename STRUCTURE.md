@@ -35,6 +35,7 @@ This file maps the checked-in implementation.
 ├── docs/AGENT-MCP.md        # Per-repository MCP servers through agent-mcp
 ├── docs/SPOTLIGHT.md        # Spotlight privacy exclusions (macos.spotlight)
 ├── docs/LOCAL-NETWORK.md    # Local Network privacy allow-lists (macos.local-network)
+├── docs/NIGHT-SHIFT.md      # Night Shift on all day at one temperature (macos.night-shift)
 ├── docs/PASSKEYS.md         # Passkey prompts off (browser.passkeys-off)
 ├── docs/MOUSE.md            # The G502 X's buttons, programmed into the mouse (bin/g502-onboard)
 ├── docs/MUXY.md            # The other Macs as Muxy remote servers (tool.muxy)
@@ -98,6 +99,7 @@ A feature's `hooks/` holds the scripts its `[hooks]` and `[check]` tables name
 | `macos.drive-access` | required by `macos.disk-hygiene`, `tool.go-cache-trim`, `tool.gitstead` | darwin | `~/.local/libexec/drive-exec`, built by `dotfiles-drive-access` hooks when its sources change; `~/.local/bin/dotfiles-drive-access`; the check reports `drift` while a drive the build holds no grant for is mounted ([Drive access](docs/OPERATIONS.md#drive-access)) |
 | `macos.host-metrics` | an overlay profile | darwin | Brewfile: `node_exporter`, `macmon`, `smartmontools`; `~/.config/otel-agent/conf.d/host-metrics.yaml`; LaunchAgents `com.ashtonian.node-exporter`, `com.ashtonian.macmon`, `com.ashtonian.host-metrics` (once otel-agent is enrolled); settings `host_metrics.*`; check and apply hooks keep the scrape targets right; requires `agents.otel-agent` |
 | `macos.local-network` | an overlay profile | darwin | Root-owned `/Library/Preferences/com.apple.network.local-network.plist` through `bin/dotfiles-local-network` hooks (`sudo`); settings `local_network.ethernet`, `local_network.wifi`; the check reports `pending` until the restart that puts them into effect |
+| `macos.night-shift` | base | darwin | `~/.local/libexec/night-shift`, a CoreBrightness helper built by `dotfiles-night-shift` hooks when its source changes; `~/.local/bin/dotfiles-night-shift`; setting `night_shift.kelvin`; LaunchAgent `com.ashtonian.night-shift`; the check reports `drift` while the temperature, schedule or mode differ ([NIGHT-SHIFT.md](docs/NIGHT-SHIFT.md)) |
 | `macos.spotlight` | base | darwin | `~/.config/spotlight`, `~/.local/bin/spotlight-exclusions`; check and apply hooks keep the listed folders excluded |
 | `shell.env` | base | darwin, linux | `~/.config/shell`; stubs `~/.bashrc`, `~/.bash_profile` |
 | `shell.zsh` | base | darwin, linux | `~/.config/zsh`; stubs `~/.zshenv`, `~/.zprofile`, `~/.zshrc`, `~/.zlogin` |
@@ -210,6 +212,7 @@ respect `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`.
 | [bin/stable-exec](bin/stable-exec) | Refresh a verified Homebrew copy under `~/.local/libexec/<tool>-stable` (a cask's through `unquarantine`), then execute it |
 | [bin/unquarantine](bin/unquarantine) | Check a cask release as Gatekeeper does (every Mach-O file a notarized Developer ID program, of the team it lists for the tool), then clear its quarantine flag so no launchd job waits on a Gatekeeper dialog |
 | [features/macos.drive-access/bin/dotfiles-drive-access](features/macos.drive-access/bin/dotfiles-drive-access) | Build drive-exec when its sources change (`install`), say whether its jobs start (`check`, `--json` for the `macos.drive-access` check), raise and record its grants at the screen (`grant`) |
+| [features/macos.night-shift/bin/dotfiles-night-shift](features/macos.night-shift/bin/dotfiles-night-shift) | Build the Night Shift helper when its source changes (`install`), say whether Night Shift is on all day at `night_shift.kelvin` (`check`, `--json` for the `macos.night-shift` check), set it (`apply`), show the daemon's state (`status`) |
 | [bin/codex-app-server](bin/codex-app-server) | Call `stable-exec codex app-server` on its own socket, with `--remote-control` unless setting `codex.remote_control` is false; `--print-endpoint` prints it |
 | [bin/codex-update](bin/codex-update) | Hourly, upgrade the codex cask when Homebrew has a newer release (under the sync lock); every run, `unquarantine` the installed release, then restart the app-server onto it once no thread on it is active, or after `CODEX_UPDATE_FORCE_HOURS` (24); `--status` reports both versions |
 | [bin/opencode-server](bin/opencode-server) | Load local password, then call `stable-exec opencode serve` |
@@ -247,6 +250,7 @@ respect `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`.
 | com.ashtonian.gitstead | Every hour and at load, through `gate-lock run`, once gitstead and the gate lock are installed | `~/.local/share/gitstead/gitstead.log` |
 | com.ashtonian.go-cache-trim | Every hour and at load, when go is installed | `~/Library/Logs/go-cache-trim/trim.{log,err}` |
 | com.ashtonian.disk-hygiene | Daily at 04:15, or at wake after a missed run | `~/Library/Logs/disk-hygiene/disk-hygiene.{log,err}` |
+| com.ashtonian.night-shift | At load and daily at 23:50, or at wake after a missed run, once the helper is built; prints only what it changed | `~/Library/Logs/night-shift/hold.{log,err}` |
 | com.ashtonian.gpg-agent | Always on in the GUI login, when gnupg is installed | `~/Library/Logs/gpg-agent/supervisor.log` |
 | com.ashtonian.muxy-reconcile | At load, when `~/.config/muxy/servers.d` gains or loses a list, when apply rewrites `~/.config/dotfiles/generated`, and hourly, once Muxy.app and Homebrew's python3 exist | `~/Library/Logs/muxy-reconcile/muxy-reconcile.log`, `launchd.{out,err}` |
 

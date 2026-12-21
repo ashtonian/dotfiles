@@ -17,6 +17,8 @@ enable = [
   "brew.base",
   "brew.macos",
   "macos.spotlight",
+  # Night Shift on all day at night_shift.kelvin, and its LaunchAgent.
+  "macos.night-shift",
   # The LaunchAgents every Mac runs: this repository's sync and weekly update,
   # disk pruning, the Go cache trim, and gpg-agent for signing over SSH.
   "dotfiles.sync",

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  At login and daily at 23:50, or at wake after a missed run, forces Night
+  Shift on (night-shift hold). Night Shift has no all-day mode: the all-day
+  schedule still fades the display out from 23:57 to 23:59 and back in after
+  00:00. The forced-on state arms no fades, but the display daemon drops it
+  after the display has been off for 30 minutes, so this run puts it back
+  before the fade is due (docs/NIGHT-SHIFT.md). It prints only what it
+  changed. dotfiles apply installs it for the macos.night-shift feature, with
+  $HOME replaced.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.ashtonian.night-shift</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>$HOME/.local/libexec/night-shift/night-shift</string>
+        <string>hold</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>$HOME</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>23</integer>
+        <key>Minute</key>
+        <integer>50</integer>
+    </dict>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>StandardOutPath</key>
+    <string>$HOME/Library/Logs/night-shift/hold.log</string>
+    <key>StandardErrorPath</key>
+    <string>$HOME/Library/Logs/night-shift/hold.err</string>
+</dict>
+</plist>
