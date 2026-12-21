@@ -13,6 +13,7 @@
 # daily over:
 #
 #   <tmp>/claude-<uid>/<project>/<session>  a session's scratch, unused for DISK_HYGIENE_SCRATCH_DAYS (7)
+#   <tmp>/claude-<uid>/s/<id>               a session's scratchpad, unused for the same window
 #   <cache>/<tool>                          a tool's whole cache, unused for DISK_HYGIENE_CACHE_DAYS (14),
 #                                           unless DISK_HYGIENE_KEEP names it
 #   <cache>/<name>/<key>                    one key of a DISK_HYGIENE_KEYED cache (setting
@@ -136,7 +137,9 @@ drives() {
 
 # prune_scratch TMP: Claude Code keeps a session's scratch at
 # TMP/claude-<uid>/<project>/<session id>, the project named after its absolute
-# path with each / turned into -. Anything else there (bundled skills, files
+# path with each / turned into -, and its scratchpad, the directory it tells the
+# model to use in place of /tmp, at TMP/claude-<uid>/s/<12-digit id>/scratchpad,
+# one per session and subagent. Anything else there (bundled skills, files
 # agents wrote straight into TMP) belongs to something else and stays.
 # relocate_caches: keep each cache in DISK_HYGIENE_RELOCATE on the cache drive
 # at <drive>/cache/xdg/<name>, beside the caches of sessions that work on that
@@ -218,10 +221,15 @@ prune_scratch() {
     local base session project
     base="$1/claude-$(id -u)"
     local uuid='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    local scratchpad_id='^[0-9]{12}$'
     [[ -d $base && ! -L $base ]] || return 0
     for session in "$base"/-*/*; do
         [[ -d $session && ! -L $session && ${session##*/} =~ $uuid ]] || continue
         used_within "$scratch_days" "$session" || remove "$session" scratch
+    done
+    for session in "$base"/s/*; do
+        [[ -d $session && ! -L $session && ${session##*/} =~ $scratchpad_id ]] || continue
+        used_within "$scratch_days" "$session" || remove "$session" scratchpad
     done
     $dry_run && return 0
     for project in "$base"/-*; do

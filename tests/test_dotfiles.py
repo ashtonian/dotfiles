@@ -6453,12 +6453,16 @@ class DiskHygiene(Fixture):
         not_a_session = self.tree(self.scratch(self.tmp, '-Users-me', 'notes'), age=self.OLD)
         not_a_project = self.tree(self.scratch(self.tmp, 'bundled-skills', '2.1.325'), age=self.OLD)
         on_drive = self.tree(self.scratch(self.volumes / 'D/tmp', '-Volumes-D-w', self.SESSION), age=self.OLD)
+        stale_pad = self.tree(self.scratch(self.tmp, 's', '085238855701'), ('scratchpad/render.yaml',), self.OLD)
+        live_pad = self.tree(self.scratch(self.volumes / 'D/tmp', 's', '787038752657'), ('scratchpad/a.json',))
+        not_a_pad = self.tree(self.scratch(self.tmp, 's', 'notes'), age=self.OLD)
         p = self.run_hygiene()
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertFalse(stale.exists())
         self.assertFalse(on_drive.exists())
         self.assertFalse(on_drive.parent.exists(), 'an emptied project directory stays behind')
-        for kept in (live, not_a_session, not_a_project):
+        self.assertFalse(stale_pad.exists())
+        for kept in (live, not_a_session, not_a_project, live_pad, not_a_pad):
             self.assertTrue(kept.exists(), kept)
 
     def rollout(self, rel, session, written, read=None):
