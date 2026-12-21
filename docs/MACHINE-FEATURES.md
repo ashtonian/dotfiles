@@ -124,8 +124,8 @@ from `--profiles`); `--overlays` adds the contexts the machine works in, each
 of which must be cloned first. Overlays are described in the README's
 [Overlays](../README.md#overlays) section. `apply` and `doctor` refuse to run without it: with no
 profiles, nothing would be enabled, and `apply` would remove everything the
-profiles install. `dotfiles feature enable|disable <id>` edits this file and
-runs `apply` for that feature.
+profiles install. To turn one feature on or off for this machine, add its id
+to `enable` or `disable` under `[features]`, then run `dotfiles apply`.
 
 A setting of type `secret` holds an `op://` reference, never a value. The
 reference reveals nothing, so it can sit in a tracked profile:
@@ -563,7 +563,7 @@ The target catalog, grouped by category; each row is one toggle. Rollout step
 | Linux | `linux.linger`, `linux.firewall`, `linux.flatpak` |
 | Windows | `windows.powershell-profile`, `windows.developer-mode` (lets the engine use symlinks; needs admin once), `windows.terminal`, `windows.git-bash` |
 | browsers | see [Browsers](#browsers) |
-| tools | `tool.toggl-focus`, `tool.gitstead`, `tool.go-cache-trim`, `tool.disk-hygiene`, `tool.aws-profile`, `tool.gpg-signing`, `tool.helm`, `tool.linearmouse`, `tool.muxy` |
+| tools | `tool.toggl-focus`, `tool.gitstead`, `tool.go-cache-trim`, `tool.disk-hygiene`, `tool.aws-profile`, `tool.gpg-signing`, `tool.helm`, `tool.muxy` |
 | security | `security.listeners-loopback` (opencode binds to loopback and the Codex app-server to a Unix socket; no feature listens on the LAN) |
 
 ## Mackup

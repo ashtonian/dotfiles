@@ -1051,18 +1051,18 @@ Loading the extension, the 1Password and Passwords app settings, and troubleshoo
 
 ## Mouse buttons
 
-Feature `tool.linearmouse` (opt-in, per Mac) installs LinearMouse, a managed copy of its
-configuration and a LaunchAgent that starts it at login. A mouse's forward button, the G502 X
-PLUS's G5, opens Mission Control, which G HUB used to do, and the button does so too when
-Synergy forwards the click from another Mac. Keyboards and every other button are left alone.
-Turn it on, then allow LinearMouse under **Privacy & Security > Accessibility** once:
+The Logitech G502 X carries its own button setup in onboard memory, so no Mac needs a mouse
+app: back and forward switch Spaces, full-screen apps included (Ctrl+Left and Ctrl+Right),
+the front paddle opens Mission Control (Ctrl+Up), and the DPI buttons step through 800 to
+3200 in the mouse. `bin/g502-onboard` programs it, once per mouse:
 
 ```sh
-dotfiles feature enable tool.linearmouse
+~/.dotfiles/bin/g502-onboard           # prints what would change
+~/.dotfiles/bin/g502-onboard --write   # backs up, writes, reads back
 ```
 
-Why LinearMouse, Synergy, removing G HUB, and troubleshooting:
-[docs/LINEARMOUSE.md](docs/LINEARMOUSE.md).
+Why the mouse rather than G HUB, Karabiner or LinearMouse, restoring a backup, removing
+G HUB, and troubleshooting: [docs/MOUSE.md](docs/MOUSE.md).
 
 ## Muxy remote servers
 
