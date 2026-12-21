@@ -8,12 +8,12 @@
 #===============================================================================
 #
 # USAGE:
-#   dotfiles-agents install [claude|codex]   write both files, or one (asks for sudo when needed)
+#   dotfiles-agents install [claude|codex]   write both harnesses' files, or one's (asks for sudo when needed)
 #   dotfiles-agents check [claude|codex] [--json]
 #                                            compare the installed files with what install
 #                                            writes; --json prints the result as a feature
 #                                            check does (dotfiles apply and doctor run it)
-#   dotfiles-agents uninstall [claude|codex] remove both files, or one
+#   dotfiles-agents uninstall [claude|codex] remove both harnesses' files, or one's
 #
 # The features agents.claude.bash and agents.codex.bash run these as their
 # hooks: `dotfiles apply --sudo` installs a file whose check reports drift.
@@ -23,8 +23,13 @@
 # or later): no Co-Authored-By trailer, PR line or session link. Managed
 # settings outrank user and project settings, a CLAUDE.md rule cannot override
 # their attribution, `env` merges per variable, and Claude Code never writes
-# the file itself.
-# The same file makes scout and reader (feature agents.delegation) the only
+# the file itself. Its CLAUDE_ENV_FILE names a script beside managed-settings.d
+# that turns job control back off: the Bash tool's shell snapshot turns it on
+# (anthropics/claude-code#97353, kept on purpose), which makes `timeout N cmd |
+# tail` kill tail too and fills results with `child setpgid` errors. Claude
+# Code runs that script before every command; it sets nothing else, so PATH
+# stays inherited.
+# The drop-in also makes scout and reader (feature agents.delegation) the only
 # background workers a Claude Code session can start. Claude Code has no
 # setting that allows some agent types and refuses the rest, and in bypass mode
 # an allow rule decides nothing, so a PreToolUse hook refuses an Agent call for
@@ -59,11 +64,14 @@ set -euo pipefail
 
 root=${DOTFILES_SYSTEM_ROOT:-} # prefix for every system path; empty means /
 case "$(uname -s)" in
-    Darwin) claude_dir="$root/Library/Application Support/ClaudeCode/managed-settings.d" ;;
-    Linux) claude_dir="$root/etc/claude-code/managed-settings.d" ;;
+    Darwin) claude_home="/Library/Application Support/ClaudeCode" ;;
+    Linux) claude_home="/etc/claude-code" ;;
     *) printf 'dotfiles-agents: unsupported OS %s\n' "$(uname -s)" >&2; exit 69 ;;
 esac
-claude_file="$claude_dir/50-dotfiles.json"
+claude_file="$root$claude_home/managed-settings.d/50-dotfiles.json"
+# The path the drop-in names, so without $root. Not in managed-settings.d,
+# whose files Claude Code reads as JSON.
+claude_tool_shell="$claude_home/dotfiles-tool-shell.sh"
 codex_file="$root/etc/codex/config.toml"
 marker='Managed by ~/.dotfiles (bin/dotfiles-agents)'
 
@@ -182,7 +190,8 @@ render_claude() {
 {
   "attribution": false,
   "env": {
-    "CLAUDE_CODE_SHELL": "$1"
+    "CLAUDE_CODE_SHELL": "$1",
+    "CLAUDE_ENV_FILE": "$claude_tool_shell"
   },
   "disableWorkflows": true,
   "permissions": {
@@ -216,6 +225,13 @@ $(deny_rules)
     ]
   }
 }
+EOF
+}
+
+render_claude_tool_shell() {
+    cat <<EOF
+# $marker: Claude Code turns job control on, so \`timeout N cmd | tail\` kills tail too.
+set +m
 EOF
 }
 
@@ -340,8 +356,8 @@ json=0
 checked=()
 
 main() {
-    local command=${1:-} bash_path target status=0
-    local -a targets=(claude codex)
+    local command=${1:-} bash_path target unit i status=0
+    local -a targets=(claude codex) units=()
     shift || true
     while (( $# )); do
         case "$1" in
@@ -351,14 +367,21 @@ main() {
         esac
         shift
     done
+    # Install order: the tool shell before the drop-in that names it; uninstall reverses it.
+    for target in "${targets[@]}"; do
+        case "$target" in
+            claude) units+=(claude-tool-shell claude) ;;
+            codex) units+=(codex) ;;
+        esac
+    done
     case "$command" in
         install | check)
             bash_path=$(agent_bash) || die 69 "no bash 4 or later found; install it with Homebrew"
-            for target in "${targets[@]}"; do
+            for unit in "${units[@]}"; do
                 if [[ $command == install ]]; then
-                    write "$(file_of "$target")" "$(render_of "$target" "$bash_path")"$'\n'
+                    write "$(file_of "$unit")" "$(render_of "$unit" "$bash_path")"$'\n'
                 else
-                    check_one "$(file_of "$target")" "$(render_of "$target" "$bash_path")"$'\n' || status=1
+                    check_one "$(file_of "$unit")" "$(render_of "$unit" "$bash_path")"$'\n' || status=1
                 fi
             done
             if [[ $json == 1 ]]; then
@@ -367,8 +390,8 @@ main() {
             fi
             ;;
         uninstall)
-            for target in "${targets[@]}"; do
-                remove "$(file_of "$target")"
+            for (( i = ${#units[@]} - 1; i >= 0; i-- )); do
+                remove "$(file_of "${units[i]}")"
             done
             ;;
         *) die 64 "$usage" ;;
@@ -376,10 +399,20 @@ main() {
     return "$status"
 }
 
-file_of() { if [[ $1 == claude ]]; then printf '%s' "$claude_file"; else printf '%s' "$codex_file"; fi; }
+file_of() { # file_of <unit>
+    case "$1" in
+        claude) printf '%s' "$claude_file" ;;
+        claude-tool-shell) printf '%s' "$root$claude_tool_shell" ;;
+        codex) printf '%s' "$codex_file" ;;
+    esac
+}
 
-render_of() { # render_of <target> <bash path>
-    if [[ $1 == claude ]]; then render_claude "$2"; else render_codex; fi
+render_of() { # render_of <unit> <bash path>
+    case "$1" in
+        claude) render_claude "$2" ;;
+        claude-tool-shell) render_claude_tool_shell ;;
+        codex) render_codex ;;
+    esac
 }
 
 main "$@"

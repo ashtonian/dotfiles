@@ -5,7 +5,7 @@
 
 # --- Environment shared with bash and agents ----------------------------------
 # PATH, Homebrew, Go, editor, pager and locale come from one POSIX file that bash
-# (~/.bashrc) and Claude Code's Bash tool (CLAUDE_ENV_FILE) read too.
+# reads too (~/.bash_profile, ~/.bashrc), which covers Claude Code's Bash tool.
 if [[ -r "$HOME/.config/shell/env.sh" ]]; then
     emulate sh -c '. "$HOME/.config/shell/env.sh"'
 fi

@@ -80,6 +80,9 @@ class Fixture(unittest.TestCase):
                         XDG_CONFIG_HOME=str(self.path / 'config'),
                         TMPDIR=str(self.path),
                         PYTHONDONTWRITEBYTECODE='1')
+        # Nor this computer's scratch base, whose claude-<uid> the Claude
+        # launchers create and add to a session.
+        self.env['CLAUDE_CODE_TMPDIR'] = str(self.path)
         # This machine's settings stay out: a client's machine exports them false.
         for name in ('DOTFILES_SYNC_PUBLISH', 'DOTFILES_SYNC_AUX_REPOS', 'DOTFILES_CLAUDE_REMOTE_CONTROL',
                      'DOTFILES_CODEX_REMOTE_CONTROL'):
@@ -2224,11 +2227,14 @@ else:
         self.assertEqual(self.dotfiles('init', '--profiles', 'base,dev').returncode, 0)
         p = self.dotfiles('apply')
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
-        claude = self.system / 'Library/Application Support/ClaudeCode/managed-settings.d/50-dotfiles.json'
+        claude_home = self.system / 'Library/Application Support/ClaudeCode'
         if sys.platform != 'darwin':
-            claude = self.system / 'etc/claude-code/managed-settings.d/50-dotfiles.json'
+            claude_home = self.system / 'etc/claude-code'
+        claude = claude_home / 'managed-settings.d/50-dotfiles.json'
+        tool_shell = claude_home / 'dotfiles-tool-shell.sh'
         codex = self.system / 'etc/codex/config.toml'
-        self.assertIn(f'problem     agents.claude.bash: missing: {claude} is missing; run `dotfiles apply --sudo`', p.stdout)
+        self.assertIn(f'problem     agents.claude.bash: missing: {tool_shell} is missing; {claude} is missing; '
+                      'run `dotfiles apply --sudo`', p.stdout)
         self.assertIn(f'problem     agents.codex.bash: missing: {codex} is missing; run `dotfiles apply --sudo`', p.stdout)
         attention = self.home / '.local/state/dotfiles/attention'
         self.assertEqual(attention.read_text().count('run `dotfiles apply --sudo`'), 2)
@@ -2240,7 +2246,7 @@ else:
         p = self.dotfiles('apply', '--sudo')
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn('hook        agents.codex.bash -> missing', p.stdout)
-        self.assertTrue(claude.is_file() and codex.is_file())
+        self.assertTrue(claude.is_file() and tool_shell.is_file() and codex.is_file())
         self.assertFalse(attention.exists(), 'apply removes the notice once nothing needs the owner')
         self.assertEqual(self.dotfiles('doctor').returncode, 0)
 
@@ -3389,7 +3395,8 @@ class SharedEnvironment(Fixture):
         self.assert_order(self.path_of('/bin/zsh', '-l', '-c', 'print -rn -- $PATH'))
 
     def test_native_zsh_with_nomatch_can_source_it(self):
-        # Claude Code prepends CLAUDE_ENV_FILE to commands in sessions still on zsh.
+        # zshenv and zprofile source it under `emulate sh`; anything that sources it
+        # from native zsh gets the user's options, NOMATCH among them.
         self.assert_order(self.path_of('/bin/zsh', '-f', '-c',
                                        'setopt NOMATCH; source "$HOME/.config/shell/env.sh" && print -rn -- $PATH'))
 
@@ -3635,9 +3642,11 @@ class DotfilesAgents(Fixture):
         self.root = self.path / 'root'
         self.env['DOTFILES_SYSTEM_ROOT'] = str(self.root)
         if sys.platform == 'darwin':
-            self.claude = self.root / 'Library/Application Support/ClaudeCode/managed-settings.d/50-dotfiles.json'
+            self.claude_home = '/Library/Application Support/ClaudeCode'
         else:
-            self.claude = self.root / 'etc/claude-code/managed-settings.d/50-dotfiles.json'
+            self.claude_home = '/etc/claude-code'
+        self.claude = self.root / self.claude_home.lstrip('/') / 'managed-settings.d/50-dotfiles.json'
+        self.tool_shell = self.root / self.claude_home.lstrip('/') / 'dotfiles-tool-shell.sh'
         self.codex = self.root / 'etc/codex/config.toml'
 
     def agents(self, command):
@@ -3652,6 +3661,10 @@ class DotfilesAgents(Fixture):
         self.assertIs(claude['attribution'], False, 'no Co-Authored-By trailer, PR line or session link')
         shell = claude['env']['CLAUDE_CODE_SHELL']
         self.assertEqual(subprocess.run([shell, '-c', '(( BASH_VERSINFO[0] >= 4 ))']).returncode, 0)
+        self.assertEqual(claude['env']['CLAUDE_ENV_FILE'], f'{self.claude_home}/dotfiles-tool-shell.sh',
+                         'the path on the system, without DOTFILES_SYSTEM_ROOT')
+        self.assertEqual(set(claude['env']), {'CLAUDE_CODE_SHELL', 'CLAUDE_ENV_FILE'}, 'PATH stays inherited')
+        self.assertEqual(stat.S_IMODE(self.tool_shell.stat().st_mode), 0o644)
         codex = tomllib.loads(self.codex.read_text())
         self.assertIs(codex['features']['shell_snapshot'], False)
         self.assertEqual(codex['shell_environment_policy']['set'], {'AGENT_SHELL': 'codex'})
@@ -3694,6 +3707,19 @@ class DotfilesAgents(Fixture):
         p = subprocess.run(['/bin/sh', '-c', hook['command']], env={'HOME': str(home), 'PATH': '/usr/bin:/bin'},
                            capture_output=True, text=True, timeout=10)
         self.assertEqual((p.returncode, p.stdout), (0, ''), 'a home without the feature adds nothing')
+
+    def test_the_tool_shell_keeps_a_pipeline_in_the_shells_process_group(self):
+        self.agents('install')
+        # As Claude Code runs a command: its snapshot turns job control on,
+        # then it sources CLAUDE_ENV_FILE. With job control on, a pipeline gets
+        # a process group of its own, which `timeout N cmd | tail` kills whole.
+        command = 'set -m; . "$1"; echo "$-"; ps -o pgid= -p $$; sh -c \'ps -o pgid= -p $$\' | cat'
+        p = subprocess.run([current_bash(), '-c', command, 'bash', str(self.tool_shell)], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=10)
+        self.assertEqual((p.returncode, p.stderr), (0, ''))
+        flags, shell_group, pipeline_group = p.stdout.split()
+        self.assertNotIn('m', flags)
+        self.assertEqual(pipeline_group, shell_group)
 
     def subagent_names(self):
         """The name each Claude Code subagent file in agents.delegation gives."""
@@ -3809,26 +3835,41 @@ class DotfilesAgents(Fixture):
 
     def test_check_reports_an_edited_config(self):
         self.agents('install')
-        with self.codex.open('a') as f:
-            f.write('model = "edited"\n')
-        p = self.agents('check')
-        self.assertEqual(p.returncode, 1)
-        self.assertIn('changed', p.stdout)
+        for edited in (self.codex, self.tool_shell):
+            with self.subTest(file=edited.name):
+                original = edited.read_text()
+                edited.write_text(original + 'export EDITED=1\n')
+                p = self.agents('check')
+                self.assertEqual(p.returncode, 1)
+                self.assertIn(f'changed    {edited}', p.stdout)
+                edited.write_text(original)
+
+    def test_check_reports_a_missing_tool_shell(self):
+        self.agents('install')
+        self.tool_shell.unlink()
+        p = subprocess.run(['/bin/bash', str(ROOT / 'bin/dotfiles-agents'), 'check', 'claude', '--json'],
+                           env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(json.loads(p.stdout), {'state': 'missing', 'detail': f'{self.tool_shell} is missing'})
 
     def test_a_config_it_did_not_write_is_left_alone(self):
-        self.codex.parent.mkdir(parents=True)
-        self.codex.write_text('model = "mine"\n')
-        for command in ('install', 'uninstall'):
-            with self.subTest(command=command):
-                p = self.agents(command)
-                self.assertEqual(p.returncode, 73)
-                self.assertEqual(self.codex.read_text(), 'model = "mine"\n')
+        for mine in (self.tool_shell, self.codex):
+            mine.parent.mkdir(parents=True, exist_ok=True)
+            mine.write_text('# mine\n')
+            for command in ('install', 'uninstall'):
+                with self.subTest(file=mine.name, command=command):
+                    p = self.agents(command)
+                    self.assertEqual(p.returncode, 73)
+                    self.assertEqual(mine.read_text(), '# mine\n')
+                    if mine == self.tool_shell and command == 'install':
+                        self.assertFalse(self.claude.exists(), 'no drop-in naming a tool shell it could not write')
+            mine.unlink()
 
     def test_uninstall_removes_what_install_wrote(self):
         self.agents('install')
         p = self.agents('uninstall')
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertFalse(self.claude.exists())
+        self.assertFalse(self.tool_shell.exists())
         self.assertFalse(self.codex.exists())
 
 
@@ -4024,6 +4065,36 @@ class ClaudeLaunchers(Fixture):
             _, argv, _ = self.launch(launcher)
             self.assertEqual(argv[argv.index('--autocompact') + 1], str(shared['autoCompactWindow']),
                              'the flag and settings.json give the same window')
+
+    def test_sessions_take_their_per_user_scratch_as_a_working_directory(self):
+        base = self.path / 'scratch'
+        base.mkdir()
+        (self.path / 'linked-scratch').symlink_to(base)
+        _, argv, env = self.launch('claudemore', '--resume', 'x', CLAUDE_CODE_TMPDIR=str(self.path / 'linked-scratch'))
+        at = argv.index('--add-dir')
+        scratch = base.resolve() / f'claude-{os.getuid()}'
+        self.assertEqual(argv[at + 1], str(scratch), 'resolved, as Claude Code compares the physical cwd')
+        self.assertTrue(argv[at + 2].startswith('--'), 'the flag takes a list, so another flag ends it')
+        self.assertEqual(argv.count('--add-dir'), 1, 'no workgroup, repository or other scratch folder')
+        self.assertEqual(argv[-2:], ['--resume', 'x'], 'arguments still pass through last')
+        self.assertEqual(env['CLAUDE_CODE_TMPDIR'], str(self.path / 'linked-scratch'), 'the scratch base is unchanged')
+        self.assertEqual(stat.S_IMODE(scratch.lstat().st_mode), 0o700, 'as Claude Code makes it')
+        _, again, _ = self.launch('claudemore', CLAUDE_CODE_TMPDIR=str(base))
+        self.assertEqual(again[again.index('--add-dir') + 1], str(scratch), 'one Claude Code made already')
+
+    def test_a_scratch_folder_that_is_not_the_users_own_is_left_out(self):
+        elsewhere = self.path / 'elsewhere'
+        elsewhere.mkdir()
+        for name, make in (('writable', lambda scratch: (scratch.mkdir(), scratch.chmod(0o777))),
+                           ('link', lambda scratch: scratch.symlink_to(elsewhere)),
+                           ('file', lambda scratch: scratch.write_text(''))):
+            with self.subTest(scratch=name):
+                base = self.path / f'base-{name}'
+                base.mkdir()
+                make(base / f'claude-{os.getuid()}')
+                _, argv, _ = self.launch('claudemore', 'x', CLAUDE_CODE_TMPDIR=str(base))
+                self.assertNotIn('--add-dir', argv)
+                self.assertEqual(argv[-1], 'x')
 
     def test_remote_control_follows_the_setting(self):
         _, argv, _ = self.launch('claudemore', 'x')
@@ -6687,7 +6758,7 @@ class SessionDrive(Fixture):
         source = (FEATURES / 'agents.claude/zshrc.zsh').read_text()
         helper = source[source.index('_claude_drive_env() {'):]
         helper = helper[:helper.index('\n}\n') + 3]
-        p = subprocess.run(['/bin/zsh', '-fc', helper + '_claude_drive_env "$1"; print -rl -- $reply',
+        p = subprocess.run(['/bin/zsh', '-fc', helper + '_claude_drive_env "$1"; print -rl -- $reply "scratch=$REPLY"',
                             'test', str(volumes)], cwd=cwd, env=self.env, capture_output=True, text=True, timeout=20)
         self.assertEqual(p.returncode, 0, p.stderr)
         return p.stdout.split()
@@ -6699,12 +6770,13 @@ class SessionDrive(Fixture):
         (self.path / 'workgroups').symlink_to(volumes / 'D/workgroups')
         env = self.drive_env(self.path / 'workgroups/repo', volumes)
         self.assertEqual(env, [f'CLAUDE_CODE_TMPDIR={volumes}/D/tmp',
-                               f'DOTFILES_CACHE_HOME={volumes}/D/cache/xdg'])
+                               f'DOTFILES_CACHE_HOME={volumes}/D/cache/xdg',
+                               f'scratch={volumes}/D/tmp'])
         self.assertTrue((volumes / 'D/tmp').is_dir() and (volumes / 'D/cache/xdg').is_dir())
 
     def test_a_directory_off_the_drives_changes_nothing(self):
         (self.path / 'Volumes').mkdir()
-        self.assertEqual(self.drive_env(self.path, self.path.resolve() / 'Volumes'), [])
+        self.assertEqual(self.drive_env(self.path, self.path.resolve() / 'Volumes'), ['scratch='])
 
     def test_shells_cache_on_the_drive_but_gitstead_keeps_its_cache(self):
         home = self.path / 'home'

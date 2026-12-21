@@ -527,7 +527,7 @@ leftover cask: `brew uninstall --cask claude-code`.
 | --------- | ------- | -------- | ---------- |
 | `gptmore [args...]` | GPT-6.1 Sol | `xhigh` | Connects to the local remote-control server in the current directory (`-C "$PWD"`; without it the session runs in the server's `~`) and skips Codex approvals and sandboxing. Leaves out the ChatGPT connectors (`--disable apps`) unless the launch sets `CODEX_CONNECTORS=1`. The server gives the session the delegation policy |
 | `gptmax [args...]` | GPT-6 Astra | `max` | Same, with Astra |
-| `claudemore [args...]` | `opus[1m]` | `xhigh` | Names the session, enables Remote Control, skips Claude permission checks, and compacts near 300K tokens (`--autocompact 335000`). Leaves out the claude.ai connectors (`ENABLE_CLAUDEAI_MCP_SERVERS=false`) unless the launch sets `CLAUDE_CONNECTORS=1`, artifacts (`CLAUDE_CODE_DISABLE_ARTIFACT=1`) unless it sets `CLAUDE_ARTIFACTS=1`, and the `ScheduleWakeup` tool (`--disallowedTools`) unless it sets `CLAUDE_WAKEUPS=1`. Started on a drive under `/Volumes`, the session keeps its scratch and its commands' caches on that drive (`CLAUDE_CODE_TMPDIR`, `DOTFILES_CACHE_HOME`; docs/OPERATIONS.md) |
+| `claudemore [args...]` | `opus[1m]` | `xhigh` | Names the session, enables Remote Control, skips Claude permission checks, and compacts near 300K tokens (`--autocompact 335000`). Leaves out the claude.ai connectors (`ENABLE_CLAUDEAI_MCP_SERVERS=false`) unless the launch sets `CLAUDE_CONNECTORS=1`, artifacts (`CLAUDE_CODE_DISABLE_ARTIFACT=1`) unless it sets `CLAUDE_ARTIFACTS=1`, and the `ScheduleWakeup` tool (`--disallowedTools`) unless it sets `CLAUDE_WAKEUPS=1`. Started on a drive under `/Volumes`, the session keeps its scratch and its commands' caches on that drive (`CLAUDE_CODE_TMPDIR`, `DOTFILES_CACHE_HOME`; docs/OPERATIONS.md). Claude Code's per-user scratch under that base (`/tmp` off the drives), `claude-<uid>`, is a working directory of the session (`--add-dir`), so a `cd` into the session's scratch persists |
 | `claudemax [args...]` | `fable[1m]` | `xhigh` | Same behavior with the Fable alias |
 
 Started in a gitstead workspace's folder or one of its replicas, each launcher
@@ -846,31 +846,32 @@ replies lose their colors:
 
 ### Agent shells
 
-Claude Code and Codex run model-written commands in bash, not zsh. Two
-root-owned system configs set that up, one per feature: `agents.claude.bash`
-and `agents.codex.bash`, which the dev profile enables. They stay owned by
-root on purpose: they turn attribution off, register the delegation hook and
-limit each harness's subagents to `scout` and `reader`, so an agent running as
+Claude Code and Codex run model-written commands in bash, not zsh.
+Root-owned system configs set that up, through two features:
+`agents.claude.bash` and `agents.codex.bash`, which the dev profile enables.
+They stay owned by root on purpose: they turn attribution off, register the
+delegation hook and limit each harness's subagents to `scout` and `reader`, so an agent running as
 the user cannot rewrite them.
 
 ```sh
-dotfiles apply --sudo   # install or update both files; sudo asks for your password
+dotfiles apply --sudo   # install or update the files; sudo asks for your password
 dotfiles doctor         # reports a file that is missing or differs from the repository
 ```
 
 Every apply and doctor compares the installed files with the repository, through
 the features' checks (`bin/dotfiles-agents check --json`). Sync never prompts
-for a password, so after a pull that changes either file it reports
+for a password, so after a pull that changes one of the files it reports
 ``agents.claude.bash: drift: … differs from the repository; run `dotfiles apply --sudo` `` and
 the next shell you open says so too (see
 [Shell notice](docs/OPERATIONS.md#shell-notice)). Turning a feature off removes
-its file at the next `dotfiles apply --sudo`.
+its files at the next `dotfiles apply --sudo`.
 `bin/dotfiles-agents install|check|uninstall [claude|codex]` does the same by
 hand.
 
 | File | Effect |
 | ---- | ------ |
-| `/Library/Application Support/ClaudeCode/managed-settings.d/50-dotfiles.json` (`/etc/claude-code/...` on Linux) | Sets `CLAUDE_CODE_SHELL` to Homebrew bash, and `"attribution": false`, which hides Claude Code's commit trailer, PR line and session link (Claude Code 2.1.281 or later). Managed settings outrank user and project settings, a CLAUDE.md rule cannot override their attribution, and `env` merges per variable. Its `SessionStart` hook prints the delegation policy, and its `PreToolUse` gate, `Agent(<type>)` deny rules and `disableWorkflows` leave `scout` and `reader` the only subagents that can work (see [Subagents and the delegation policy](#subagents-and-the-delegation-policy)); managed hooks and deny rules run beside the user's own, and `disableAllHooks` outside managed settings cannot turn them off |
+| `/Library/Application Support/ClaudeCode/managed-settings.d/50-dotfiles.json` (`/etc/claude-code/...` on Linux) | Sets `CLAUDE_CODE_SHELL` to Homebrew bash, `CLAUDE_ENV_FILE` to the tool shell below, and `"attribution": false`, which hides Claude Code's commit trailer, PR line and session link (Claude Code 2.1.281 or later). Managed settings outrank user and project settings, a CLAUDE.md rule cannot override their attribution, and `env` merges per variable. Its `SessionStart` hook prints the delegation policy, and its `PreToolUse` gate, `Agent(<type>)` deny rules and `disableWorkflows` leave `scout` and `reader` the only subagents that can work (see [Subagents and the delegation policy](#subagents-and-the-delegation-policy)); managed hooks and deny rules run beside the user's own, and `disableAllHooks` outside managed settings cannot turn them off |
+| `/Library/Application Support/ClaudeCode/dotfiles-tool-shell.sh` (`/etc/claude-code/...` on Linux) | The drop-in's `CLAUDE_ENV_FILE`, which Claude Code runs before every Bash tool command. It holds only `set +m`. The Bash tool's shell snapshot turns job control on ([anthropics/claude-code#97353](https://github.com/anthropics/claude-code/issues/97353), kept on purpose), and then `timeout N cmd \| tail` kills `tail` too and commands print `child setpgid ... Operation not permitted`. It sets nothing else: the Bash tool inherits PATH and the rest of its environment |
 | `/etc/codex/config.toml` | Codex's system config layer: turns shell snapshots off and sets `AGENT_SHELL` in every command shell. Codex always starts the passwd login shell (`zsh -lc <command>`), and `~/.zshenv` hands a marked command to bash. It also names the Dracula theme, registers the delegation policy's managed `SessionStart` hook and the `PreToolUse` gate that lets `spawn_agent` start only `scout` and `reader` (see Subagents and the delegation policy, above), sets `project_doc_max_bytes = 65536` and sets `project_doc_fallback_filenames = ["CLAUDE.md"]` so a repository without an AGENTS.md gives Codex its CLAUDE.md (see Agent rules, above) |
 
 `dotfiles-agents` never overwrites a file it did not write (exit 73), and
