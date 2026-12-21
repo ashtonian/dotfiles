@@ -186,7 +186,7 @@ Before drafting anything for a project I don't own (an issue, a PR title and des
 
 - Local builds, tests, linters, generation, containers, browsers and benchmarks take the host gate lock through `gate-lock` on PATH or the repository's `gate-lock.sh` shim. Read the `gate-lock` skill before gated work: it holds each lane's limits, admission, the watchdog, deadlines, exit statuses and recovery. `GATE_LOCK_WAIT=1` queues. Pick the lane by what the work needs:
   - Lint, vet-style analyzers, doc and report checks: `gate-lock run-check <label> -- <command>`.
-  - A Go test of named packages: `gate-lock run-focused <label> -- go test ...` (the focused pool, half the host's CPUs).
+  - A bare `go test` of named packages, never `./...`: `gate-lock run-focused <label> -- go test ./a ./b` (the focused pool, half the host's CPUs).
   - One module's build or suite, or a few packages' race tests: `gate-lock run <label> -- ...`. Declare `GATE_LOCK_CORES=<n>` only for the cores the work actually uses: an inflated grant delays your own admission.
   - Full gates and suites, workspace builds, generation, containers, browsers and anything else `GOMAXPROCS` cannot bound: `GATE_LOCK_CORES=all gate-lock run <label> -- ...`. Repository make goals and scripts that need the whole host declare it themselves.
   - Benchmarks, suites whose timing needs a quiet host, and anything that must run alone: `gate-lock run-exclusive <label> -- ...`.
