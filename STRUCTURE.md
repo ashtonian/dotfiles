@@ -36,7 +36,7 @@ This file maps the checked-in implementation.
 ├── docs/SPOTLIGHT.md        # Spotlight privacy exclusions (macos.spotlight)
 ├── docs/LOCAL-NETWORK.md    # Local Network privacy allow-lists (macos.local-network)
 ├── docs/PASSKEYS.md         # Passkey prompts off (browser.passkeys-off)
-├── docs/LINEARMOUSE.md     # Mouse buttons through LinearMouse (tool.linearmouse)
+├── docs/MOUSE.md            # The G502 X's buttons, programmed into the mouse (bin/g502-onboard)
 ├── docs/MUXY.md            # The other Macs as Muxy remote servers (tool.muxy)
 ├── Software.md              # Historical software notes
 ├── software_list.md         # Historical installed-package snapshot
@@ -110,7 +110,6 @@ A feature's `hooks/` holds the scripts its `[hooks]` and `[check]` tables name
 | `tool.gpg-agent` | base | darwin | LaunchAgent `com.ashtonian.gpg-agent` (with Homebrew's gnupg) |
 | `tool.helm` | base | darwin, linux | `~/.config/helm/registry/config.json`, created once by its apply hook (0600, a placeholder entry) and never linked, copied or changed after, since `helm registry login` writes to it; its check reports one that names no registry or that other users can read; setting `helm.registry_config` (`HELM_REGISTRY_CONFIG`) |
 | `tool.htop` | base | darwin, linux | copies `~/.config/htop/htoprc` |
-| `tool.linearmouse` | opt-in | darwin | copies `~/Library/Application Support/linearmouse/linearmouse.json` (the forward button opens Mission Control); LaunchAgent `com.ashtonian.linearmouse` (with LinearMouse.app), which opens it at login; Brewfile: 1 cask |
 | `tool.mise` | base | all | `~/.config/mise/conf.d/dotfiles.toml` (the pinned Go and default Node); settings `go.toolchain` (`GOTOOLCHAIN`) and `mise.canary` |
 | `tool.muxy` | desktop | darwin | `~/.local/bin/muxy` (held while `~/.local/bin/.muxy` exists), `~/.local/bin/muxy-reconcile`; LaunchAgent `com.ashtonian.muxy-reconcile` (with Muxy.app and Homebrew's python3); settings `muxy.reconcile` (`apply`, or `report` per Mac) and `muxy.exclude_servers`; 9 Muxy settings ([muxy.toml](features/tool.muxy/muxy.toml)): Dracula dark and light themes, FiraCode Nerd Font in the terminal and composer, terminal font size 14, copy on select, agent sessions shown, tips hidden, in-app browser on; Brewfile: 2 cask (Muxy, FiraCode Nerd Font), 1 brew |
 
@@ -231,6 +230,7 @@ respect `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`.
 | [bin/configure-desktop](bin/configure-desktop) | Optional Dock (dockutil), Finder defaults and checks, sidebar and duti associations |
 | [bin/finder-tools](bin/finder-tools) | [Developer Tools Quick Action](docs/FINDER.md) for Finder selections |
 | [bin/disable-aerials](bin/disable-aerials) | Rewrite the wallpaper store to a still desktop picture and the Floating Message screen saver, then restart WallpaperAgent; `--dry-run` reports only. `config.sh` runs it |
+| [bin/g502-onboard](bin/g502-onboard) | Program a Logitech G502 X's active onboard profile: back and forward to Ctrl+Left/Right (Spaces), the front paddle to Ctrl+Up (Mission Control), 1000 Hz, the other stored profiles off; prints the change unless `--write`, backs up each sector it writes (newest 10 kept), `--restore DIR` |
 
 ## Automation and data boundaries
 

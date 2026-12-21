@@ -1,0 +1,337 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["hidapi==0.16.0"]
+# ///
+"""Program a Logitech G502 X's onboard memory so the mouse carries its own buttons.
+
+The mouse runs from its active onboard profile whenever no Logitech software holds it, so these
+bindings work on any Mac with nothing installed, and through Synergy as ordinary keystrokes:
+
+  back (G4)       Ctrl+Left    move to the previous Space or full-screen app
+  forward (G5)    Ctrl+Right   move to the next Space or full-screen app
+  front paddle    Ctrl+Up      Mission Control
+
+It also sets the active profile's report rate to 1000 Hz and disables every other stored profile,
+so the profile button cannot switch away. DPI levels and the default DPI stay as they are.
+
+Without --write it prints the bytes it would change. --write backs up each sector it changes,
+writes it, and reads it back. --restore DIR writes a backup back. See docs/MOUSE.md.
+"""
+
+import argparse
+import datetime
+import pathlib
+import shutil
+import sys
+import time
+
+import hid
+
+LOGITECH = 0x046D
+LIGHTSPEED_RECEIVER = 0xC547
+RECEIVER_SLOT = 1
+HIDPP_LONG = (0xFF00, 0x0002)  # usage page and usage of the HID++ long-report collection
+SOFTWARE_ID = 0x0A
+REPLY_TIMEOUT_S = 2.0
+
+FEATURE_ROOT = 0x0000
+FEATURE_DEVICE_NAME = 0x0005
+FEATURE_ONBOARD_PROFILES = 0x8100
+EXPECTED_NAME = 'G502 X'
+
+# HID++ 0x8100 functions (libratbag src/hidpp20.c).
+GET_INFO, GET_CURRENT_PROFILE, SET_CURRENT_PROFILE = 0x0, 0x4, 0x3
+MEMORY_READ, MEMORY_ADDR_WRITE, MEMORY_WRITE, MEMORY_WRITE_END = 0x5, 0x6, 0x7, 0x8
+
+# Profile format 5 (libratbag union hidpp20_internal_profile): byte 0 is the report period in
+# milliseconds, button bindings start at 0x20 at 4 bytes each, and the last two bytes of every
+# user sector are a big-endian CRC16-CCITT of the rest. Directory entries are 4 bytes: the
+# profile's sector (big-endian), an enabled flag and a reserved byte, ended by sector 0xFFFF.
+PROFILE_FORMAT = 5
+DIRECTORY_SECTOR = 0x0000
+ROM_DIRECTORY_SECTOR = 0x0100
+REPORT_PERIOD_MS = 1
+BUTTONS_OFFSET = 0x20
+BINDING_SIZE = 4
+
+BACK, PADDLE, FORWARD = 3, 4, 5
+LEFT_CONTROL = 0x01
+KEY_RIGHT_ARROW, KEY_LEFT_ARROW, KEY_UP_ARROW = 0x4F, 0x50, 0x52
+
+
+def key(modifiers, usage):
+    return bytes([0x80, 0x02, modifiers, usage])
+
+
+def mouse_button(number):
+    mask = 1 << (number - 1)
+    return bytes([0x80, 0x01, mask >> 8, mask & 0xFF])
+
+
+DPI_SHIFT = bytes([0x90, 0x07, 0x00, 0x00])
+BINDINGS = {
+    BACK: key(LEFT_CONTROL, KEY_LEFT_ARROW),
+    PADDLE: key(LEFT_CONTROL, KEY_UP_ARROW),
+    FORWARD: key(LEFT_CONTROL, KEY_RIGHT_ARROW),
+}
+# The factory profile in ROM proves the slot layout on this unit before anything is written.
+ROM_LAYOUT = {BACK: mouse_button(4), PADDLE: DPI_SHIFT, FORWARD: mouse_button(5)}
+
+BACKUP_ROOT = pathlib.Path.home() / '.local/share/g502-onboard'
+BACKUPS_KEPT = 10
+
+
+class HidppError(RuntimeError):
+    pass
+
+
+def crc16_ccitt(data):
+    crc = 0xFFFF
+    for byte in data:
+        crc ^= byte << 8
+        for _ in range(8):
+            if crc & 0x8000:
+                crc = ((crc << 1) ^ 0x1021) & 0xFFFF
+            else:
+                crc = (crc << 1) & 0xFFFF
+    return crc
+
+
+def with_crc(sector):
+    data = bytearray(sector)
+    crc = crc16_ccitt(data[:-2])
+    data[-2:] = crc.to_bytes(2, 'big')
+    return bytes(data)
+
+
+def crc_valid(sector):
+    stored = int.from_bytes(sector[-2:], 'big')
+    return stored == crc16_ccitt(sector[:-2])
+
+
+class Device:
+    """One HID++ 2.0 device behind a receiver slot."""
+
+    def __init__(self, product_id, slot):
+        self.slot = slot
+        self.handle = hid.device()
+        path = self._long_report_path(product_id)
+        self.handle.open_path(path)
+        self.features = {}
+
+    @staticmethod
+    def _long_report_path(product_id):
+        for info in hid.enumerate(LOGITECH, product_id):
+            if (info['usage_page'], info['usage']) == HIDPP_LONG:
+                return info['path']
+        raise SystemExit(f'no Logitech receiver {product_id:04x} with a HID++ interface is connected')
+
+    def close(self):
+        self.handle.close()
+
+    def request(self, feature_index, function, params=b''):
+        header = bytes([0x11, self.slot, feature_index, (function << 4) | SOFTWARE_ID])
+        report = (header + params).ljust(20, b'\0')
+        self.handle.write(report)
+        deadline = time.monotonic() + REPLY_TIMEOUT_S
+        while time.monotonic() < deadline:
+            reply = bytes(self.handle.read(20, 100))
+            if len(reply) < 6 or reply[1] != self.slot:
+                continue
+            if reply[2] == 0xFF and reply[3] == feature_index:
+                raise HidppError(f'feature index {feature_index} function {function}: HID++ error {reply[5]}')
+            if reply[2] == feature_index and reply[3] == header[3]:
+                return reply[4:]
+        raise HidppError(f'feature index {feature_index} function {function}: no reply in {REPLY_TIMEOUT_S}s')
+
+    def feature(self, feature_id):
+        if feature_id not in self.features:
+            reply = self.request(FEATURE_ROOT, 0, feature_id.to_bytes(2, 'big'))
+            if reply[0] == 0:
+                raise SystemExit(f'the device does not support HID++ feature {feature_id:#06x}')
+            self.features[feature_id] = reply[0]
+        return self.features[feature_id]
+
+    def name(self):
+        index = self.feature(FEATURE_DEVICE_NAME)
+        length = self.request(index, 0)[0]
+        name = b''
+        while len(name) < length:
+            name += self.request(index, 1, bytes([len(name)]))
+        return name[:length].decode('ascii', 'replace')
+
+
+class OnboardMemory:
+    def __init__(self, device):
+        self.device = device
+        self.index = device.feature(FEATURE_ONBOARD_PROFILES)
+        info = device.request(self.index, GET_INFO)
+        self.profile_format = info[1]
+        self.sector_size = int.from_bytes(info[7:9], 'big')
+
+    def read(self, sector):
+        # The device rejects a read that runs past the sector, so the last one is clamped.
+        data = bytearray(self.sector_size)
+        for offset in range(0, self.sector_size, 16):
+            start = min(offset, self.sector_size - 16)
+            params = sector.to_bytes(2, 'big') + start.to_bytes(2, 'big')
+            data[start:start + 16] = self.device.request(self.index, MEMORY_READ, params)[:16]
+        return bytes(data)
+
+    def write(self, sector, data):
+        if len(data) != self.sector_size:
+            raise ValueError(f'sector {sector:#06x}: {len(data)} bytes, expected {self.sector_size}')
+        params = sector.to_bytes(2, 'big') + b'\0\0' + self.sector_size.to_bytes(2, 'big')
+        self.device.request(self.index, MEMORY_ADDR_WRITE, params)
+        padded = data + b'\xff' * (-len(data) % 16)
+        for offset in range(0, len(padded), 16):
+            self.device.request(self.index, MEMORY_WRITE, padded[offset:offset + 16])
+        self.device.request(self.index, MEMORY_WRITE_END)
+        written = self.read(sector)
+        if written != data:
+            raise HidppError(f'sector {sector:#06x}: read-back differs from what was written')
+
+    def current_profile(self):
+        return self.device.request(self.index, GET_CURRENT_PROFILE)[1]
+
+    def select_profile(self, number):
+        self.device.request(self.index, SET_CURRENT_PROFILE, bytes([0, number]))
+
+
+def directory_entries(directory):
+    entries = []
+    for offset in range(0, len(directory) - 2, 4):
+        sector = int.from_bytes(directory[offset:offset + 2], 'big')
+        if sector == 0xFFFF:
+            break
+        entries.append((offset, sector))
+    return entries
+
+
+def binding(profile, slot):
+    start = BUTTONS_OFFSET + BINDING_SIZE * slot
+    return profile[start:start + BINDING_SIZE]
+
+
+def check_layout(memory):
+    rom_directory = memory.read(ROM_DIRECTORY_SECTOR)
+    rom_sector = directory_entries(rom_directory)[0][1]
+    rom_profile = memory.read(rom_sector)
+    for slot, expected in ROM_LAYOUT.items():
+        found = binding(rom_profile, slot)
+        if found != expected:
+            raise SystemExit(f'factory profile slot {slot} is {found.hex()}, expected {expected.hex()}: '
+                             'not the G502 X button layout this tool knows, nothing written')
+
+
+def desired_sectors(memory):
+    """Return {sector: (current bytes, desired bytes)} for the directory and the active profile."""
+    current = memory.current_profile()
+    directory = memory.read(DIRECTORY_SECTOR)
+    if not crc_valid(directory):
+        raise SystemExit('the onboard profile directory fails its CRC; nothing written')
+    entries = directory_entries(directory)
+    if not 1 <= current <= len(entries):
+        raise SystemExit(f'active profile {current} is not in the user directory (factory profile active?)')
+    active_sector = entries[current - 1][1]
+    profile = memory.read(active_sector)
+    if not crc_valid(profile):
+        raise SystemExit(f'active profile sector {active_sector:#06x} fails its CRC; nothing written')
+
+    new_directory = bytearray(directory)
+    for offset, sector in entries:
+        new_directory[offset + 2] = 1 if sector == active_sector else 0
+    new_profile = bytearray(profile)
+    new_profile[0] = REPORT_PERIOD_MS
+    for slot, value in BINDINGS.items():
+        start = BUTTONS_OFFSET + BINDING_SIZE * slot
+        new_profile[start:start + BINDING_SIZE] = value
+    return current, {
+        active_sector: (profile, with_crc(new_profile)),
+        DIRECTORY_SECTOR: (directory, with_crc(new_directory)),
+    }
+
+
+def describe(sector, old, new):
+    changes = [f'[{i:#04x}] {old[i]:02x}->{new[i]:02x}' for i in range(len(old)) if old[i] != new[i]]
+    if not changes:
+        return f'sector {sector:#06x}: already as wanted'
+    return f'sector {sector:#06x}: ' + ', '.join(changes)
+
+
+def backup(sectors, root):
+    stamp = datetime.datetime.now(datetime.UTC).strftime('%Y%m%dT%H%M%SZ')
+    target = root / stamp
+    target.mkdir(parents=True)
+    for sector, data in sectors.items():
+        (target / f'sector-{sector:04x}.bin').write_bytes(data)
+    kept = sorted(path for path in root.iterdir() if path.is_dir())
+    for old in kept[:-BACKUPS_KEPT]:
+        shutil.rmtree(old)
+    return target
+
+
+def restore(memory, source):
+    files = sorted(source.glob('sector-*.bin'))
+    if not files:
+        raise SystemExit(f'{source}: no sector-*.bin backups')
+    for path in files:
+        sector = int(path.stem.removeprefix('sector-'), 16)
+        data = path.read_bytes()
+        if not crc_valid(data):
+            raise SystemExit(f'{path}: fails its CRC; not writing it')
+        memory.write(sector, data)
+        print(f'sector {sector:#06x}: restored from {path}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--write', action='store_true', help='write the changes (default: print them)')
+    parser.add_argument('--restore', type=pathlib.Path, metavar='DIR', help='write the sectors backed up in DIR')
+    parser.add_argument('--backup-root', type=pathlib.Path, default=BACKUP_ROOT,
+                        help=f'where --write keeps backups (default {BACKUP_ROOT}; newest {BACKUPS_KEPT} kept)')
+    parser.add_argument('--product-id', type=lambda v: int(v, 16), default=LIGHTSPEED_RECEIVER,
+                        help=f'receiver USB product id in hex (default {LIGHTSPEED_RECEIVER:04x})')
+    args = parser.parse_args()
+
+    device = Device(args.product_id, RECEIVER_SLOT)
+    try:
+        name = device.name()
+        if EXPECTED_NAME not in name:
+            raise SystemExit(f'the receiver reports "{name}", not a {EXPECTED_NAME}; nothing written')
+        memory = OnboardMemory(device)
+        if memory.profile_format != PROFILE_FORMAT:
+            raise SystemExit(f'profile format {memory.profile_format}, expected {PROFILE_FORMAT}; nothing written')
+        if args.restore:
+            current = memory.current_profile()
+            restore(memory, args.restore)
+            memory.select_profile(current)
+            return
+        check_layout(memory)
+        current, sectors = desired_sectors(memory)
+        print(f'{name}: active profile {current}, sector size {memory.sector_size}')
+        for sector, (old, new) in sectors.items():
+            print(describe(sector, old, new))
+        pending = {sector: pair for sector, pair in sectors.items() if pair[0] != pair[1]}
+        if not pending:
+            return
+        if not args.write:
+            print('dry run; pass --write to apply')
+            return
+        saved = backup({sector: old for sector, (old, _) in pending.items()}, args.backup_root)
+        print(f'backed up to {saved}')
+        for sector, (_, new) in pending.items():
+            memory.write(sector, new)
+            print(f'sector {sector:#06x}: written and read back')
+        # Reselecting the profile makes the firmware load the rewritten sector.
+        memory.select_profile(current)
+    finally:
+        device.close()
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (HidppError, OSError) as error:
+        sys.exit(f'g502-onboard: {error}')
