@@ -89,6 +89,7 @@ enum {
     kExitUsage = 64,
     kExitUnavailable = 69,
     kExitSoftware = 70,
+    kExitTempFail = 75,
 };
 
 static void printLine(FILE *stream, NSString *line) {
@@ -260,6 +261,9 @@ static BOOL validSchedule(NSHSchedule schedule) {
     return ok;
 }
 
+// The daemon reports a range, and a temperature, only while a display that
+// supports Night Shift is attached; a virtual display is not one. Without one
+// this returns NO, and so does kelvin:.
 - (BOOL)rangeMin:(float *)minKelvin max:(float *)maxKelvin {
     NSHRange range = {0};
     BOOL ok = [_blueLight getCCTRange:&range];
@@ -346,13 +350,7 @@ static BOOL parseKelvin(NSString *text, float *kelvin) {
 
 // checkKelvin validates the requested temperature against the range this Mac's
 // daemon reports, which is 2700 K to 6000 K on current releases.
-static NSString *checkKelvin(NightShift *nightShift, float kelvin) {
-    float minKelvin = 0;
-    float maxKelvin = 0;
-    BOOL read = [nightShift rangeMin:&minKelvin max:&maxKelvin];
-    if (!read) {
-        return @"reading the colour temperature range failed";
-    }
+static NSString *checkKelvin(float kelvin, float minKelvin, float maxKelvin) {
     if (kelvin < minKelvin || kelvin > maxKelvin) {
         NSString *message = [NSString stringWithFormat:@"%.0f K is outside this Mac's Night Shift range, %.0f K to %.0f K",
                                                        kelvin, minKelvin, maxKelvin];
@@ -361,14 +359,20 @@ static NSString *checkKelvin(NightShift *nightShift, float kelvin) {
     return nil;
 }
 
-// driftFor lists what differs from Night Shift on all day at kelvin, or
+// waitingForDisplay says why the temperature was neither checked nor set: the
+// first apply after a capable display is attached sets it.
+static NSString *waitingForDisplay(float kelvin) {
+    NSString *message = [NSString
+        stringWithFormat:@"%.0f K waits for a display that supports Night Shift; the display daemon reports no colour temperature without one",
+                         kelvin];
+    return message;
+}
+
+// scheduleDriftFor lists how the mode and schedule differ from all day, or
 // returns an empty array. The forced-on override is not part of it: the
 // daemon drops it after every long display sleep, and hold restores it.
-static NSArray<NSString *> *driftFor(NSDictionary *status, float current, float kelvin) {
+static NSArray<NSString *> *scheduleDriftFor(NSDictionary *status) {
     NSMutableArray<NSString *> *drift = [NSMutableArray array];
-    if (fabsf(current - kelvin) > kKelvinTolerance) {
-        [drift addObject:[NSString stringWithFormat:@"temperature %.0f K, want %.0f K", current, kelvin]];
-    }
     int mode = intFrom(status, kModeKey);
     if (mode != kModeCustom) {
         [drift addObject:[NSString stringWithFormat:@"schedule mode %@, want custom", modeName(mode)]];
@@ -393,14 +397,17 @@ static int commandStatus(NightShift *nightShift) {
     float maxKelvin = 0;
     BOOL readRange = [nightShift rangeMin:&minKelvin max:&maxKelvin];
     NSString *kelvinText = readKelvin ? [NSString stringWithFormat:@"%.0f K", kelvin] : @"unreadable";
-    NSString *rangeText = readRange ? [NSString stringWithFormat:@"%.0f K to %.0f K", minKelvin, maxKelvin] : @"unreadable";
+    NSString *temperatureText = [NSString stringWithFormat:@"%@ (range %.0f K to %.0f K)", kelvinText, minKelvin, maxKelvin];
+    if (!readRange) {
+        temperatureText = @"none: no display that supports Night Shift is attached";
+    }
     NSHSchedule schedule = scheduleFrom(status);
     int mode = intFrom(status, kModeKey);
     int override = intFrom(status, kOverrideKey);
     printLine(stdout, [NSString stringWithFormat:@"supported    %@", nightShift.supported ? @"yes" : @"no"]);
     printLine(stdout, [NSString stringWithFormat:@"available    %@", intFrom(status, kAvailableKey) == 1 ? @"yes" : @"no"]);
     printLine(stdout, [NSString stringWithFormat:@"on now       %@", intFrom(status, kEnabledKey) == 1 ? @"yes" : @"no"]);
-    printLine(stdout, [NSString stringWithFormat:@"temperature  %@ (range %@)", kelvinText, rangeText]);
+    printLine(stdout, [NSString stringWithFormat:@"temperature  %@", temperatureText]);
     printLine(stdout, [NSString stringWithFormat:@"mode         %@", modeName(mode)]);
     printLine(stdout, [NSString stringWithFormat:@"schedule     %@", scheduleString(schedule)]);
     printLine(stdout, [NSString stringWithFormat:@"override     %@", overrideName(override)]);
@@ -412,21 +419,41 @@ static int commandCheck(NightShift *nightShift, float kelvin) {
         printJSON(@"ok", @"this Mac does not support Night Shift");
         return kExitOK;
     }
-    NSString *invalid = checkKelvin(nightShift, kelvin);
-    if (invalid != nil) {
-        printJSON(@"error", invalid);
-        return kExitOK;
+    float minKelvin = 0;
+    float maxKelvin = 0;
+    BOOL haveTemperature = [nightShift rangeMin:&minKelvin max:&maxKelvin];
+    if (haveTemperature) {
+        NSString *invalid = checkKelvin(kelvin, minKelvin, maxKelvin);
+        if (invalid != nil) {
+            printJSON(@"error", invalid);
+            return kExitOK;
+        }
     }
     NSDictionary *status = [nightShift status];
-    float current = 0;
-    BOOL readKelvin = [nightShift kelvin:&current];
-    if (status == nil || !readKelvin) {
+    if (status == nil) {
         printJSON(@"error", @"corebrightnessd returned no Night Shift status");
         return kExitOK;
     }
-    NSArray<NSString *> *drift = driftFor(status, current, kelvin);
+    NSMutableArray<NSString *> *drift = [NSMutableArray array];
+    if (haveTemperature) {
+        float current = 0;
+        BOOL readKelvin = [nightShift kelvin:&current];
+        if (!readKelvin) {
+            printJSON(@"error", @"corebrightnessd reported a colour temperature range but no temperature");
+            return kExitOK;
+        }
+        if (fabsf(current - kelvin) > kKelvinTolerance) {
+            [drift addObject:[NSString stringWithFormat:@"temperature %.0f K, want %.0f K", current, kelvin]];
+        }
+    }
+    NSArray<NSString *> *scheduleDrift = scheduleDriftFor(status);
+    [drift addObjectsFromArray:scheduleDrift];
     if (drift.count > 0) {
         printJSON(@"drift", [drift componentsJoinedByString:@"; "]);
+        return kExitOK;
+    }
+    if (!haveTemperature) {
+        printJSON(@"pending", waitingForDisplay(kelvin));
         return kExitOK;
     }
     NSString *detail = [NSString stringWithFormat:@"on all day at %.0f K", kelvin];
@@ -480,35 +507,49 @@ static BOOL hold(NightShift *nightShift, NSMutableArray<NSString *> *changes, NS
     return YES;
 }
 
-// recordPrevious writes the settings teardown puts back, once: a later apply
-// would record what an earlier one set.
-static BOOL recordPrevious(NightShift *nightShift, NSString *path, NSString **error) {
+// recordPrevious writes the settings teardown puts back, each once, before
+// apply first changes it: a later apply would record what an earlier one set.
+// kelvin is nil while no display that supports Night Shift is attached; apply
+// then leaves the temperature alone, and the first apply that can read it adds
+// it to the record.
+static BOOL recordPrevious(NightShift *nightShift, NSString *path, NSNumber *kelvin, NSString **error) {
+    NSURL *url = [NSURL fileURLWithPath:path];
     NSFileManager *files = [NSFileManager defaultManager];
     BOOL exists = [files fileExistsAtPath:path];
+    NSMutableDictionary *record = nil;
     if (exists) {
-        return YES;
+        NSError *readError = nil;
+        NSDictionary *existing = [NSDictionary dictionaryWithContentsOfURL:url error:&readError];
+        if (existing == nil) {
+            *error = [NSString stringWithFormat:@"reading %@: %@", path, readError.localizedDescription];
+            return NO;
+        }
+        BOOL hasKelvin = existing[kRecordKelvinKey] != nil;
+        if (hasKelvin || kelvin == nil) {
+            return YES;
+        }
+        record = [existing mutableCopy];
+    } else {
+        NSDictionary *status = [nightShift status];
+        if (status == nil) {
+            *error = @"corebrightnessd returned no Night Shift status to record";
+            return NO;
+        }
+        NSString *directory = path.stringByDeletingLastPathComponent;
+        NSError *createError = nil;
+        BOOL created = [files createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:&createError];
+        if (!created) {
+            *error = [NSString stringWithFormat:@"creating %@: %@", directory, createError.localizedDescription];
+            return NO;
+        }
+        NSHSchedule schedule = scheduleFrom(status);
+        record = [NSMutableDictionary dictionary];
+        record[kModeKey] = @(intFrom(status, kModeKey));
+        record[kScheduleKey] = scheduleDictionary(schedule);
     }
-    NSDictionary *status = [nightShift status];
-    float kelvin = 0;
-    BOOL readKelvin = [nightShift kelvin:&kelvin];
-    if (status == nil || !readKelvin) {
-        *error = @"corebrightnessd returned no Night Shift status to record";
-        return NO;
+    if (kelvin != nil) {
+        record[kRecordKelvinKey] = kelvin;
     }
-    NSString *directory = path.stringByDeletingLastPathComponent;
-    NSError *createError = nil;
-    BOOL created = [files createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:&createError];
-    if (!created) {
-        *error = [NSString stringWithFormat:@"creating %@: %@", directory, createError.localizedDescription];
-        return NO;
-    }
-    NSHSchedule schedule = scheduleFrom(status);
-    NSDictionary *record = @{
-        kRecordKelvinKey : @(kelvin),
-        kModeKey : @(intFrom(status, kModeKey)),
-        kScheduleKey : scheduleDictionary(schedule),
-    };
-    NSURL *url = [NSURL fileURLWithPath:path];
     NSError *writeError = nil;
     BOOL written = [record writeToURL:url error:&writeError];
     if (!written) {
@@ -533,27 +574,34 @@ static int commandApply(NightShift *nightShift, float kelvin, NSString *recordPa
         printLine(stdout, @"this Mac does not support Night Shift; nothing to do");
         return kExitOK;
     }
-    NSString *invalid = checkKelvin(nightShift, kelvin);
-    if (invalid != nil) {
-        printLine(stderr, [NSString stringWithFormat:@"night-shift: %@", invalid]);
-        return kExitUsage;
+    float minKelvin = 0;
+    float maxKelvin = 0;
+    BOOL haveTemperature = [nightShift rangeMin:&minKelvin max:&maxKelvin];
+    float current = 0;
+    NSNumber *currentKelvin = nil;
+    if (haveTemperature) {
+        NSString *invalid = checkKelvin(kelvin, minKelvin, maxKelvin);
+        if (invalid != nil) {
+            printLine(stderr, [NSString stringWithFormat:@"night-shift: %@", invalid]);
+            return kExitUsage;
+        }
+        BOOL readKelvin = [nightShift kelvin:&current];
+        if (!readKelvin) {
+            printLine(stderr, @"night-shift: corebrightnessd reported a colour temperature range but no temperature");
+            return kExitSoftware;
+        }
+        currentKelvin = @(current);
     }
     NSString *error = nil;
     if (recordPath != nil) {
-        BOOL recorded = recordPrevious(nightShift, recordPath, &error);
+        BOOL recorded = recordPrevious(nightShift, recordPath, currentKelvin, &error);
         if (!recorded) {
             printLine(stderr, [NSString stringWithFormat:@"night-shift: %@", error]);
             return kExitSoftware;
         }
     }
     NSMutableArray<NSString *> *changes = [NSMutableArray array];
-    float current = 0;
-    BOOL readKelvin = [nightShift kelvin:&current];
-    if (!readKelvin) {
-        printLine(stderr, @"night-shift: reading the colour temperature failed");
-        return kExitSoftware;
-    }
-    if (fabsf(current - kelvin) > kKelvinTolerance) {
+    if (haveTemperature && fabsf(current - kelvin) > kKelvinTolerance) {
         BOOL set = [nightShift setKelvin:kelvin];
         if (!set) {
             printLine(stderr, [NSString stringWithFormat:@"night-shift: corebrightnessd refused %.0f K", kelvin]);
@@ -566,6 +614,9 @@ static int commandApply(NightShift *nightShift, float kelvin, NSString *recordPa
     if (!held) {
         printLine(stderr, [NSString stringWithFormat:@"night-shift: %@", error]);
         return kExitSoftware;
+    }
+    if (!haveTemperature) {
+        printLine(stdout, waitingForDisplay(kelvin));
     }
     return kExitOK;
 }
@@ -589,7 +640,10 @@ static int commandHold(NightShift *nightShift) {
 
 // restore puts back a recorded temperature, schedule and mode, and drops the
 // override. setMode: clears the override only when the mode changes, so a
-// recorded custom mode is reached through off.
+// recorded custom mode is reached through off. A record has no temperature
+// when no apply could read one, and so none ever set it. A recorded
+// temperature waits for a display that supports Night Shift: restore puts back
+// the rest and exits 75, so the teardown keeps the record and tries again.
 static int commandRestore(NightShift *nightShift, NSString *path) {
     NSURL *url = [NSURL fileURLWithPath:path];
     NSError *readError = nil;
@@ -599,9 +653,11 @@ static int commandRestore(NightShift *nightShift, NSString *path) {
         return kExitFailed;
     }
     NSNumber *kelvinValue = record[kRecordKelvinKey];
+    BOOL hasKelvin = kelvinValue != nil;
+    BOOL validKelvin = !hasKelvin || [kelvinValue isKindOfClass:[NSNumber class]];
     int mode = intFrom(record, kModeKey);
     NSHSchedule schedule = scheduleFrom(record);
-    if (![kelvinValue isKindOfClass:[NSNumber class]] || mode < 0 || !validSchedule(schedule)) {
+    if (!validKelvin || mode < 0 || !validSchedule(schedule)) {
         printLine(stderr, [NSString stringWithFormat:@"night-shift: %@ is not a night-shift record", path]);
         return kExitFailed;
     }
@@ -613,7 +669,14 @@ static int commandRestore(NightShift *nightShift, NSString *path) {
         printLine(stderr, @"night-shift: corebrightnessd returned no Night Shift status");
         return kExitSoftware;
     }
-    BOOL kelvinSet = [nightShift setKelvin:kelvinValue.floatValue];
+    float minKelvin = 0;
+    float maxKelvin = 0;
+    BOOL haveTemperature = [nightShift rangeMin:&minKelvin max:&maxKelvin];
+    BOOL kelvinWaits = hasKelvin && !haveTemperature;
+    BOOL kelvinSet = YES;
+    if (hasKelvin && haveTemperature) {
+        kelvinSet = [nightShift setKelvin:kelvinValue.floatValue];
+    }
     BOOL scheduleSet = [nightShift setSchedule:schedule];
     BOOL modeSet = YES;
     int current = intFrom(status, kModeKey);
@@ -626,8 +689,16 @@ static int commandRestore(NightShift *nightShift, NSString *path) {
         printLine(stderr, @"night-shift: corebrightnessd refused part of the recorded settings");
         return kExitSoftware;
     }
-    printLine(stdout, [NSString stringWithFormat:@"restored %.0f K, schedule %@, mode %@", kelvinValue.floatValue,
-                                                 scheduleString(schedule), modeName(mode)]);
+    NSString *restored = [NSString stringWithFormat:@"schedule %@, mode %@", scheduleString(schedule), modeName(mode)];
+    if (kelvinWaits) {
+        printLine(stderr, [NSString stringWithFormat:@"night-shift: restored %@; the recorded %.0f K waits for a display that supports Night Shift, so %@ stays for the next try",
+                                                     restored, kelvinValue.floatValue, path]);
+        return kExitTempFail;
+    }
+    if (hasKelvin) {
+        restored = [NSString stringWithFormat:@"%.0f K, %@", kelvinValue.floatValue, restored];
+    }
+    printLine(stdout, [NSString stringWithFormat:@"restored %@", restored]);
     return kExitOK;
 }
 

@@ -28,7 +28,10 @@ Each sync's `dotfiles apply` runs the feature's check. When the helper is
 missing, was built from other sources, or the temperature, schedule or mode
 differ, the apply hook builds the helper, sets them, and forces Night Shift on.
 The first apply on a Mac records the settings it found, and turning the
-feature off puts them back.
+feature off puts them back. The temperature can be read and set only while a
+display that supports Night Shift is attached; without one the check reports
+the feature pending and apply leaves the temperature for the first run after
+one is attached (Operations).
 
 ### How the display daemon behaves
 
@@ -75,6 +78,16 @@ classes System Settings uses. What the feature relies on was read from
   The daemon maps 0 to 0.5 onto 6000 K to 4100 K and 0.5 to 1 onto 4100 K to
   2700 K (`getCCTRange:` reports 2700, 6000 and 4100), so 3500 K is strength
   0.714. `setCCT:commit:` stores a temperature; `getCCT:` reads it back.
+- **The temperature needs a display.** `getCCT:` reads the daemon property
+  `BlueLightReductionCCTTargetKey` (`BlueLightReductionCCTTargetValue` in it),
+  and `getCCTRange:` falls back to `BlueLightReductionCCTRange`. While no
+  display that supports Night Shift is attached, the daemon answers neither and
+  both calls return NO, though the status still reads available and the
+  schedule, mode and override still take. Checked on macOS 27.2.1: a Mac mini
+  whose monitor was not attached, so its only display was virtual (vendor
+  `756e6b6e`, `unkn`; product `76697274`, `virt`), answered neither, with the
+  display awake too; a MacBook Pro and a Mac Studio answered 3500 and
+  2700, 4100, 6000.
 
 The preferences live in the root-owned
 `/var/root/Library/Preferences/com.apple.CoreBrightness.plist`, keyed by the
@@ -85,7 +98,7 @@ for the user who asks.
 
 | Setting | Environment | Type | Default | Description |
 | --- | --- | --- | --- | --- |
-| `night_shift.kelvin` | `DOTFILES_NIGHT_SHIFT_KELVIN` | Whole kelvin | `3500` | The temperature Night Shift holds all day. It must fall within the range the Mac's display daemon reports, 2700 K to 6000 K on macOS 27; lower is warmer. Set it per Mac in `machine.toml`, or in a profile |
+| `night_shift.kelvin` | `DOTFILES_NIGHT_SHIFT_KELVIN` | Whole kelvin | `3500` | The temperature Night Shift holds all day. It must fall within the range the Mac's display daemon reports, 2700 K to 6000 K on macOS 27, checked whenever a display that supports Night Shift is attached; lower is warmer. Set it per Mac in `machine.toml`, or in a profile |
 | — | `NIGHT_SHIFT_DIR` | Directory path | `~/.local/libexec/night-shift` | Where `dotfiles-night-shift` builds the helper and keeps its source hash. The LaunchAgent runs the helper from the default path |
 | — | `NIGHT_SHIFT_STATE_DIR` | Directory path | `~/.local/state/night-shift` | Where the first apply records the settings it found (`previous.plist`), for the teardown |
 | — | `NIGHT_SHIFT_CC` | Command | `xcrun clang` | The compiler `dotfiles-night-shift install` runs. Tests point it at a stub that builds a helper which never touches the display daemon |
@@ -126,9 +139,10 @@ dotfiles-night-shift apply           # build if needed, set temperature and sche
 dotfiles-night-shift install         # build the helper when its source or flags changed
 ```
 
-Exit statuses: 0 ok; 1 `check` found something to fix (`--json` exits 0 and
-says so); 64 usage, or a temperature that is not a whole number or is outside
-the Mac's range; 69 no Command Line Tools, no helper, or CoreBrightness
+Exit statuses: 0 ok, or `check` found the temperature waiting for a display
+(pending); 1 `check` found something to fix (`--json` exits 0 and says so); 64
+usage, or a temperature that is not a whole number or is outside the Mac's
+range; 69 no Command Line Tools, no helper, or CoreBrightness
 changed; 70 the build failed or the daemon refused a change.
 
 The helper, `~/.local/libexec/night-shift/night-shift`:
@@ -136,10 +150,10 @@ The helper, `~/.local/libexec/night-shift/night-shift`:
 | Command | Does |
 | --- | --- |
 | `status` | Prints support, availability, whether it is on now, temperature and range, mode, schedule and override |
-| `check --kelvin K` | One feature-check JSON object: `ok`, `drift` (what differs) or `error`. A Mac without Night Shift is `ok`. The override is not checked: the daemon drops it after every long display sleep, and `hold` puts it back |
-| `apply --kelvin K [--record FILE]` | Records the current settings to FILE if it does not exist, sets the temperature, then does what `hold` does. Prints each change |
+| `check --kelvin K` | One feature-check JSON object: `ok`, `drift` (what differs), `pending` (the schedule and mode hold, and the temperature waits for a display that supports Night Shift) or `error`. A Mac without Night Shift is `ok`. The override is not checked: the daemon drops it after every long display sleep, and `hold` puts it back |
+| `apply --kelvin K [--record FILE]` | Records the current mode and schedule to FILE if it does not exist, and the temperature the first time it can read one. Sets the temperature while a display that supports Night Shift is attached, then does what `hold` does. Prints each change, and a line when the temperature waits for a display |
 | `hold` | Sets the all-day schedule and custom mode if they differ, then forces Night Shift on (always, twice) and confirms it. Prints each change with a timestamp, and nothing when nothing changed |
-| `restore FILE` | Puts back a recorded temperature, schedule and mode, and clears the override |
+| `restore FILE` | Puts back a recorded temperature, schedule and mode, and clears the override. A record with no temperature (no apply could read one) puts back the rest. Without a display that supports Night Shift, a recorded temperature cannot go back: it puts back the rest and exits 75, and the teardown keeps the record for the next try |
 
 Hooks: `hooks/check` runs `check --json`, `hooks/apply` runs `apply`, and
 `hooks/teardown` runs the built helper's `restore` with the record, then
@@ -162,9 +176,11 @@ python3 -B -m unittest tests.test_dotfiles.NightShift -v
 ```
 
 They stub the compiler, so no test changes this Mac's Night Shift. One test
-builds the real helper and runs a check with a temperature of 1 K. That check
-stops at the range, so it reads nothing else and changes nothing, but it proves
-the build and the CoreBrightness calls on that macOS release.
+builds the real helper and runs a check with a temperature of 1 K. With a
+display that supports Night Shift that check stops at the range; without one
+there is no range to hold 1 K against, and it reports the temperature pending
+or the schedule's drift. Either way it changes nothing, but it proves the build
+and the CoreBrightness calls on that macOS release.
 
 ## Operations
 
@@ -179,10 +195,17 @@ the build and the CoreBrightness calls on that macOS release.
   1 MiB, as it does every dotfiles LaunchAgent's logs.
 - **Macs without a Night Shift display.** A Mac whose CoreBrightness reports
   no support gets a check of `ok` and nothing else. One that supports it but
-  has no capable display attached (`available no`, as on a headless Mac)
-  stores the temperature and schedule; if the daemon then refuses the
-  forced-on state, `hold` leaves it without an error, and the next run after a
-  display is attached forces it on.
+  has no display that supports Night Shift attached (a virtual display only,
+  or none) reports no temperature. Its check is `pending` (`dotfiles doctor`
+  prints `waiting macos.night-shift: …`) once the schedule and mode hold;
+  apply sets those and forces Night Shift on, and leaves the temperature.
+  The first sync after a capable display is attached (every 4 hours, or
+  `dotfiles apply`) reads the temperature, records it if no earlier apply
+  could, and sets it. If the daemon refuses the forced-on state, `hold` leaves
+  it without an error when the status reads unavailable, and the next run
+  after a display is attached forces it on. A teardown without such a display
+  puts back the schedule and mode and keeps the record until a run that can
+  put back the temperature.
 - **Files.** The helper and its source hash, and one record of the previous
   settings. Nothing else grows.
 - **Turning it off for a while.** The Control Center switch turns Night Shift
@@ -212,6 +235,13 @@ the build and the CoreBrightness calls on that macOS release.
   `~/.local/libexec/night-shift/night-shift hold` by hand. If it still fails, the
   daemon's override handling changed; re-read the behaviour above against the
   release.
+- **`doctor` shows `waiting macos.night-shift: 3500 K waits for a display …`.**
+  No display that supports Night Shift is attached: the monitor is off,
+  unplugged or on another input, and macOS shows a virtual display or none.
+  `dotfiles-night-shift status` prints `temperature  none: …`;
+  `system_profiler SPDisplaysDataType -json` lists the displays, a virtual one
+  with vendor `756e6b6e` and product `76697274`. Attach or wake the monitor;
+  the next sync or `dotfiles apply` sets the temperature.
 - **Check reports `drift` on every sync.** Something else is setting Night
   Shift: another tool, a configuration profile, or someone using System
   Settings. The detail names what differs.

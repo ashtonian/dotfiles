@@ -225,12 +225,15 @@ fails (`dotfiles check` reports it).
   "detail": …}`, with no other fields; `ok` means there is nothing to do. Any
   other exit status, other output, more than 64 KiB, or a run past
   `check.timeout` (10 s) is a problem for the feature.
-- **`pending`** means the state is in place and takes effect after a restart,
-  which the detail names, such as a system setting macOS reads at boot. apply
-  runs no hook for it and lists it as waiting (`dotfiles doctor` prints
-  `waiting <feature>: <detail>`), not as a problem; the check reports `ok` once
-  the restart has happened. `macos.local-network` uses it
-  ([LOCAL-NETWORK.md](LOCAL-NETWORK.md)).
+- **`pending`** means the state is in place as far as this Mac allows now,
+  and the rest waits for an event the detail names: a restart, such as for a
+  system setting macOS reads at boot, or hardware being attached. apply runs no
+  hook for it and lists it as waiting (`dotfiles doctor` prints
+  `waiting <feature>: <detail>`), not as a problem; once the event has
+  happened, the check reports `ok`, or `drift` for the apply hook to finish.
+  `macos.local-network` waits for a restart
+  ([LOCAL-NETWORK.md](LOCAL-NETWORK.md)), `macos.night-shift` for a display
+  that supports Night Shift ([NIGHT-SHIFT.md](NIGHT-SHIFT.md)).
 - **`hooks.apply`** runs while the check reports anything but `ok` or
   `pending`, and the check runs again after it: a result that is neither is a
   problem (`hooks.apply ran, and the check still reports …`). It needs a check, so the engine never

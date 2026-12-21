@@ -6423,14 +6423,17 @@ cat > "$out" <<'HELPER'
 #!/bin/sh
 state=${NIGHT_SHIFT_TEST_STATE:?}
 printf '%s\n' "$*" >> "$state.calls"
+current=$(cat "$state" 2>/dev/null)
 case $1 in
-check) if [ "$(cat "$state" 2>/dev/null)" = "$3" ]; then
+check) if [ "$current" = none ]; then
+           printf '{"state": "pending", "detail": "%s K waits for a display"}\n' "$3"
+       elif [ "$current" = "$3" ]; then
            printf '{"state": "ok", "detail": "on all day at %s K"}\n' "$3"
        else
            printf '{"state": "drift", "detail": "want %s K"}\n' "$3"
        fi ;;
-apply) [ -f "$5" ] || { mkdir -p "$(dirname "$5")"; cat "$state" > "$5" 2>/dev/null || : > "$5"; }
-       printf '%s\n' "$3" > "$state" ;;
+apply) [ -f "$5" ] || { mkdir -p "$(dirname "$5")"; printf '%s\n' "$current" > "$5"; }
+       [ "$current" = none ] || printf '%s\n' "$3" > "$state" ;;
 restore) [ -z "${NIGHT_SHIFT_RESTORE_FAIL:-}" ] || exit 70
        cp "$2" "$state" ;;
 esac
@@ -6486,6 +6489,15 @@ class NightShift(Fixture):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertNotIn('built', p.stdout, 'an unchanged source is not built again')
         self.assertEqual(self.check(), {'state': 'ok', 'detail': 'on all day at 3000 K'})
+
+    def test_a_temperature_waiting_for_a_display_is_pending_not_a_failure(self):
+        self.daemon.write_text('none\n')
+        self.assertEqual(self.night_shift('apply').returncode, 0)
+
+        self.assertEqual(self.check(), {'state': 'pending', 'detail': '3500 K waits for a display'})
+        p = self.night_shift('check')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(p.stdout.split(), ['pending', '3500', 'K', 'waits', 'for', 'a', 'display'])
 
     def test_a_helper_built_from_other_sources_is_drift_until_apply_rebuilds_it(self):
         self.assertEqual(self.night_shift('apply').returncode, 0)
@@ -6551,8 +6563,10 @@ class NightShift(Fixture):
     @unittest.skipUnless(sys.platform == 'darwin', 'Night Shift is macOS only')
     def test_the_real_helper_builds_and_finds_the_display_daemon(self):
         """The real build, and the private CoreBrightness calls it needs on this
-        macOS. Read-only: no Mac takes a temperature of 1 K, so the check stops
-        at the range before it reads or changes anything else."""
+        macOS. Read-only: no Mac takes a temperature of 1 K, so with a display
+        that supports Night Shift the check stops at the range. Without one the
+        daemon reports no range to hold 1 K against, so the check reports the
+        temperature pending, or the schedule's drift, and changes nothing."""
         tools = subprocess.run(['xcode-select', '-p'], capture_output=True, timeout=30)
         if tools.returncode != 0:
             self.skipTest('the Command Line Tools are not installed')
@@ -6563,9 +6577,15 @@ class NightShift(Fixture):
         self.assertEqual(p.returncode, 0, p.stderr)
         result = self.check()
         unsupported = {'state': 'ok', 'detail': 'this Mac does not support Night Shift'}
-        if result != unsupported:
-            self.assertEqual(result['state'], 'error')
+        if result == unsupported:
+            return
+        if result['state'] == 'error':
             self.assertRegex(result['detail'], r"^1 K is outside this Mac's Night Shift range, \d+ K to \d+ K$")
+        elif result['state'] == 'pending':
+            self.assertRegex(result['detail'], r'^1 K waits for a display that supports Night Shift;')
+        else:
+            self.assertEqual(result['state'], 'drift')
+            self.assertRegex(result['detail'], r'^schedule ')
 
 
 class DiskHygiene(Fixture):

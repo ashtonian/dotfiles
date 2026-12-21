@@ -26,8 +26,9 @@
 #                                for teardown to put back (default ~/.local/state/night-shift)
 #   NIGHT_SHIFT_CC               the compiler command (default `xcrun clang`); tests build a stub
 #
-# EXIT STATUS: 0 ok; 1 check found the helper missing or stale, or Night Shift
-# off its settings (check --json exits 0 and says so in its result); 64 usage,
+# EXIT STATUS: 0 ok, or check found the temperature waiting for a display that
+# supports Night Shift (pending); 1 check found the helper missing or stale, or
+# Night Shift off its settings (check --json exits 0 and says so in its result); 64 usage,
 # or a temperature that is not a whole number or is outside this Mac's range;
 # 69 the Command Line Tools are missing, the helper is not built, or this macOS
 # release changed CoreBrightness; 70 the build or the display daemon failed.
@@ -141,7 +142,7 @@ check() {
         return 0
     fi
     printf '%-10s %s\n' "$state" "$detail"
-    [[ $state == ok ]]
+    [[ $state == ok || $state == pending ]]
 }
 
 apply() {
