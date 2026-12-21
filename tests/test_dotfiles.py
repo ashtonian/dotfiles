@@ -3395,7 +3395,8 @@ class SharedEnvironment(Fixture):
         self.assert_order(self.path_of('/bin/zsh', '-l', '-c', 'print -rn -- $PATH'))
 
     def test_native_zsh_with_nomatch_can_source_it(self):
-        # Claude Code prepends CLAUDE_ENV_FILE to commands in sessions still on zsh.
+        # zshenv and zprofile source it under `emulate sh`; anything that sources it
+        # from native zsh gets the user's options, NOMATCH among them.
         self.assert_order(self.path_of('/bin/zsh', '-f', '-c',
                                        'setopt NOMATCH; source "$HOME/.config/shell/env.sh" && print -rn -- $PATH'))
 
