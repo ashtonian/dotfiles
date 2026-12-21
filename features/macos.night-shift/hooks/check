@@ -1,0 +1,3 @@
+#!/bin/sh
+# check.script: whether the helper is built from this checkout, and whether Night Shift is on all day at the set temperature.
+exec "$DOTFILES_DIR/features/macos.night-shift/bin/dotfiles-night-shift" check --json

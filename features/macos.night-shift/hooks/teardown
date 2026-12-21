@@ -1,0 +1,13 @@
+#!/bin/sh
+# hooks.teardown, once the feature's LaunchAgent is gone: put back the Night
+# Shift settings the first apply found, then remove the helper and its record.
+# It runs from apply's state, after the feature and its script may be gone, so
+# it does the work itself with the built helper. A failed restore keeps
+# everything for the next apply to retry.
+set -eu
+dir=${NIGHT_SHIFT_DIR:-$HOME/.local/libexec/night-shift}
+state=${NIGHT_SHIFT_STATE_DIR:-$HOME/.local/state/night-shift}
+if [ -x "$dir/night-shift" ] && [ -f "$state/previous.plist" ]; then
+    "$dir/night-shift" restore "$state/previous.plist"
+fi
+rm -rf -- "$dir" "$state"

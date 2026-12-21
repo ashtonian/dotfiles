@@ -128,6 +128,13 @@ class Fixture(unittest.TestCase):
         file.write_text('#!/bin/sh\n' + code + '\n')
         file.chmod(0o755)
 
+    def stub_night_shift(self):
+        """macos.night-shift builds its helper with this test's compiler, whose
+        helper keeps Night Shift's temperature in a file, never this computer's."""
+        self.cli('night-shift-cc', NIGHT_SHIFT_CC_STUB)
+        self.env.update(NIGHT_SHIFT_CC=str(self.bin / 'night-shift-cc'),
+                        NIGHT_SHIFT_TEST_STATE=str(self.path / 'night-shift-daemon'))
+
     def zsh(self, code, *args, input=None):
         return subprocess.run(['/bin/zsh', '-fc', 'source "$1"; shift; ' + code,
                                'test', str(ROOT / 'lib_sh/funcs.sh'), *args],
@@ -2103,6 +2110,8 @@ class RealFeatures(Fixture):
         # Nor this computer's Spotlight exclusion list, which macos.spotlight's
         # hooks read and change.
         self.env['SPOTLIGHT_EXCLUSIONS_STORE'] = str(self.path / 'spotlight-exclusions.json')
+        # Nor this computer's Night Shift, which macos.night-shift's hooks set.
+        self.stub_night_shift()
         self.stub_claude()
         # Never this computer's root-owned agent configs either: a system
         # root of the test's own, set up as `apply --sudo` leaves a Mac.
@@ -6399,6 +6408,164 @@ class SpotlightExclusions(Fixture):
         with self.assertRaisesRegex(self.tool.ConfigError, r'exclusions\.local: .*file is not a folder'):
             self.configured('/usr/local\n', local=f'{self.path / "file"}\n')
 
+
+
+NIGHT_SHIFT = FEATURES / 'macos.night-shift/bin/dotfiles-night-shift'
+NIGHT_SHIFT_TEARDOWN = FEATURES / 'macos.night-shift/hooks/teardown'
+
+# The Night Shift helper's compiler for tests. It writes a helper that keeps
+# the temperature in $NIGHT_SHIFT_TEST_STATE instead of the display daemon and
+# records each call in $NIGHT_SHIFT_TEST_STATE.calls. NIGHT_SHIFT_CC_FAIL fails
+# the build; NIGHT_SHIFT_RESTORE_FAIL fails the helper's restore.
+NIGHT_SHIFT_CC_STUB = r"""[ -z "${NIGHT_SHIFT_CC_FAIL:-}" ] || { echo "cc: $NIGHT_SHIFT_CC_FAIL" >&2; exit 1; }
+while [ $# -gt 1 ]; do [ "$1" != -o ] || out=$2; shift; done
+cat > "$out" <<'HELPER'
+#!/bin/sh
+state=${NIGHT_SHIFT_TEST_STATE:?}
+printf '%s\n' "$*" >> "$state.calls"
+case $1 in
+check) if [ "$(cat "$state" 2>/dev/null)" = "$3" ]; then
+           printf '{"state": "ok", "detail": "on all day at %s K"}\n' "$3"
+       else
+           printf '{"state": "drift", "detail": "want %s K"}\n' "$3"
+       fi ;;
+apply) [ -f "$5" ] || { mkdir -p "$(dirname "$5")"; cat "$state" > "$5" 2>/dev/null || : > "$5"; }
+       printf '%s\n' "$3" > "$state" ;;
+restore) [ -z "${NIGHT_SHIFT_RESTORE_FAIL:-}" ] || exit 70
+       cp "$2" "$state" ;;
+esac
+HELPER
+chmod +x "$out"
+"""
+
+
+class NightShift(Fixture):
+    """dotfiles-night-shift builds the helper from its own source only and holds
+    the set temperature; the teardown hook puts back what the first apply found."""
+
+    def setUp(self):
+        super().setUp()
+        self.stub_night_shift()
+        self.dir = self.path / 'libexec/night-shift'
+        self.state_dir = self.path / 'state/night-shift'
+        self.record = self.state_dir / 'previous.plist'
+        self.daemon = Path(self.env['NIGHT_SHIFT_TEST_STATE'])
+        self.env.update(DOTFILES_DIR=str(ROOT), NIGHT_SHIFT_DIR=str(self.dir),
+                        NIGHT_SHIFT_STATE_DIR=str(self.state_dir), DOTFILES_NIGHT_SHIFT_KELVIN='3500')
+
+    def night_shift(self, *args):
+        return subprocess.run(['/bin/bash', str(NIGHT_SHIFT), *args], env=self.env,
+                              capture_output=True, text=True, timeout=120)
+
+    def teardown(self):
+        return subprocess.run(['/bin/sh', str(NIGHT_SHIFT_TEARDOWN)], env=self.env,
+                              capture_output=True, text=True, timeout=60)
+
+    def check(self):
+        p = self.night_shift('check', '--json')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        return json.loads(p.stdout)
+
+    def calls(self):
+        calls = Path(f'{self.daemon}.calls')
+        return calls.read_text().splitlines() if calls.exists() else []
+
+    def test_apply_builds_once_and_holds_the_setting(self):
+        self.daemon.write_text('4100\n')
+        self.assertEqual(self.check()['state'], 'missing')
+
+        p = self.night_shift('apply')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f'built      {self.dir / "night-shift"}', p.stdout)
+        self.assertEqual(self.calls()[-1], f'apply --kelvin 3500 --record {self.record}')
+        self.assertEqual(self.check(), {'state': 'ok', 'detail': 'on all day at 3500 K'})
+
+        self.env['DOTFILES_NIGHT_SHIFT_KELVIN'] = '3000'
+        self.assertEqual(self.check()['state'], 'drift')
+        p = self.night_shift('apply')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn('built', p.stdout, 'an unchanged source is not built again')
+        self.assertEqual(self.check(), {'state': 'ok', 'detail': 'on all day at 3000 K'})
+
+    def test_a_helper_built_from_other_sources_is_drift_until_apply_rebuilds_it(self):
+        self.assertEqual(self.night_shift('apply').returncode, 0)
+        (self.dir / 'source.sha256').write_text('0' * 64 + '\n')
+
+        result = self.check()
+        self.assertEqual(result['state'], 'drift')
+        self.assertIn('was built from other sources', result['detail'])
+        p = self.night_shift('apply')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('built', p.stdout)
+        self.assertEqual(self.check()['state'], 'ok')
+
+    def test_a_failed_build_leaves_no_helper(self):
+        self.env['NIGHT_SHIFT_CC_FAIL'] = 'no SDK'
+
+        p = self.night_shift('apply')
+        self.assertEqual(p.returncode, 70)
+        self.assertIn('cc: no SDK', p.stderr)
+        self.assertEqual(list(self.dir.iterdir()), [])
+        self.assertEqual(self.check()['state'], 'missing')
+
+    def test_the_temperature_must_be_set_and_a_whole_number(self):
+        self.assertEqual(self.night_shift('apply').returncode, 0)
+        cases = [
+            ('unset', None, 'DOTFILES_NIGHT_SHIFT_KELVIN is not set'),
+            ('fractional', '3500.5', 'night_shift.kelvin is 3500.5, not a whole number of kelvin'),
+        ]
+        for name, value, message in cases:
+            with self.subTest(name):
+                self.env.pop('DOTFILES_NIGHT_SHIFT_KELVIN', None)
+                if value is not None:
+                    self.env['DOTFILES_NIGHT_SHIFT_KELVIN'] = value
+                result = self.check()
+                self.assertEqual(result['state'], 'error')
+                self.assertIn(message, result['detail'])
+                p = self.night_shift('apply')
+                self.assertEqual(p.returncode, 64)
+                self.assertIn(message, p.stderr)
+
+    def test_teardown_puts_back_what_the_first_apply_found_and_removes_everything(self):
+        self.daemon.write_text('4100\n')
+        self.assertEqual(self.night_shift('apply').returncode, 0)
+        self.assertEqual(self.daemon.read_text(), '3500\n')
+
+        for _ in range(2):
+            p = self.teardown()
+            self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.daemon.read_text(), '4100\n')
+        self.assertFalse(self.dir.exists())
+        self.assertFalse(self.state_dir.exists())
+        self.assertEqual([call for call in self.calls() if call.startswith('restore')], [f'restore {self.record}'])
+
+    def test_a_failed_restore_keeps_the_helper_and_record_for_the_next_try(self):
+        self.assertEqual(self.night_shift('apply').returncode, 0)
+        self.env['NIGHT_SHIFT_RESTORE_FAIL'] = '1'
+
+        p = self.teardown()
+        self.assertNotEqual(p.returncode, 0)
+        self.assertTrue((self.dir / 'night-shift').exists())
+        self.assertTrue(self.record.exists())
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'Night Shift is macOS only')
+    def test_the_real_helper_builds_and_finds_the_display_daemon(self):
+        """The real build, and the private CoreBrightness calls it needs on this
+        macOS. Read-only: no Mac takes a temperature of 1 K, so the check stops
+        at the range before it reads or changes anything else."""
+        tools = subprocess.run(['xcode-select', '-p'], capture_output=True, timeout=30)
+        if tools.returncode != 0:
+            self.skipTest('the Command Line Tools are not installed')
+        del self.env['NIGHT_SHIFT_CC']
+        self.env['DOTFILES_NIGHT_SHIFT_KELVIN'] = '1'
+
+        p = self.night_shift('install')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        result = self.check()
+        unsupported = {'state': 'ok', 'detail': 'this Mac does not support Night Shift'}
+        if result != unsupported:
+            self.assertEqual(result['state'], 'error')
+            self.assertRegex(result['detail'], r"^1 K is outside this Mac's Night Shift range, \d+ K to \d+ K$")
 
 
 class DiskHygiene(Fixture):

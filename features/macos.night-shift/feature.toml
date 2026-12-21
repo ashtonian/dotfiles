@@ -1,0 +1,30 @@
+id = "macos.night-shift"
+description = "Night Shift on all day at one colour temperature, held through the daemon's daily fade (docs/NIGHT-SHIFT.md)"
+category = "macos"
+platforms = ["darwin"]
+
+[provides]
+# On PATH, for `dotfiles-night-shift status` when the screen looks wrong.
+bin = ["bin/dotfiles-night-shift"]
+
+# The job forces Night Shift on at login and before the schedule's fade at
+# 23:57, once the helper is built.
+[[provides.launch_agent]]
+plist = "launchagents/com.ashtonian.night-shift.plist"
+when_exists = ["~/.local/libexec/night-shift/night-shift"]
+
+# Every apply and doctor runs the check. The apply hook builds the helper when
+# it is missing or built from other sources, records the settings it found the
+# first time, then sets the temperature and schedule and forces Night Shift on.
+[hooks]
+apply = "hooks/apply"
+teardown = "hooks/teardown"
+
+[check]
+script = "hooks/check"
+
+[settings."night_shift.kelvin"]
+type = "int"
+default = 3500
+env = "DOTFILES_NIGHT_SHIFT_KELVIN"
+doc = "Colour temperature Night Shift holds all day, in kelvin. It must fall within the range this Mac's display daemon reports (2700 to 6000 on macOS 27); lower is warmer"
