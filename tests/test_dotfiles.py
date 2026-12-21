@@ -3691,6 +3691,82 @@ class DotfilesAgents(Fixture):
                            capture_output=True, text=True, timeout=10)
         self.assertEqual((p.returncode, p.stdout), (0, ''), 'a home without the feature adds nothing')
 
+    def subagent_names(self):
+        """The name each Claude Code subagent file in agents.delegation gives."""
+        names = set()
+        for path in (FEATURES / 'agents.delegation/home/.claude/agents').glob('*.md'):
+            front = path.read_text().split('---\n', 2)[1]
+            fields = dict(line.split(': ', 1) for line in front.strip().splitlines())
+            names.add(fields['name'])
+        return names
+
+    def installed_gate(self):
+        """The managed PreToolUse hook entry, after install."""
+        if not shutil.which('jq'):
+            self.skipTest('jq required by the subagent gate')
+        self.agents('install')
+        [entry] = json.loads(self.claude.read_text())['hooks']['PreToolUse']
+        return entry
+
+    def run_gate(self, command, stdin, shell='/bin/sh', path=None):
+        env = {'HOME': str(self.path), 'PATH': path or os.environ['PATH']}
+        return subprocess.run([shell, '-c', command], input=stdin, env=env, capture_output=True, text=True,
+                              timeout=10)
+
+    def test_claude_sessions_offer_and_run_only_the_delegation_subagents(self):
+        entry = self.installed_gate()
+        claude = json.loads(self.claude.read_text())
+        self.assertIs(claude['disableWorkflows'], True, 'a workflow starts agents of its own')
+        subagents = self.subagent_names()
+        self.assertEqual(subagents, {'scout', 'reader'})
+        for rule in claude['permissions']['deny']:
+            match = re.fullmatch(r'Agent\((.+)\)', rule)
+            self.assertIsNotNone(match, rule)
+            self.assertNotIn(match.group(1), subagents)
+        self.assertEqual(entry['matcher'], '*', "a forked skill's agent works without the Agent tool")
+        [hook] = entry['hooks']
+        self.assertEqual((hook['type'], hook['timeout']), ('command', 10))
+        # The main session's own calls carry no agent_type.
+        allowed = [{'tool_name': 'Bash', 'tool_input': {'command': 'ls'}}]
+        for name in sorted(subagents):
+            allowed.append({'tool_name': 'Agent', 'tool_input': {'subagent_type': name, 'prompt': 'x'}})
+            allowed.append({'agent_type': name, 'tool_name': 'Bash', 'tool_input': {'command': 'ls'}})
+        refused = [
+            {'tool_name': 'Agent', 'tool_input': {'subagent_type': 'Explore', 'prompt': 'x'}},
+            {'tool_name': 'Agent', 'tool_input': {'prompt': 'x'}},
+            {'tool_name': 'Agent', 'tool_input': {'subagent_type': 'fork', 'prompt': 'x'}},
+            {'tool_name': 'Agent', 'tool_input': {'subagent_type': 'reader', 'prompt': 'x', 'isolation': 'worktree'}},
+            {'tool_name': 'Agent', 'tool_input': {'subagent_type': 'scout', 'prompt': 'x', 'isolation': 'remote'}},
+            # A skill with `context: fork` works as general-purpose; a plugin's agent under its own name.
+            {'agent_type': 'general-purpose', 'tool_name': 'Bash', 'tool_input': {'command': 'ls'}},
+            {'agent_type': 'plugin:writer', 'tool_name': 'Edit', 'tool_input': {}},
+        ]
+        for shell in ('/bin/sh', '/bin/bash', '/bin/zsh'):
+            for call in allowed:
+                with self.subTest(shell=shell, allowed=call):
+                    p = self.run_gate(hook['command'], json.dumps(call), shell)
+                    self.assertEqual((p.returncode, p.stdout, p.stderr), (0, '', ''))
+            for call in refused:
+                with self.subTest(shell=shell, refused=call):
+                    p = self.run_gate(hook['command'], json.dumps(call), shell)
+                    self.assertEqual((p.returncode, p.stderr), (0, ''))
+                    decision = json.loads(p.stdout)['hookSpecificOutput']
+                    self.assertEqual((decision['hookEventName'], decision['permissionDecision']),
+                                     ('PreToolUse', 'deny'))
+                    for name in subagents:
+                        self.assertIn(name, decision['permissionDecisionReason'])
+
+    def test_the_subagent_gate_fails_closed(self):
+        [hook] = self.installed_gate()['hooks']
+        call = json.dumps({'tool_name': 'Bash', 'tool_input': {'command': 'ls'}})
+        empty = self.path / 'empty'
+        empty.mkdir()
+        p = self.run_gate(hook['command'], call, path=str(empty))
+        self.assertEqual(p.returncode, 2, 'without jq, exit 2 refuses the call')
+        self.assertIn('jq', p.stderr)
+        p = self.run_gate(hook['command'], 'not json')
+        self.assertEqual(p.returncode, 2, 'input it cannot read is refused')
+
     def test_check_reports_an_edited_config(self):
         self.agents('install')
         with self.codex.open('a') as f:

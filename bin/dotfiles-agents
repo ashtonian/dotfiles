@@ -2,7 +2,8 @@
 #===============================================================================
 # dotfiles-agents - system configs that make Claude Code and Codex use bash,
 #                   keep Claude Code's attribution out of commits and PRs, give
-#                   every session the delegation policy, and give Codex a
+#                   every session the delegation policy, limit Claude Code's
+#                   subagents to scout and reader, and give Codex a
 #                   repository's CLAUDE.md when it has no AGENTS.md
 #===============================================================================
 #
@@ -23,6 +24,14 @@
 # settings outrank user and project settings, a CLAUDE.md rule cannot override
 # their attribution, `env` merges per variable, and Claude Code never writes
 # the file itself.
+# The same file makes scout and reader (feature agents.delegation) the only
+# background workers a Claude Code session can start. Claude Code has no
+# setting that allows some agent types and refuses the rest, and in bypass mode
+# an allow rule decides nothing, so a PreToolUse hook refuses an Agent call for
+# any other type, a call that names none, a fork and any isolation, and refuses
+# every tool call an agent of any other type makes, however it started. Deny
+# rules take the built-in types out of the Agent tool's listing, and
+# disableWorkflows removes the Workflow tool, which starts agents of its own.
 # Codex: it always runs the passwd login shell, with no setting to change it.
 # Its system config layer turns shell snapshots off and marks every command
 # shell with AGENT_SHELL; ~/.zshenv then hands the command to bash. Hooks in
@@ -67,10 +76,15 @@ die() {
     exit "$1"
 }
 
+# json_escape <text>: the text as the inside of a JSON string literal.
+json_escape() {
+    local text=${1//\\/\\\\}
+    printf '%s' "${text//\"/\\\"}"
+}
+
 # json_result <state> <detail>: one feature check result (manifest.Check).
 json_result() {
-    local detail=${2//\\/\\\\}
-    printf '{"state": "%s", "detail": "%s"}\n' "$1" "${detail//\"/\\\"}"
+    printf '{"state": "%s", "detail": "%s"}\n' "$1" "$(json_escape "$2")"
 }
 
 # A bash new enough for model-written commands. macOS's /bin/bash is 3.2.
@@ -90,12 +104,58 @@ agent_bash() {
 # session context in each; a home without the policy adds nothing.
 policy_hook='cat ~/.config/agent-delegation/policy.md 2>/dev/null || true'
 
+# The subagent types a Claude Code session may start: the two agents.delegation
+# defines, both read-only.
+allowed_agents=(scout reader)
+
+# Claude Code's built-in agent types and its fork (2.1.353). Each deny rule takes
+# one out of the Agent tool's listing, which every request carries, so the model
+# is offered scout and reader alone. The gate refuses what this list misses,
+# such as a plugin's agent or a newer built-in.
+builtin_agents=(general-purpose Explore Plan claude claude-code-guide statusline-setup web-fetch fork)
+
+# deny_rules: an Agent(<type>) deny rule for each built-in type, one JSON string
+# per line.
+deny_rules() {
+    local agent separator=""
+    for agent in "${builtin_agents[@]}"; do
+        printf '%s      "Agent(%s)"' "$separator" "$agent"
+        separator=$',\n'
+    done
+}
+
+# subagent_gate: the PreToolUse hook command for every tool. Its jq filter
+# prints a denial for two kinds of call, and nothing for the rest, which lets
+# them run:
+#   - an Agent call that would start a type outside allowed_agents, names no
+#     type (Claude Code's general-purpose agent), forks, or asks for isolation
+#     (a worktree, or a remote cloud agent);
+#   - any call made by an agent of another type (agent_type), however it
+#     started. A skill with `context: fork` starts its agent without the Agent
+#     tool, so only this refuses its work.
+# It fails closed: when jq is missing or the input is not JSON, exit 2 refuses
+# the call with jq's error.
+subagent_gate() {
+    local list why filter
+    printf -v list '%s, ' "${allowed_agents[@]}"
+    why="Claude Code here lets only these subagents work, without isolation: ${list%, } (managed settings from ~/.dotfiles/bin/dotfiles-agents). Do this work in the main session."
+    # shellcheck disable=SC2016 # jq's variables, not the shell's
+    filter='select((.agent_type != null and (.agent_type | IN($ARGS.positional[]) | not)) or (.tool_name == "Agent" and ((.tool_input.subagent_type | IN($ARGS.positional[]) | not) or .tool_input.isolation != null))) | {hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $why}}'
+    printf "jq -c --arg why '%s' '%s' --args %s || exit 2" "$why" "$filter" "${allowed_agents[*]}"
+}
+
 render_claude() {
     cat <<EOF
 {
   "attribution": false,
   "env": {
     "CLAUDE_CODE_SHELL": "$1"
+  },
+  "disableWorkflows": true,
+  "permissions": {
+    "deny": [
+$(deny_rules)
+    ]
   },
   "hooks": {
     "SessionStart": [
@@ -104,6 +164,18 @@ render_claude() {
           {
             "type": "command",
             "command": "$policy_hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$(json_escape "$(subagent_gate)")",
             "timeout": 10
           }
         ]

@@ -115,7 +115,7 @@ and `ocweb` connect. The running server uses the port it received at startup.
 | Access | Claude | Codex |
 | -------- | -------- | ------- |
 | `read` | `--restricted --tools Read,Glob,Grep --allowedTools Read,Glob,Grep --permission-mode dontAsk --strict-mcp-config --mcp-config '{"mcpServers":{}}'` | `sandbox_mode="read-only"` |
-| `write` | `--dangerously-skip-permissions --permission-mode bypassPermissions` (as `claudemore`; subagents allowed) | `sandbox_mode="workspace-write"`, network on |
+| `write` | `--dangerously-skip-permissions --permission-mode bypassPermissions` (as `claudemore`; only `scout` and `reader` subagents, by the managed settings) | `sandbox_mode="workspace-write"`, network on |
 
 Claude read jobs expose only file reading and search tools. Restricted mode
 ignores user, project and local settings, and the empty strict MCP configuration
