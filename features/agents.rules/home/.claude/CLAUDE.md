@@ -30,17 +30,15 @@
 
 Every call re-reads the whole conversation, so a long one costs more than the work it carries. None of this lowers the quality bar below.
 
-- **A subagent takes one unit of work, then stops.** A unit is one fix, one PR or one round of review changes. At the end it writes a handoff (state, decisions, files, checks run and their results, what is open) and finishes. The next unit goes to a fresh subagent with a written brief.
-- **A subagent reports what is outside its brief instead of fixing it**, with the evidence and the fix it recommends, unless the problem blocks the brief. Inside the brief, *Do the real fix* holds in full.
+- **Hand reading to `scout` and `reader`; everything else stays in this session.** They are the only subagents either harness starts, both read-only, and the delegation policy says what goes to them.
 - **Long output goes to a file.** Redirect builds, test suites and logs, print the result and the failing lines, and read more of the file only when you need it.
 
 ## Check long-running work every 10 minutes, for up to an hour
 
 - **Anything that can run past a few minutes gets checked at least every 10 minutes** — gates, test and Linux-leg runs, benches, container rigs, image pulls, CI runs, deploys, lock queues, background commands and subagents. Never fire-and-forget, and never sit idle waiting for a completion notification.
 - Run it in the background, and set a 10-minute tick beside it (e.g. a background `sleep 600`, or a Monitor). On each tick, read its progress — log tail, lock holder/queue, container state, CI status — and give the user a one-line status. Act as soon as it goes wrong: a hang, an error in the log, no progress since the last tick.
-- **A subagent doesn't tick.** It starts one background command that returns when the job finishes, fails or stalls (no new output and no CPU progress for 10 minutes), and does nothing until it does. In Claude Code a subagent's prompt cache lasts 5 minutes, so each tick pays for its whole context again. The session that started it keeps the ticks.
 - A queued job counts too: check what is ahead of it and whether that holder is still making progress.
-- **Subagents and forks you are waiting on: never let 30 minutes pass without checking each one.** A hung agent never sends its completion notice, so waiting for it is how a session stalls. Check how recently its output file changed, following the symlink (`stat -L -f %m <file>` on macOS; without `-L` you read the link's own time), not its contents, or message it for a one-line status. If it has not moved since the last check, ask what it is blocked on; if it stays stuck, stop it and take the work back.
+- **Subagents you are waiting on: never let 30 minutes pass without checking each one.** A hung agent never sends its completion notice, so waiting for it is how a session stalls. Check how recently its output file changed, following the symlink (`stat -L -f %m <file>` on macOS; without `-L` you read the link's own time), not its contents, or message it for a one-line status. If it has not moved since the last check, ask what it is blocked on; if it stays stuck, stop it and take the work back.
 - **Stop polling after an hour.** Each wait gets at most six ticks: an hour of checking the same CI run, deploy, queue or subagent. If it is still running then, tell the user its state, what it is waiting on and how to check it, and end the ticks. Resume only when the user asks or the work reports back. Every tick costs tokens, and an open-ended loop across many parallel waits can spend a week's budget in an afternoon.
 
 ## Analyze the profiles — never hand-wave a performance conclusion
@@ -199,7 +197,7 @@ Before drafting anything for a project I don't own (an issue, a PR title and des
 ## Working copies — one gitstead replica per agent
 
 - **Work only in your own copy.** A session in a gitstead workspace runs in a replica of its own, under its lease: `gitstead ws where` prints the workspace and your agent. Edit, build, commit and push there. Never clone, add a worktree or check out a branch beside it in the workspace's folder, and never change another replica.
-- **A second copy is a claim.** When the work needs another independent copy, such as a subagent that edits code or a parallel branch, `gitstead ws claim --label <what>` prints the path of a replica that starts fresh at the base on its own branch and is held until your session ends. Take its work in (`git fetch <path> <branch>`, then merge or cherry-pick, or push its branch), then run `gitstead ws release <path>`. In Claude Code, an Agent call with `isolation: "worktree"` claims one through the worktree hook; release it the same way once you have its work, since Claude Code doesn't when the subagent ends. Read-only subagents need no copy.
+- **A second copy is a claim.** When the work needs another independent copy, such as a parallel branch, `gitstead ws claim --label <what>` prints the path of a replica that starts fresh at the base on its own branch and is held until your session ends. Take its work in (`git fetch <path> <branch>`, then merge or cherry-pick, or push its branch), then run `gitstead ws release <path>`. `scout` and `reader` only read, and need no copy.
 - **At the ceiling, stop.** A claim past the workspace's `max_agents` fails and names what holds each replica. Release the claims you are done with, or tell me; never work around it with a clone.
 - **No replica, no edits in the workspace.** When `gitstead ws where` names a workspace but no agent, you are in its own folder with no replica and cannot claim one: tell me, and don't clone there. A replica with unfinished work that no session holds is its last agent's; leave it alone.
 

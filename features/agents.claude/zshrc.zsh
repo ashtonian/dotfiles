@@ -142,9 +142,9 @@ print(mx)
   # about 1.6K tokens on every request. A launch that will run one opts in.
   local -a denied=(--disallowedTools ScheduleWakeup)
   [[ ${CLAUDE_WAKEUPS:-0} != 1 ]] || denied=()
-  # In a gitstead run, Claude Code's worktrees (a subagent's isolation,
-  # --worktree) are replicas claimed from gitstead: counted against the
-  # workspace's max_agents, and released when the run ends.
+  # In a gitstead run, Claude Code's --worktree is a replica claimed from
+  # gitstead: counted against the workspace's max_agents, and released when the
+  # run ends. The managed settings refuse a subagent's isolation.
   local -a worktrees=()
   if [[ -n ${GITSTEAD_RUN-} ]]; then
     worktrees=(--settings '{"hooks":{"WorktreeCreate":[{"hooks":[{"type":"command","command":"gitstead ws claim --hook claude-worktree-create"}]}],"WorktreeRemove":[{"hooks":[{"type":"command","command":"gitstead ws release --hook claude-worktree-remove"}]}]}}')

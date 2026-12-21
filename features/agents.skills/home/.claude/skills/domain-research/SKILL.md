@@ -72,7 +72,7 @@ Rank evidence by source:
 - Read the primary text, not a summary of it. Record each definition
   verbatim with its section number, the document's identifier, version and
   date, its normative status, and the URL.
-- Fetching subagents may read independent sources in parallel. Ask them for
+- `reader` subagents may read independent sources in parallel. Ask them for
   verbatim quotes with section numbers, version and date. Their reports are
   leads: open the cited passage yourself for every definition, normative
   requirement and equivalence the document relies on. Deriving the
@@ -239,7 +239,7 @@ thinner one.
 - The limitations are stated: unread normative text, inaccessible sources,
   languages not covered, the as-of date.
 
-A long document's citation check may fan out one fetching subagent per
+A long document's citation check may fan out one `reader` per
 source, each asked to quote the cited section. Re-read every discrepancy
 yourself before changing the document.
 
