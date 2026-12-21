@@ -672,9 +672,8 @@ spawn with `agent type is currently not available`. An edit to a role reaches
 `~/.codex/agents/` at the next `dotfiles apply`, which sync runs.
 
 `~/.config/agent-delegation/policy.md` says what the session hands them and what
-it keeps on its own model, that their reports are leads to check, not facts, and
-that in Codex a subagent that writes code gets one unit of work and a brief of
-its own; Claude Code starts no such subagent (below).
+it keeps for itself, how to brief them, and that their reports are leads to
+check, not facts. They are the only subagents either harness can start (below).
 A `SessionStart` hook in each harness's managed settings, installed by
 `dotfiles apply --sudo` (see [Agent shells](#agent-shells)), prints it
 into the context of every top-level session, whichever way it starts: the
@@ -725,7 +724,21 @@ mode an allow rule decides nothing, so the same managed file
 
 A skill that fans out to other agent types gets the gate's refusal for those
 calls, and a subagent's `isolation: "worktree"` no longer claims a gitstead
-replica (`claude --worktree` still does). Codex sessions are unchanged.
+replica (`claude --worktree` still does).
+
+Codex gets the same limit from `/etc/codex/config.toml`, where hooks are
+managed: they run without a trust prompt and a user config cannot turn them
+off. A `PreToolUse` hook on every tool runs a `jq` filter that refuses a
+`spawn_agent` call for any role but `scout` and `reader`, one that names no role
+(the `default` role), and any `fork_turns` but `"none"`: the default, `"all"`,
+hands the child the parent's whole history. Codex 0.179 names the tool
+`collaborationspawn_agent`, while its documentation says `spawn_agent` and a
+matcher must name a tool whole, so the hook matches every tool and the filter
+picks the spawn out by the end of its name. A Codex hook's input does not say
+which agent made a call, so the gate cannot refuse a subagent's own work the way
+Claude Code's does. It needs no such check: `spawn_agent` is the only way a
+Codex session starts an agent, and a spawned agent cannot spawn another
+(`agents.max_depth`, default 1). The gate fails closed the same way.
 
 `claude-subagent-economics [--days N] [--projects DIR]` (default 30 days,
 `~/.claude/projects`) prices the recent `scout`, `reader`, Explore and
@@ -837,8 +850,8 @@ Claude Code and Codex run model-written commands in bash, not zsh. Two
 root-owned system configs set that up, one per feature: `agents.claude.bash`
 and `agents.codex.bash`, which the dev profile enables. They stay owned by
 root on purpose: they turn attribution off, register the delegation hook and
-limit Claude Code's subagents, so an agent running as the user cannot rewrite
-them.
+limit each harness's subagents to `scout` and `reader`, so an agent running as
+the user cannot rewrite them.
 
 ```sh
 dotfiles apply --sudo   # install or update both files; sudo asks for your password
@@ -858,7 +871,7 @@ hand.
 | File | Effect |
 | ---- | ------ |
 | `/Library/Application Support/ClaudeCode/managed-settings.d/50-dotfiles.json` (`/etc/claude-code/...` on Linux) | Sets `CLAUDE_CODE_SHELL` to Homebrew bash, and `"attribution": false`, which hides Claude Code's commit trailer, PR line and session link (Claude Code 2.1.281 or later). Managed settings outrank user and project settings, a CLAUDE.md rule cannot override their attribution, and `env` merges per variable. Its `SessionStart` hook prints the delegation policy, and its `PreToolUse` gate, `Agent(<type>)` deny rules and `disableWorkflows` leave `scout` and `reader` the only subagents that can work (see [Subagents and the delegation policy](#subagents-and-the-delegation-policy)); managed hooks and deny rules run beside the user's own, and `disableAllHooks` outside managed settings cannot turn them off |
-| `/etc/codex/config.toml` | Codex's system config layer: turns shell snapshots off and sets `AGENT_SHELL` in every command shell. Codex always starts the passwd login shell (`zsh -lc <command>`), and `~/.zshenv` hands a marked command to bash. It also names the Dracula theme, registers the delegation policy's managed `SessionStart` hook, sets `project_doc_max_bytes = 65536` and sets `project_doc_fallback_filenames = ["CLAUDE.md"]` so a repository without an AGENTS.md gives Codex its CLAUDE.md (see Agent rules, above) |
+| `/etc/codex/config.toml` | Codex's system config layer: turns shell snapshots off and sets `AGENT_SHELL` in every command shell. Codex always starts the passwd login shell (`zsh -lc <command>`), and `~/.zshenv` hands a marked command to bash. It also names the Dracula theme, registers the delegation policy's managed `SessionStart` hook and the `PreToolUse` gate that lets `spawn_agent` start only `scout` and `reader` (see Subagents and the delegation policy, above), sets `project_doc_max_bytes = 65536` and sets `project_doc_fallback_filenames = ["CLAUDE.md"]` so a repository without an AGENTS.md gives Codex its CLAUDE.md (see Agent rules, above) |
 
 `dotfiles-agents` never overwrites a file it did not write (exit 73), and
 `~/.codex/config.toml` can still override any Codex key for one user (hooks

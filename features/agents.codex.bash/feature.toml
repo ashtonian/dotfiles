@@ -1,5 +1,5 @@
 id = "agents.codex.bash"
-description = "Codex's system config: bash for agent commands, the delegation policy as a managed hook, CLAUDE.md as project instructions where a repository has no AGENTS.md, and the Dracula colors Claude Code has (README: Agent shells)"
+description = "Codex's system config: bash for agent commands, the delegation policy as a managed hook, scout and reader as the only roles spawn_agent starts, CLAUDE.md as project instructions where a repository has no AGENTS.md, and the Dracula colors Claude Code has (README: Agent shells)"
 category = "agents"
 platforms = ["darwin", "linux"]
 # No requires: agents.codex is the macOS launchers and service, and Codex on
