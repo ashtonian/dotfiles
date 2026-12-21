@@ -42,8 +42,9 @@ func (c checkResult) String() string {
 // hook records h's teardown hook and runs its check. While the check reports
 // anything but ok or pending, the apply hook runs and the check runs again to
 // confirm it; a sudo hook outside `apply --sudo` is reported instead. Pending,
-// before or after the hook, waits for the restart its detail names. A hook or
-// check that fails is a problem for the owner, never the end of the run.
+// before or after the hook, waits for the event its detail names, such as a
+// restart. A hook or check that fails is a problem for the owner, never the
+// end of the run.
 func (r *runner) hook(h plan.Hook) error {
 	if h.Teardown != "" {
 		script, err := os.ReadFile(h.Teardown)

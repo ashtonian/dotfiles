@@ -102,8 +102,8 @@ type Problem struct {
 // until a path it needs exists, its reload or removal while that would stop
 // the job in the middle of a run, a link held while a path that owns its
 // place exists (link_unless_exists), putting back an app setting while its
-// app is not available, or a feature whose check reports it pending until a
-// restart.
+// app is not available, or a feature whose check reports it pending until the
+// event its detail names, such as a restart.
 type Waiting struct {
 	Subject string // the LaunchAgent's label, the link's path, the app setting's <store>:<key>, or the feature's id
 	Reason  string

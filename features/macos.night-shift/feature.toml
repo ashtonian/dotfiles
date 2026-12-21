@@ -15,7 +15,9 @@ when_exists = ["~/.local/libexec/night-shift/night-shift"]
 
 # Every apply and doctor runs the check. The apply hook builds the helper when
 # it is missing or built from other sources, records the settings it found the
-# first time, then sets the temperature and schedule and forces Night Shift on.
+# first time, then sets the schedule, the temperature while a display that
+# supports Night Shift is attached, and forces Night Shift on. Without such a
+# display the check reports pending (docs/NIGHT-SHIFT.md, Operations).
 [hooks]
 apply = "hooks/apply"
 teardown = "hooks/teardown"
