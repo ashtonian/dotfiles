@@ -354,7 +354,7 @@ disable = ["tool.colorls"]
 "paths.playwright_browsers" = "~/Library/Caches/ms-playwright"
 
 [prefs]
-"muxy:terminal.font_size" = 13.0   # instead of tool.muxy's shared 14.0
+"muxy:terminal.font_size" = 14.0   # instead of tool.muxy's shared 16.0
 ```
 
 | Table | Keys | Overrides | Checked |
