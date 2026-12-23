@@ -17,25 +17,31 @@
 #   - <dir>/bin/<tool> must be a Mach-O program inside <dir>, not a link;
 #   - every Mach-O file under <dir> must carry a Developer ID Application
 #     signature with a notarization ticket, signed by the team TEAMS lists for
-#     <tool> when it lists one.
-# The flag is then removed from exactly the files and directories that carried
-# it before the check, never through a link, and only when none of them was
-# replaced or changed while the check ran. A release with nothing flagged is
-# left alone. A command-line program cannot carry a stapled ticket, so the check
-# goes online.
+#     <tool>. A tool TEAMS does not list is refused: without a team, any
+#     notarized Developer ID program would pass.
+# The flag is then removed from what was checked and carried it before the
+# check: those programs and the directories that hold them. It is never removed
+# through a link, and only when no flagged entry was replaced or changed while
+# the check ran. A flagged file of another kind keeps its flag, which costs
+# nothing: macOS assesses programs, not the data they read. A release with no
+# flagged program is left alone, unchecked. A command-line program cannot carry
+# a stapled ticket, so the check goes online.
 #
 # Callers: bin/stable-exec on its private copy of a release, bin/codex-update
 # on the installed codex cask (docs/OPERATIONS.md, Codex service).
 #
-# EXIT STATUS: 0 cleared, or nothing flagged; 64 (EX_USAGE) usage; 77
+# EXIT STATUS: 0 cleared, or no program flagged; 64 (EX_USAGE) usage, or TEAMS
+# lists no team for <tool>; 77
 # (EX_NOPERM) a file failed the check, and nothing was cleared; 75
 # (EX_TEMPFAIL) a flagged entry changed during the check, and nothing was
 # cleared; 1 the flag could not be removed.
 set -euo pipefail
 
-# The Developer ID team each tool's publisher signs with.
+# The Developer ID team each tool's publisher signs with: the TeamIdentifier
+# `codesign -dv` prints for a release of the tool.
 typeset -rA TEAMS=(
-	codex 2DC432GLL2 # OpenAI OpCo, LLC
+	codex 2DC432GLL2    # OpenAI OpCo, LLC
+	opencode 5NZ4Q7NXJ4 # Anomaly Innovations, Inc.
 )
 
 if (( $# != 2 )) || [[ -z $1 || ! -d $2 ]]; then
@@ -45,10 +51,33 @@ fi
 tool=$1
 dir=${2:A}
 team=${TEAMS[$tool]:-}
+if [[ -z $team ]]; then
+	print -u2 "unquarantine: no signing team is listed for $tool; add its publisher's Developer ID team to TEAMS in ${0:A}"
+	exit 64
+fi
+
+is_macho() {
+	local magic
+	magic=$(od -An -tx1 -N4 $1 2>/dev/null) || return 1
+	case ${magic// /} in
+		# thin 64- and 32-bit, either byte order; fat and fat64 (mach-o/fat.h)
+		cffaedfe|cefaedfe|feedfacf|feedface|cafebabe|bebafeca|cafebabf|bfbafeca) return 0 ;;
+		*) return 1 ;;
+	esac
+}
 
 # Listed once, before the check: a file that appears later is not cleared.
 flagged=(${(0)"$(find $dir \( -type f -o -type d \) -xattrname com.apple.quarantine -print0)"})
-(( ${#flagged} )) || exit 0
+# Gatekeeper asks about a flagged program. With none there is nothing to
+# clear, and no reason to check the release online on every call.
+pending=0
+for entry in $flagged; do
+	if [[ -f $entry && ! -L $entry ]] && is_macho $entry; then
+		pending=1
+		break
+	fi
+done
+(( pending )) || exit 0
 
 # identities ENTRY...: each entry's device, inode, size and change time, to the
 # nanosecond, a line each. An entry replaced, rewritten or flagged again gets
@@ -62,23 +91,13 @@ changed() {
 }
 before=$(identities $flagged 2>/dev/null) || changed
 
-is_macho() {
-	local magic
-	magic=$(od -An -tx1 -N4 $1 2>/dev/null) || return 1
-	case ${magic// /} in
-		# thin 64- and 32-bit, either byte order; fat and fat64 (mach-o/fat.h)
-		cffaedfe|cefaedfe|feedfacf|feedface|cafebabe|bebafeca|cafebabf|bfbafeca) return 0 ;;
-		*) return 1 ;;
-	esac
-}
-
 # --check-notarization only makes codesign look the ticket up online; the
 # `notarized` clause is what fails a program without one. The two certificate
 # fields mark Apple's Developer ID intermediate and a Developer ID Application
 # leaf, as in such a program's designated requirement.
 requirement='anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists'
 requirement+=' and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and notarized'
-[[ -z $team ]] || requirement+=" and certificate leaf[subject.OU] = \"$team\""
+requirement+=" and certificate leaf[subject.OU] = \"$team\""
 
 # Resolving every link in the path must leave it unchanged: a program reached
 # through one would run outside the files checked below.
@@ -87,12 +106,21 @@ if [[ ${program:A} != $program ]] || ! is_macho $program; then
 	print -u2 "unquarantine: bin/$tool in $dir is not a program; leaving the release quarantined"
 	exit 77
 fi
+# checked: each program that passed, and every directory from it up to <dir>.
+checked=()
 for file in $dir/**/*(.ND); do
 	is_macho $file || continue
 	if ! codesign --verify --strict --check-notarization -R=$requirement $file; then
-		print -u2 "unquarantine: ${file#$dir/} in $dir is not a notarized Developer ID program${team:+ of team $team}; leaving the release quarantined"
+		print -u2 "unquarantine: ${file#$dir/} in $dir is not a notarized Developer ID program of team $team; leaving the release quarantined"
 		exit 77
 	fi
+	checked+=($file)
+	holder=${file:h}
+	while true; do
+		checked+=($holder)
+		[[ $holder != $dir && $holder != / ]] || break
+		holder=${holder:h}
+	done
 done
 
 # The check takes seconds, online. An entry replaced meanwhile (a reinstall of
@@ -100,18 +128,30 @@ done
 after=$(identities $flagged 2>/dev/null) || changed
 [[ $after == $before ]] || changed
 
+# Only what was checked loses its flag.
+clear=()
+for entry in $flagged; do
+	# (Ie): the index of the element that is exactly this entry, or 0.
+	if (( ${checked[(Ie)$entry]} )); then
+		clear+=($entry)
+	fi
+done
+kept=$(( ${#flagged} - ${#clear} ))
+
 # Removing an attribute takes the owner's write permission, lent and taken back.
 locked=()
-for entry in $flagged; do
+for entry in $clear; do
 	[[ -w $entry ]] || locked+=($entry)
 done
 (( ! ${#locked} )) || print -rN -- $locked | xargs -0 chmod u+w
 rc=0
 # -s: a file replaced by a link since the listing loses nothing through it.
-print -rN -- $flagged | xargs -0 xattr -s -d com.apple.quarantine || rc=$?
+print -rN -- $clear | xargs -0 xattr -s -d com.apple.quarantine || rc=$?
 (( ! ${#locked} )) || print -rN -- $locked | xargs -0 chmod u-w
 if (( rc != 0 )); then
 	print -u2 "unquarantine: removing the quarantine flag in $dir failed"
 	exit 1
 fi
-print -u2 "unquarantine: cleared the quarantine flag from ${#flagged} entries of $dir${team:+ (team $team)}"
+report="unquarantine: cleared the quarantine flag from ${#clear} entries of $dir (team $team)"
+(( ! kept )) || report+="; not programs, so still flagged: $kept"
+print -u2 -r -- $report
