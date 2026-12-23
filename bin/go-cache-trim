@@ -9,7 +9,9 @@
 #
 # Caches: `go env GOCACHE`, then each directory in the colon-separated
 # GO_EXTRA_BUILD_CACHES (setting paths.go_extra_build_caches), such as one a
-# checkout's mise.toml points GOCACHE at. Each is trimmed in two steps:
+# checkout's mise.toml points GOCACHE at. A cache named through a symbolic
+# link, as one moved to another volume is, is trimmed like any other, and two
+# names for one directory trim it once. Each is trimmed in two steps:
 #
 #   1. entries no build has used for GO_CACHE_TRIM_HOURS (24)
 #   2. while the cache is still over GO_CACHE_TRIM_MAX_GIB (400), the least
@@ -82,8 +84,9 @@ trim() {
     # Entries live in the 256 two-hex-digit directories; README, trim.txt and
     # the fuzz corpus beside them are left alone. An entry Go's own trim
     # removes mid-listing is skipped, and a listing cut short can only lead to
-    # deleting less.
-    find "$cache" -mindepth 2 -maxdepth 2 -path "$cache/[0-9a-f][0-9a-f]/*" -type f \
+    # deleting less. -H: a cache named through a link is listed where it is;
+    # without it find lists nothing under the link.
+    find -H "$cache" -mindepth 2 -maxdepth 2 -path "$cache/[0-9a-f][0-9a-f]/*" -type f \
         -exec sh -c 'stat -f "%m %b %N" "$@" 2>/dev/null' go-cache-trim {} + >"$work/listing" || true
     LC_ALL=C sort -n -k1,1 "$work/listing" >"$work/by-mtime"
 
@@ -139,7 +142,18 @@ trim() {
 }
 
 status=0
+trimmed=$'\n'
 while IFS= read -r cache <&3; do
+    if [[ -d $cache ]]; then
+        # Two names for one directory, as a cache and the link to it are.
+        if ! physical=$(cd "$cache" && pwd -P); then
+            echo "go-cache-trim: cannot enter $cache" >&2
+            status=1
+            continue
+        fi
+        [[ $trimmed != *$'\n'"$physical"$'\n'* ]] || continue
+        trimmed+=$physical$'\n'
+    fi
     trim "$cache" || status=1
 done 3< <({ echo "$gocache"; tr ':' '\n' <<<"${GO_EXTRA_BUILD_CACHES:-}"; } | sed 's#/*$##' | awk 'NF && !seen[$0]++')
 exit $status

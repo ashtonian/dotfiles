@@ -3829,7 +3829,8 @@ else:
         self.assertTrue((self.home / '.config/otel-agent/config.yaml').is_symlink(), 'beside the collector config')
         env = (self.home / '.config/dotfiles/generated/env.sh').read_text()
         for name, value in (('HOST_METRICS_NODE_EXPORTER_PORT', 9100), ('HOST_METRICS_MACMON_PORT', 9101),
-                            ('HOST_METRICS_SMART_INTERVAL', 300), ('HOST_METRICS_SMARTCTL_TIMEOUT', 60)):
+                            ('HOST_METRICS_SMART_INTERVAL', 300), ('HOST_METRICS_SMARTCTL_TIMEOUT', 60),
+                            ('HOST_METRICS_SMARTCTL_KILL_AFTER', 5)):
             self.assertIn(f"{name}='{value}'; export {name}", env)
         self.assertTrue((self.home / '.local/state/host-metrics/targets').is_dir(), 'the apply hook made it')
         labels = ('com.ashtonian.node-exporter', 'com.ashtonian.macmon', 'com.ashtonian.host-metrics')
@@ -7120,7 +7121,7 @@ class HostMetrics(Fixture):
         self.fake.mkdir()
         self.env.update(HOME=str(self.home), FAKE=str(self.fake), HOST_METRICS_NODE_EXPORTER_PORT='9100',
                         HOST_METRICS_MACMON_PORT='9101', HOST_METRICS_SMART_INTERVAL='300',
-                        HOST_METRICS_SMARTCTL_TIMEOUT='60')
+                        HOST_METRICS_SMARTCTL_TIMEOUT='60', HOST_METRICS_SMARTCTL_KILL_AFTER='5')
         self.env.pop('HOST_METRICS_STATE', None)
         for name in ('node_exporter', 'macmon'):
             self.cli(name, 'printf "%s\\n" "$0" "$@"')
@@ -7132,6 +7133,9 @@ class HostMetrics(Fixture):
         self.cli('smartctl', 'printf "%s\\n" "$*" >> "$FAKE/smartctl-calls"\n'
                  'for last; do :; done; disk=${last#/dev/}\n'
                  '[ ! -f "$FAKE/hang-$disk" ] || sleep 30\n'
+                 # A read that ignores TERM, as one inside a system call does: the
+                 # same process, so its ID tells whether it was ended.
+                 '[ ! -f "$FAKE/deaf-$disk" ] || { echo $$ > "$FAKE/deaf-$disk.pid"; trap "" TERM; exec sleep 300; }\n'
                  'cat "$FAKE/smart-$disk.json"; exit "$(cat "$FAKE/smart-$disk.exit")"')
         self.disks()
 
@@ -7397,6 +7401,54 @@ class HostMetrics(Fixture):
         p = self.run_metrics('collect')
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(self.dotfiles_samples()[3:], ['dotfiles_launch_agent_last_exit_status{label="com.example.fine"} 0'])
+
+    def test_a_smartctl_read_that_ignores_term_is_killed(self):
+        apple, status = self.drive('apple-ssd-ap0512z')
+        self.disks(('disk0', 500277792768, apple, status), ('disk4', 1, apple, status))
+        (self.fake / 'deaf-disk4').touch()
+        self.env.update(HOST_METRICS_SMARTCTL_TIMEOUT='1', HOST_METRICS_SMARTCTL_KILL_AFTER='1')
+        p = self.run_metrics('collect')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        reader = int((self.fake / 'deaf-disk4.pid').read_text())
+        with self.assertRaises(ProcessLookupError, msg='the read was left running'):
+            os.kill(reader, 0)
+        lines = self.textfile_lines('smart.prom')
+        self.assertEqual(self.samples(lines, 'disk4'), ['smartctl_device_smartctl_exit_status{device="disk4"} 2'])
+        self.assertIn('smartctl_device_percentage_used{device="disk0"} 7', lines, 'the other disk is still read')
+        self.assertIn('smartctl did not finish reading disk4 within 1s', p.stderr)
+        self.assertFalse((self.state / 'smartctl.disk4.pid').exists(), 'KILL ended it: nothing is left to track')
+
+    def test_a_disk_whose_earlier_read_could_not_be_ended_gets_no_second_one(self):
+        """A read stuck in the kernel outlives KILL. collect records it, and
+        starts no other for that disk while it lives."""
+        apple, status = self.drive('apple-ssd-ap0512z')
+        self.disks(('disk0', 500277792768, apple, status), ('disk4', 1, apple, status))
+        (self.fake / 'hang-disk4').touch()
+        stuck = subprocess.Popen([str(self.bin / 'smartctl'), '/dev/disk4'], env=self.env,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(stuck.wait)
+        self.addCleanup(stuck.kill)
+        self.state.mkdir(parents=True, exist_ok=True)
+        record = self.state / 'smartctl.disk4.pid'
+        record.write_text(f'{stuck.pid}\n')
+        p = self.run_metrics('collect')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f'an earlier smartctl (pid {stuck.pid}) is still reading disk4 and cannot be ended', p.stderr)
+        # The stuck read is a call of its own, with the device alone.
+        calls = (self.fake / 'smartctl-calls').read_text()
+        self.assertIn('--log=error /dev/disk0', calls)
+        self.assertNotIn('--log=error /dev/disk4', calls)
+        self.assertEqual(self.samples(self.textfile_lines('smart.prom'), 'disk4'),
+                         ['smartctl_device_smartctl_exit_status{device="disk4"} 2'])
+        # The read returns at last: the next reading of the disk is a normal one.
+        stuck.kill()
+        stuck.wait()
+        (self.fake / 'hang-disk4').unlink()
+        (self.textfile / 'smart.prom').unlink()
+        p = self.run_metrics('collect')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse(record.exists())
+        self.assertIn('smartctl_device_percentage_used{device="disk4"} 7', self.textfile_lines('smart.prom'))
 
     def test_smart_waits_for_its_interval(self):
         apple, status = self.drive('apple-ssd-ap0512z')
@@ -8004,6 +8056,25 @@ class GoCacheTrim(Fixture):
         self.assertTrue((self.cache / 'README').exists())
         self.assertIn('deleted 3 entries', p.stdout)
         self.assertIn('listed 1 unused for 24 h and 2 least recently used', p.stdout)
+
+    def test_a_cache_reached_through_a_link_is_trimmed_where_it_is(self):
+        """disk-hygiene moves a cache to another volume and leaves a link."""
+        moved = self.make_cache('volume/go-build')
+        size = self.entry(moved, 'unused', 30)
+        for name, hours in (('lru', 5), ('recent', 1)):
+            self.entry(moved, name, hours)
+        link = self.home / 'go-build'
+        link.symlink_to(moved)
+        # The same directory under both names, and once more with a slash.
+        self.env.update(FAKE_GOCACHE=str(link), GO_EXTRA_BUILD_CACHES=f'{moved}:{link}/')
+        self.cap(size + 4096)
+        p = self.run_trim()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.entries(moved), ['recent'])
+        self.assertTrue(link.is_symlink(), 'the link stays')
+        self.assertEqual(p.stdout.count('\n'), 1, 'one directory, trimmed once: ' + p.stdout)
+        self.assertIn('deleted 2 entries', p.stdout)
+        self.assertIn(f'from {link}: listed 1 unused for 24 h and 1 least recently used', p.stdout)
 
     def test_keeps_entries_used_in_the_last_two_hours_over_the_cap(self):
         size = self.entry(self.cache, 'older', 3)

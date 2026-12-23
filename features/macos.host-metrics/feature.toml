@@ -47,6 +47,12 @@ default = 60
 env = "HOST_METRICS_SMARTCTL_TIMEOUT"
 doc = "Seconds one disk's smartctl read may take (1 to 300) before it is ended and the disk reported as not answering (exit status 2)"
 
+[settings."host_metrics.smartctl_kill_after"]
+type = "int"
+default = 5
+env = "HOST_METRICS_SMARTCTL_KILL_AFTER"
+doc = "Seconds a smartctl read past its timeout gets to end on TERM before it is ended with KILL (1 to 60), and as long again before collect stops waiting for one KILL did not end"
+
 # A port setting changed: restart the exporter on the new port.
 [hooks]
 apply = "hooks/apply"
