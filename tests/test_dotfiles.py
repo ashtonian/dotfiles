@@ -6630,11 +6630,18 @@ class OtelAgent(Fixture):
         # dotfiles apply loads the collector's LaunchAgent once this Mac is enrolled.
         self.engine_calls = self.stub_engine(loads=['com.ashtonian.otel-agent'])
         self.target = f'gui/{os.getuid()}/com.ashtonian.otel-agent'
-        # Downloads fail unless a test serves an archive; every URL is recorded.
+        # Downloads fail unless a test serves an archive; every call is recorded.
+        # The collector's health check answers while self.healthy exists.
+        self.healthy = self.path / 'collector-healthy'
+        self.env['OTEL_TEST_HEALTHY'] = str(self.healthy)
         self.cli('curl', 'printf "%s\\n" "$*" >> "$OTEL_TEST_CURL"\n'
-                 'out=; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done\n'
+                 'out=; url=; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; url=$1; shift; done\n'
+                 'case $url in http://127.0.0.1:13134/) [ -e "$OTEL_TEST_HEALTHY" ]; exit ;; esac\n'
                  '[ -n "${OTEL_TEST_ARCHIVE:-}" ] && [ -n "$out" ] && cp "$OTEL_TEST_ARCHIVE" "$out" && exit 0\n'
                  'exit 7')
+        # launchd starts the job again on kickstart: $OTEL_TEST_RESTART stands in for it.
+        self.cli('launchctl', LAUNCHCTL_STUB +
+                 '\nif [ "$1" = kickstart ] && [ -n "${OTEL_TEST_RESTART:-}" ]; then eval "$OTEL_TEST_RESTART"; fi')
 
     def run_agent(self, *args, input=None):
         return subprocess.run(['/bin/zsh', '-f', str(self.SCRIPT), *args],
@@ -6645,6 +6652,13 @@ class OtelAgent(Fixture):
         if suffix == '.curl':
             return self.curl_audit.read_text().splitlines() if self.curl_audit.exists() else []
         return self.launchctl_calls()
+
+    def restart_starts(self, serving):
+        """What a kickstart leads to: launchd runs serve again, and the
+        collector it starts answers its health check, or exits and does not."""
+        serve = f'/bin/zsh -f {shlex.quote(str(self.SCRIPT))} serve >/dev/null'
+        health = f'touch {shlex.quote(str(self.healthy))}' if serving else f'rm -f {shlex.quote(str(self.healthy))}'
+        self.env['OTEL_TEST_RESTART'] = f'{serve}; {health}'
 
     def install_collector(self, directory=None):
         """A stand-in collector that prints what serve handed it."""
@@ -6735,6 +6749,32 @@ class OtelAgent(Fixture):
         self.assertEqual(p.returncode, 69)
         self.assertIn('downloading https://github.com/', p.stderr)
 
+    def test_a_download_that_never_answers_ends_within_its_limit(self):
+        """The real curl, with the limits the script gives it, against a
+        server that accepts the connection and never answers."""
+        import socket
+        silent = socket.socket()
+        self.addCleanup(silent.close)
+        silent.bind(('127.0.0.1', 0))
+        silent.listen()
+        self.cli('curl', 'args=()\nfor arg in "$@"; do\n'
+                 f'  case $arg in https://*) arg=http://127.0.0.1:{silent.getsockname()[1]}/release ;; esac\n'
+                 '  args+=("$arg")\ndone\nexec /usr/bin/curl "${args[@]}"')
+        self.env.update(OTEL_AGENT_CONNECT_TIMEOUT='1', OTEL_AGENT_DOWNLOAD_TIMEOUT='1')
+        p = self.run_agent('install')
+        self.assertEqual(p.returncode, 69, p.stderr)
+        self.assertIn('downloading https://github.com/', p.stderr)
+        self.assertFalse(self.libexec.exists(), 'nothing was installed')
+
+    def test_limits_that_are_not_whole_seconds_are_refused(self):
+        for name, value in (('OTEL_AGENT_CONNECT_TIMEOUT', '0'), ('OTEL_AGENT_DOWNLOAD_TIMEOUT', 'soon'),
+                            ('OTEL_AGENT_HEALTH_TIMEOUT', '-1'), ('OTEL_AGENT_HEALTH_TIMEOUT', '1.5')):
+            with self.subTest(name=name, value=value):
+                p = subprocess.run(['/bin/zsh', '-f', str(self.SCRIPT), 'check'], cwd=self.path,
+                                   env=dict(self.env, **{name: value}), capture_output=True, text=True, timeout=30)
+                self.assertEqual(p.returncode, 78)
+                self.assertIn(f"otel-agent: {name} is '{value}', not a whole number of seconds", p.stderr)
+
     def test_an_architecture_without_a_pinned_release_is_refused(self):
         self.cli('uname', 'echo ppc')
         p = self.run_agent('install')
@@ -6744,7 +6784,7 @@ class OtelAgent(Fixture):
 
     def test_install_keeps_only_the_pinned_release(self):
         self.install_collector()
-        self.install_collector('0.163.1')
+        self.install_collector(f'0.163.1_{self.PLATFORM}')
         other = 'darwin_amd64' if self.PLATFORM == 'darwin_arm64' else 'darwin_arm64'
         self.install_collector(f'{self.VERSION}_{other}')
         p = self.run_agent('install')
@@ -6753,6 +6793,25 @@ class OtelAgent(Fixture):
         self.assertIn('otel-agent enroll HOST', p.stdout)
         self.assertEqual(self.engine_calls(), [], 'the LaunchAgent waits for enrollment')
         self.assertNotIn('kickstart', ' '.join(self.calls()))
+
+    def test_install_removes_only_the_releases_it_made(self):
+        """OTEL_AGENT_LIBEXEC can name a directory that holds other things."""
+        shared = self.path / 'shared libexec'
+        self.env['OTEL_AGENT_LIBEXEC'] = str(shared)
+        self.libexec = shared
+        self.install_collector()
+        self.install_collector(f'0.163.1_{self.PLATFORM}')
+        strays = ('another-tool', '0.163.1', f'0.163.1_{self.PLATFORM}.bak', 'v0.163.1_darwin_arm64', '1.2.3_linux_amd64')
+        for name in strays:
+            (shared / name).mkdir()
+            (shared / name / 'data').write_text('not a collector release\n')
+        (shared / 'notes.txt').write_text('a file\n')
+        p = self.run_agent('install')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(sorted(entry.name for entry in shared.iterdir()),
+                         sorted([f'{self.VERSION}_{self.PLATFORM}', 'notes.txt', *strays]))
+        for name in strays:
+            self.assertEqual((shared / name / 'data').read_text(), 'not a collector release\n')
 
     def test_configure_stores_gateway_host_and_token_privately_and_starts_the_agent(self):
         self.install_collector()
@@ -6854,6 +6913,8 @@ class OtelAgent(Fixture):
         self.enroll()
         self.assertEqual(self.run_agent('serve').returncode, 0)
         self.loaded('com.ashtonian.otel-agent', running=True)
+        self.healthy.touch()
+        self.restart_starts(serving=True)
         p = self.run_agent('converge')
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual([call for call in self.calls() if not call.startswith('print ')], [])
@@ -6875,6 +6936,40 @@ class OtelAgent(Fixture):
         fragment.unlink()
         self.assertEqual(self.run_agent('converge').returncode, 0)
         self.assertEqual(restarts(), 3)
+
+    def test_converge_restarts_a_collector_that_is_not_serving(self):
+        """serve stamps what it starts from before the collector runs, so the
+        stamp also matches a collector that exits on its configuration."""
+        self.install_collector()
+        self.enroll()
+        self.assertEqual(self.run_agent('serve').returncode, 0)
+        self.loaded('com.ashtonian.otel-agent', running=True)
+        self.restart_starts(serving=True)
+        p = self.run_agent('converge')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.calls().count(f'kickstart -k {self.target}'), 1, 'the stamp matched, and nothing answered')
+        self.assertIn('restarted the collector', p.stdout)
+        p = self.run_agent('converge')
+        self.assertEqual((p.returncode, p.stdout), (0, ''), p.stderr)
+        self.assertEqual(self.calls().count(f'kickstart -k {self.target}'), 1, 'serving now: left alone')
+
+    def test_converge_fails_when_the_restarted_collector_does_not_serve(self):
+        self.install_collector()
+        self.enroll()
+        self.assertEqual(self.run_agent('serve').returncode, 0)
+        self.loaded('com.ashtonian.otel-agent', running=True)
+        self.env['OTEL_AGENT_HEALTH_TIMEOUT'] = '0'
+        for name, serving in (('the collector exits on its configuration', False), ('serve never starts it', None)):
+            with self.subTest(name):
+                if serving is None:
+                    self.env.pop('OTEL_TEST_RESTART', None)
+                else:
+                    self.restart_starts(serving=serving)
+                p = self.run_agent('converge')
+                self.assertEqual(p.returncode, 70, p.stdout + p.stderr)
+                self.assertIn(f'restarted the collector on otelcol-contrib {self.VERSION}, and after 0s it does not '
+                              'answer at http://127.0.0.1:13134/', p.stderr)
+                self.assertNotIn('restarted the collector', p.stdout)
 
     def test_converge_reports_a_collector_apply_did_not_load(self):
         self.install_collector()

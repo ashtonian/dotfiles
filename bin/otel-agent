@@ -26,6 +26,18 @@
 # and log events to the gateway, queueing on disk while it is unreachable. Other
 # features add pipelines as fragments in conf.d beside the config, such as
 # macos.host-metrics's hardware metrics. See docs/AGENT-TELEMETRY.md.
+#
+# ENVIRONMENT (whole seconds, each at least 1 unless it says otherwise):
+#   OTEL_AGENT_CONNECT_TIMEOUT   how long a release download may take to connect (15)
+#   OTEL_AGENT_DOWNLOAD_TIMEOUT  how long one attempt at the download may take; no
+#                                attempt starts once this long has passed since the first (600)
+#   OTEL_AGENT_HEALTH_TIMEOUT    how long converge waits for a collector it restarted
+#                                to answer its health check; 0 checks once (30)
+#
+# EXIT STATUS: 0 ok; 64 usage; 65 a release's checksum or a token is wrong; 69 a
+# download, kubectl or a pinned release is unavailable; 70 the collector does
+# not run here, or does not serve after converge restarted it; 78 not enrolled,
+# not configured, not loaded, or a setting above is not a number.
 set -euo pipefail
 
 # One pinned release of the contrib distribution (for file_storage) and the
@@ -56,11 +68,18 @@ agent=com.ashtonian.otel-agent
 receiver=http://127.0.0.1:4318
 health_url=http://127.0.0.1:13134/
 metrics_url=http://127.0.0.1:8889/metrics
+connect_timeout=${OTEL_AGENT_CONNECT_TIMEOUT:-15}
+download_timeout=${OTEL_AGENT_DOWNLOAD_TIMEOUT:-600}
+health_timeout=${OTEL_AGENT_HEALTH_TIMEOUT:-30}
 
 die() { # die <exit status> <message>
 	print -u2 -r -- "otel-agent: $2"
 	exit $1
 }
+
+[[ $connect_timeout == <1-> ]] || die 78 "OTEL_AGENT_CONNECT_TIMEOUT is '$connect_timeout', not a whole number of seconds, at least 1"
+[[ $download_timeout == <1-> ]] || die 78 "OTEL_AGENT_DOWNLOAD_TIMEOUT is '$download_timeout', not a whole number of seconds, at least 1"
+[[ $health_timeout == <0-> ]] || die 78 "OTEL_AGENT_HEALTH_TIMEOUT is '$health_timeout', not a whole number of seconds"
 
 source ${bin_dir:h}/lib_sh/launch-agent.sh
 
@@ -96,7 +115,8 @@ config_problem() {
 
 # install_release downloads the pinned collector into a versioned directory and
 # removes other versions. A fixed path per version keeps macOS's Local Network
-# grant tied to one binary.
+# grant tied to one binary. The download is bounded: run from the LaunchAgent's
+# serve, a connection that stalls would otherwise hold the job for good.
 install_release() {
 	if [[ ! -x $otelcol ]]; then
 		[[ -n ${OTELCOL_SHA256[$platform]:-} ]] || die 69 "no otelcol-contrib release is pinned for $(uname -m)"
@@ -104,7 +124,9 @@ install_release() {
 		local tmp
 		tmp=$(mktemp -d)
 		trap "rm -rf '$tmp'" EXIT
-		curl -fsSL --retry 3 -o $tmp/otelcol.tar.gz $url || die 69 "downloading $url failed"
+		curl -fsSL --connect-timeout $connect_timeout --max-time $download_timeout \
+			--retry 3 --retry-max-time $download_timeout -o $tmp/otelcol.tar.gz $url \
+			|| die 69 "downloading $url failed"
 		local sum
 		sum=$(shasum -a 256 $tmp/otelcol.tar.gz)
 		sum=${sum%% *}
@@ -120,8 +142,10 @@ install_release() {
 		mv $tmp/otelcol-contrib $otelcol.partial.$$
 		mv $otelcol.partial.$$ $otelcol
 	fi
+	# Only what this script made: <version>_<platform>. OTEL_AGENT_LIBEXEC can
+	# name a directory that holds other things, which stay.
 	local dir
-	for dir in $libexec/*(N/); do
+	for dir in $libexec/<->.<->.<->_darwin_(arm64|amd64)(N/); do
 		[[ $dir == ${otelcol:h} ]] || rm -rf $dir
 	done
 }
@@ -145,6 +169,17 @@ fingerprint() {
 
 agent_loaded() {
 	launchctl print gui/$UID/$agent >/dev/null 2>&1
+}
+
+# collector_serving: the collector answers its health check.
+collector_serving() {
+	curl -fsS -m 2 $health_url >/dev/null 2>&1
+}
+
+# started_and_serving: a serve that began after the stamp was removed has
+# written it again, and its collector answers.
+started_and_serving() {
+	[[ -s $state/serving ]] && collector_serving
 }
 
 # start_agent restarts the collector on what is configured now. Enrolling
@@ -216,6 +251,9 @@ cmd_enroll() {
 
 # cmd_converge brings an enrolled Mac to what the checkout pins. sync.sh runs it
 # after every apply; a Mac that never enrolled runs no collector and is skipped.
+# serve writes its stamp before the collector starts, so a matching stamp alone
+# also describes a collector that exits on its configuration and is started
+# again: converge is done only once the collector answers.
 cmd_converge() {
 	[[ -e $home/endpoint ]] || return 0
 	local problem
@@ -224,10 +262,20 @@ cmd_converge() {
 	install_release
 	# sync.sh converges right after dotfiles apply, which loads the agent.
 	agent_loaded || die 78 "$agent is not loaded: dotfiles apply loads it while the agents.otel-agent feature is on; see dotfiles doctor"
-	if [[ -s $state/serving && $(<$state/serving) == $(fingerprint) ]]; then
+	if [[ -s $state/serving && $(<$state/serving) == $(fingerprint) ]] && collector_serving; then
 		return 0
 	fi
+	# Without the stamp, only the serve this restart begins counts below.
+	rm -f $state/serving
 	launchctl kickstart -k gui/$UID/$agent
+	local waited=0
+	until started_and_serving; do
+		if (( waited >= health_timeout )); then
+			die 70 "restarted the collector on otelcol-contrib $OTELCOL_VERSION, and after ${health_timeout}s it does not answer at $health_url; see otel-agent status and ~/Library/Logs/otel-agent/collector.stderr.log"
+		fi
+		sleep 1
+		waited=$(( waited + 1 ))
+	done
 	print "otel-agent: restarted the collector on otelcol-contrib $OTELCOL_VERSION"
 }
 
@@ -284,7 +332,7 @@ cmd_status() {
 	local problem
 	problem=$(config_problem)
 	[[ -z $problem ]] || print "problem:   $problem"
-	if curl -fsS -m 2 $health_url >/dev/null 2>&1; then print "health:    ok"; else print "health:    unreachable"; fi
+	if collector_serving; then print "health:    ok"; else print "health:    unreachable"; fi
 	local metrics
 	metrics=$(curl -fsS -m 2 $metrics_url 2>/dev/null) || return 0
 	# Totals since the collector started, summed over exporters; each
