@@ -55,6 +55,10 @@ func TestLoadFeaturesRejects(t *testing.T) {
 		{"a path leaving the feature", "a", "id = \"a\"\n[provides]\nlink = [\"../../etc\"]\n", "leaves the feature directory"},
 		{"an absolute path", "a", "id = \"a\"\n[provides]\nbin = [\"/usr/bin/x\"]\n", "must be relative"},
 		{"a package name with a quote", "a", "id = \"a\"\n[provides]\nbrew = [\"x\\\"; system(1)\"]\n", "characters a package name cannot"},
+		{"an App Store name the Brewfile would run", "a", "id = \"a\"\n[provides]\nmas = [{ name = \"Notes #{system('id')}\", id = 1 }]\n", "holds #{, which the Brewfile would run as Ruby"},
+		{"an App Store name that reads a Ruby global", "a", "id = \"a\"\n[provides]\nmas = [{ name = \"Notes #$0\", id = 1 }]\n", "holds #$, which the Brewfile would run as Ruby"},
+		{"an App Store name with a quote", "a", "id = \"a\"\n[provides]\nmas = [{ name = 'Notes\"', id = 1 }]\n", "cannot hold a quote"},
+		{"an App Store entry without an id", "a", "id = \"a\"\n[provides]\nmas = [{ name = \"Notes\" }]\n", "need a name and a positive id"},
 		{"a generated link leaving the home", "a", "id = \"a\"\n[provides]\nlink_generated = { \"../x\" = \"AGENTS.md\" }\n", "leaves the feature directory"},
 		{"a generated link naming a path", "a", "id = \"a\"\n[provides]\nlink_generated = { \".tool/AGENTS.md\" = \"../AGENTS.md\" }\n", "must name a generated output"},
 		{"agent rules outside the feature", "a", "id = \"a\"\n[provides]\nagent_rules = \"/etc/rules.md\"\n", "must be relative"},
@@ -91,6 +95,14 @@ func TestLoadFeaturesRejects(t *testing.T) {
 			assert.Contains(t, err.Error(), tt.want)
 		})
 	}
+}
+
+func TestAnAppStoreNameMayHoldAHash(t *testing.T) {
+	root := t.TempDir()
+	writeFeature(t, root, "a", "id = \"a\"\n[provides]\nmas = [{ name = \"Sharp # Notes\", id = 7 }]\n")
+	features, err := LoadFeatures(Root{Dir: root})
+	require.NoError(t, err)
+	assert.Equal(t, []MasApp{{Name: "Sharp # Notes", ID: 7}}, features["a"].Provides.Mas)
 }
 
 func TestLoadFeaturesReadsLaunchAgents(t *testing.T) {
@@ -146,7 +158,7 @@ func TestLoadFeaturesRejectsASettingDeclaredTwice(t *testing.T) {
 
 func TestLoadMachine(t *testing.T) {
 	_, err := LoadMachine(filepath.Join(t.TempDir(), "machine.toml"))
-	assert.ErrorIs(t, err, ErrNoMachine, "a missing manifest is never an empty machine")
+	require.ErrorIs(t, err, ErrNoMachine, "a missing manifest is never an empty machine")
 
 	path := filepath.Join(t.TempDir(), "machine.toml")
 	require.NoError(t, os.WriteFile(path, []byte(`profiles = ["base", "dev"]

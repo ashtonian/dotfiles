@@ -7,10 +7,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ashtonian/dotfiles/internal/inventory"
 	"github.com/ashtonian/dotfiles/internal/manifest"
 	"github.com/ashtonian/dotfiles/internal/plan"
 	"github.com/ashtonian/dotfiles/internal/resolve"
@@ -35,6 +37,9 @@ type machine struct {
 	// sudo runs as `apply --sudo`, with stdin as the hooks' terminal.
 	sudo  bool
 	stdin io.Reader
+	// grace is how long a script that ran out of time gets to end; the
+	// default when zero.
+	grace time.Duration
 }
 
 func newMachine(t *testing.T) *machine {
@@ -91,18 +96,41 @@ func (m *machine) plan() *plan.Plan {
 	mach.Features.Disable = m.disable
 	res, err := resolve.Resolve(features, nil, mach, m.goos)
 	require.NoError(m.t, err)
-	p, err := plan.Build(features, res.Runnable(features), res.Values(), res.PrefLayers, plan.Env{Home: m.home, GeneratedDir: m.generated, GOOS: m.goos})
+	selection := plan.Selection{Enabled: res.Order, Held: res.Held(features), Installed: m.state.Features}
+	p, err := plan.Build(features, selection, res.Values(), res.PrefLayers, m.planEnv(roots))
 	require.NoError(m.t, err)
 	return p
 }
 
-func (m *machine) machinePath() string { return filepath.Join(filepath.Dir(m.repo), "machine.toml") }
+// planEnv is the plan's view of the machine: every file in each root is one
+// the root offers, as in a checkout with nothing untracked.
+func (m *machine) planEnv(roots []manifest.Root) plan.Env {
+	m.t.Helper()
+	env := plan.Env{Home: m.home, GeneratedDir: m.generated, GOOS: m.goos}
+	for _, root := range roots {
+		files, err := inventory.Read(m.t.Context(), root.Dir, time.Minute)
+		require.NoError(m.t, err)
+		env.Roots = append(env.Roots, plan.Root{Dir: root.Dir, Files: files})
+	}
+	return env
+}
+
+func (m *machine) machinePath() string {
+	machinePath := filepath.Join(filepath.Dir(m.repo), "machine.toml")
+	return machinePath
+}
 
 // env is the Env a run works in, saving checkpoints to m.statePath.
 func (m *machine) env() Env {
 	env := Env{Home: m.home, StowTree: filepath.Join(m.repo, "stow"), Job: m.job, Prefs: m.stores,
-		Checkpoint: func(s *State) error { return s.Save(m.statePath) },
-		Roots:      []Root{{Dir: m.repo, Tracked: func(rel string) bool { return m.tracked[filepath.ToSlash(rel)] }}}}
+		Checkpoint: func(s *State) error {
+			err := s.Save(m.statePath)
+			return err
+		},
+		Roots: []Root{{Dir: m.repo, Tracked: func(rel string) bool {
+			tracked := m.tracked[filepath.ToSlash(rel)]
+			return tracked
+		}}}}
 	if m.overlay != "" {
 		env.Roots = append(env.Roots, Root{Dir: m.overlay, Tracked: func(string) bool { return false }})
 	}
@@ -110,6 +138,7 @@ func (m *machine) env() Env {
 		env.Launchd = m.launchd
 	}
 	env.Sudo, env.HookStdin = m.sudo, m.stdin
+	env.HookGrace = m.grace
 	return env
 }
 
@@ -123,7 +152,10 @@ func (m *machine) run(dryRun bool) *Report {
 	return report
 }
 
-func (m *machine) at(rel string) string { return filepath.Join(m.home, rel) }
+func (m *machine) at(rel string) string {
+	path := filepath.Join(m.home, rel)
+	return path
+}
 
 func kinds(r *Report) map[string]int {
 	k := map[string]int{}
@@ -183,7 +215,8 @@ func (m *machine) withOverlay() string {
 	m.overlay = filepath.Join(filepath.Dir(m.repo), "overlays", "personal")
 	m.writeOverlay("features/personal.rules/feature.toml", "id = \"personal.rules\"\ndefault = true\n[provides]\nlink = [\".claude/rules/personal.md\"]\n")
 	m.writeOverlay("features/personal.rules/home/.claude/rules/personal.md", "rules\n")
-	return filepath.Join(m.overlay, "features", "personal.rules", "home", ".claude", "rules", "personal.md")
+	source := filepath.Join(m.overlay, "features", "personal.rules", "home", ".claude", "rules", "personal.md")
+	return source
 }
 
 // writeOverlay writes a file into the overlay's checkout, wherever m.overlay
@@ -269,7 +302,8 @@ func TestAFoldedDirectoryIsUnfoldedAndToolFilesMoveHome(t *testing.T) {
 		assert.Equal(t, 1, kinds(report)["move-home"])
 		var shellLinks int
 		for _, a := range report.Actions {
-			if a.Kind == "link" && filepath.Dir(filepath.Dir(a.Path)) != m.home && strings.HasPrefix(a.Path, m.at(".config/shell")+"/") {
+			underShell := a.Kind == "link" && filepath.Dir(filepath.Dir(a.Path)) != m.home && strings.HasPrefix(a.Path, m.at(".config/shell")+"/")
+			if underShell {
 				shellLinks++
 			}
 		}
@@ -389,7 +423,7 @@ link = [".config/shell"]
 	report := m.run(false)
 	assert.Equal(t, 1, kinds(report)["retire"])
 	_, err := os.Lstat(m.at(".gitconfig.local.example"))
-	assert.ErrorIs(t, err, os.ErrNotExist)
+	require.ErrorIs(t, err, os.ErrNotExist)
 	_, err = os.Lstat(m.at(".mine"))
 	assert.NoError(t, err, "a link that does not point into the repository is the owner's")
 }
@@ -442,6 +476,41 @@ env = "TOOL_CACHE"
 	env, err := os.ReadFile(filepath.Join(m.generated, "env.sh"))
 	require.NoError(t, err)
 	assert.Contains(t, string(env), `[ -n "${TOOL_CACHE:-}" ] || TOOL_CACHE="$HOME"/'Library/Caches/tool'; export TOOL_CACHE # paths.cache`)
+}
+
+func TestAnOutputNoLongerGeneratedIsRemovedOnlyAsDotfilesWroteIt(t *testing.T) {
+	m := newMachine(t)
+	m.run(false)
+	// What an earlier build generated and recorded, and this plan does not.
+	recorded := func(name string) string {
+		path := filepath.Join(m.generated, name)
+		m.state.Generated[path] = hash([]byte("as written\n"))
+		return path
+	}
+	untouched, edited, missing, unreadable := recorded("untouched.sh"), recorded("edited.sh"), recorded("missing.sh"), recorded("unreadable.sh")
+	require.NoError(t, os.WriteFile(untouched, []byte("as written\n"), 0o644))
+	require.NoError(t, os.WriteFile(edited, []byte("changed by hand\n"), 0o644))
+	require.NoError(t, os.Mkdir(unreadable, 0o755), "a directory cannot be read as a file")
+
+	report := m.run(false)
+	assert.Equal(t, map[string]int{"remove": 1}, kinds(report))
+	assert.NoFileExists(t, untouched)
+	assert.Equal(t, []string{"no longer generated, but edited since dotfiles wrote it, so it was left in place"}, problemsOf(report, edited))
+	assert.FileExists(t, edited)
+	require.Len(t, problemsOf(report, unreadable), 1)
+	assert.Contains(t, problemsOf(report, unreadable)[0], "no longer generated, and it could not be read, so it was left in place: ")
+	assert.Empty(t, problemsOf(report, missing), "a file that is gone needs nothing")
+	for _, path := range []string{untouched, edited, missing} {
+		assert.NotContains(t, m.state.Generated, path)
+	}
+	assert.Contains(t, m.state.Generated, unreadable, "kept, so a later run tries again")
+
+	require.NoError(t, os.Remove(unreadable))
+	require.NoError(t, os.WriteFile(unreadable, []byte("as written\n"), 0o644))
+	again := m.run(false)
+	assert.Empty(t, again.Problems)
+	assert.Equal(t, map[string]int{"remove": 1}, kinds(again))
+	assert.NoFileExists(t, unreadable)
 }
 
 func TestAGeneratedOutputLinkedIntoTheHome(t *testing.T) {
@@ -530,7 +599,7 @@ func TestAdoptRefusesAnythingButAManagedCopy(t *testing.T) {
 	require.NoError(t, os.WriteFile(copied, []byte("edited here\n"), 0o644))
 	for _, other := range []string{m.at(".config/shell/a.sh"), m.at(".config/app/unmanaged.json")} {
 		_, _, err := Adopt(context.Background(), m.plan(), m.state, []string{copied, other}, nil)
-		assert.ErrorIs(t, err, ErrNotManaged, other)
+		require.ErrorIs(t, err, ErrNotManaged, other)
 	}
 	content, err := os.ReadFile(filepath.Join(m.repo, "features/prefs/home/.config/app/settings.json"))
 	require.NoError(t, err)
@@ -601,7 +670,7 @@ link = [".local/bin/tool", ".local/bin/tool-helper"]
 	report = m.run(false)
 	assert.Contains(t, report.Waiting, held)
 	_, err = os.Lstat(target)
-	assert.ErrorIs(t, err, os.ErrNotExist, "an empty place is not filled while the owner is there")
+	require.ErrorIs(t, err, os.ErrNotExist, "an empty place is not filled while the owner is there")
 
 	require.NoError(t, os.RemoveAll(owner))
 	report = m.run(false)

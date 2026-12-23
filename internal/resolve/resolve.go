@@ -55,8 +55,8 @@ type Result struct {
 	// Settings holds every setting declared by an enabled feature that has a
 	// value, keyed by setting name.
 	Settings map[string]Value
-	// Missing lists required settings without a value, per feature. Apply
-	// skips those features and reports them.
+	// Missing lists required settings without a value, per feature. Such a
+	// feature is held; see Held.
 	Missing map[string][]string
 	// PrefLayers are the [prefs] overrides, lowest precedence first: the
 	// profiles in order, then the machine manifest. Tables that set nothing
@@ -75,14 +75,18 @@ func Resolve(features map[string]*manifest.Feature, profiles map[string]*manifes
 
 	apply := func(sel manifest.Selection, source string) error {
 		for _, id := range sel.Enable {
-			if _, ok := features[id]; !ok {
-				return fmt.Errorf("%w: %s enables unknown feature %q", ErrConflict, source, id)
+			_, ok := features[id]
+			if !ok {
+				err := fmt.Errorf("%w: %s enables unknown feature %q", ErrConflict, source, id)
+				return err
 			}
 			decisions[id] = Decision{Enabled: true, Source: source, Explicit: true}
 		}
 		for _, id := range sel.Disable {
-			if _, ok := features[id]; !ok {
-				return fmt.Errorf("%w: %s disables unknown feature %q", ErrConflict, source, id)
+			_, ok := features[id]
+			if !ok {
+				err := fmt.Errorf("%w: %s disables unknown feature %q", ErrConflict, source, id)
+				return err
 			}
 			decisions[id] = Decision{Enabled: false, Source: source, Explicit: true}
 		}
@@ -91,28 +95,34 @@ func Resolve(features map[string]*manifest.Feature, profiles map[string]*manifes
 	for _, name := range machine.Profiles {
 		p, ok := profiles[name]
 		if !ok {
-			return nil, fmt.Errorf("%w: machine.toml names unknown profile %q", ErrConflict, name)
+			err := fmt.Errorf("%w: machine.toml names unknown profile %q", ErrConflict, name)
+			return nil, err
 		}
-		if err := apply(p.Features, "profile:"+name); err != nil {
+		err := apply(p.Features, "profile:"+name)
+		if err != nil {
 			return nil, err
 		}
 	}
-	if err := apply(machine.Features, "machine"); err != nil {
+	err := apply(machine.Features, "machine")
+	if err != nil {
 		return nil, err
 	}
 
 	// A shared profile may enable a feature another OS lacks; it is simply
 	// inactive here.
 	for id, f := range features {
-		if d := decisions[id]; d.Enabled && !f.Supports(goos) {
+		d := decisions[id]
+		if d.Enabled && !f.Supports(goos) {
 			decisions[id] = Decision{Enabled: false, Source: "unsupported on " + goos, Explicit: d.Explicit}
 		}
 	}
 
-	if err := pullRequirements(features, decisions, goos); err != nil {
+	err = pullRequirements(features, decisions, goos)
+	if err != nil {
 		return nil, err
 	}
-	if err := checkConflicts(features, decisions); err != nil {
+	err = checkConflicts(features, decisions)
+	if err != nil {
 		return nil, err
 	}
 	order, err := dependencyOrder(features, decisions)
@@ -125,14 +135,16 @@ func Resolve(features map[string]*manifest.Feature, profiles map[string]*manifes
 	}
 	var layers []PrefLayer
 	for _, name := range machine.Profiles {
-		if p := profiles[name]; len(p.Prefs) > 0 {
+		p := profiles[name]
+		if len(p.Prefs) > 0 {
 			layers = append(layers, PrefLayer{Source: "profile:" + name, File: p.Path, Values: p.Prefs})
 		}
 	}
 	if len(machine.Prefs) > 0 {
 		layers = append(layers, PrefLayer{Source: "machine", File: machine.Path, Values: machine.Prefs})
 	}
-	return &Result{Decisions: decisions, Order: order, Settings: settings, Missing: missing, PrefLayers: layers}, nil
+	result := &Result{Decisions: decisions, Order: order, Settings: settings, Missing: missing, PrefLayers: layers}
+	return result, nil
 }
 
 func pullRequirements(features map[string]*manifest.Feature, decisions map[string]Decision, goos string) error {
@@ -143,16 +155,19 @@ func pullRequirements(features map[string]*manifest.Feature, decisions map[strin
 		for _, req := range features[id].Requires {
 			rf, ok := features[req]
 			if !ok {
-				return fmt.Errorf("%w: %s requires unknown feature %q", ErrConflict, id, req)
+				err := fmt.Errorf("%w: %s requires unknown feature %q", ErrConflict, id, req)
+				return err
 			}
 			d := decisions[req]
 			switch {
 			case d.Enabled:
 				continue
 			case !rf.Supports(goos):
-				return fmt.Errorf("%w: %s requires %s, which does not run on %s", ErrConflict, id, req, goos)
+				err := fmt.Errorf("%w: %s requires %s, which does not run on %s", ErrConflict, id, req, goos)
+				return err
 			case d.Explicit:
-				return fmt.Errorf("%w: %s requires %s, which %s disables", ErrConflict, id, req, d.Source)
+				err := fmt.Errorf("%w: %s requires %s, which %s disables", ErrConflict, id, req, d.Source)
+				return err
 			}
 			decisions[req] = Decision{Enabled: true, Source: "required by " + id}
 			queue = append(queue, req)
@@ -165,7 +180,8 @@ func checkConflicts(features map[string]*manifest.Feature, decisions map[string]
 	for _, id := range enabledIDs(decisions) {
 		for _, other := range features[id].Conflicts {
 			if decisions[other].Enabled {
-				return fmt.Errorf("%w: %s conflicts with %s; disable one of them", ErrConflict, id, other)
+				err := fmt.Errorf("%w: %s conflicts with %s; disable one of them", ErrConflict, id, other)
+				return err
 			}
 		}
 	}
@@ -189,13 +205,15 @@ func dependencyOrder(features map[string]*manifest.Feature, decisions map[string
 		case done:
 			return nil
 		case visiting:
-			return fmt.Errorf("%w: requirement cycle: %s", ErrConflict, strings.Join(append(path, id), " -> "))
+			err := fmt.Errorf("%w: requirement cycle: %s", ErrConflict, strings.Join(append(path, id), " -> "))
+			return err
 		}
 		state[id] = visiting
 		reqs := slices.Clone(features[id].Requires)
 		sort.Strings(reqs)
 		for _, req := range reqs {
-			if err := visit(req, append(path, id)); err != nil {
+			err := visit(req, append(path, id))
+			if err != nil {
 				return err
 			}
 		}
@@ -204,7 +222,8 @@ func dependencyOrder(features map[string]*manifest.Feature, decisions map[string
 		return nil
 	}
 	for _, id := range enabled {
-		if err := visit(id, nil); err != nil {
+		err := visit(id, nil)
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -236,10 +255,13 @@ func resolveSettings(features map[string]*manifest.Feature, profiles map[string]
 		for _, name := range slices.Sorted(maps.Keys(src)) {
 			d, ok := all[name]
 			if !ok {
-				return fmt.Errorf("%w: %s sets unknown setting %q", ErrConflict, source, name)
+				err := fmt.Errorf("%w: %s sets unknown setting %q", ErrConflict, source, name)
+				return err
 			}
-			if err := d.setting.Check(src[name]); err != nil {
-				return fmt.Errorf("%w: %s: setting %q: %w", ErrConflict, source, name, err)
+			err := d.setting.Check(src[name])
+			if err != nil {
+				err = fmt.Errorf("%w: %s: setting %q: %w", ErrConflict, source, name, err)
+				return err
 			}
 			if slices.Contains(order, d.feature) {
 				values[name] = Value{Value: src[name], Source: source}
@@ -248,18 +270,21 @@ func resolveSettings(features map[string]*manifest.Feature, profiles map[string]
 		return nil
 	}
 	for _, name := range machine.Profiles {
-		if err := set(profiles[name].Settings, "profile:"+name); err != nil {
+		err := set(profiles[name].Settings, "profile:"+name)
+		if err != nil {
 			return nil, nil, err
 		}
 	}
-	if err := set(machine.Settings, "machine"); err != nil {
+	err := set(machine.Settings, "machine")
+	if err != nil {
 		return nil, nil, err
 	}
 
 	missing := map[string][]string{}
 	for _, id := range order {
 		for name, s := range features[id].Settings {
-			if _, ok := values[name]; s.Required && !ok {
+			_, ok := values[name]
+			if s.Required && !ok {
 				missing[id] = append(missing[id], name)
 			}
 		}
@@ -282,25 +307,27 @@ func (r *Result) Values() map[string]any {
 	return values
 }
 
-// Runnable returns the enabled features apply can install: Order without any
-// feature missing a required setting, or requiring one that is.
-func (r *Result) Runnable(features map[string]*manifest.Feature) []string {
-	blocked := map[string]bool{}
-	for id := range r.Missing {
-		blocked[id] = true
-	}
-	var runnable []string
-	for _, id := range r.Order { // requirements come first, so blocking propagates forward
+// Held returns the enabled features apply leaves as they are, each with what
+// it waits for: a feature missing a required setting, and a feature that
+// requires a held one. Apply installs nothing more for a held feature and
+// removes nothing it has installed, which turning the feature off still does.
+func (r *Result) Held(features map[string]*manifest.Feature) map[string]string {
+	held := map[string]string{}
+	for _, id := range r.Order { // requirements come first, so holding propagates forward
+		missing, lacks := r.Missing[id]
+		if lacks {
+			held[id] = "until these settings have values: " + strings.Join(missing, ", ")
+			continue
+		}
 		for _, req := range features[id].Requires {
-			if blocked[req] {
-				blocked[id] = true
+			_, waits := held[req]
+			if waits {
+				held[id] = "until " + req + ", which it requires, can run"
+				break
 			}
 		}
-		if !blocked[id] {
-			runnable = append(runnable, id)
-		}
 	}
-	return runnable
+	return held
 }
 
 func enabledIDs(decisions map[string]Decision) []string {

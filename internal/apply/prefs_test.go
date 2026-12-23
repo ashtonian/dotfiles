@@ -224,8 +224,8 @@ func TestForgetDropsTheRecordsOfAnAppThatIsGone(t *testing.T) {
 	m.run(false)
 
 	_, _, err := Forget(m.plan(), m.state, []string{"muxy:appearance.dark_theme"})
-	assert.ErrorIs(t, err, ErrNotForgettable, "an enabled feature still owns it")
-	assert.ErrorContains(t, err, "app, enabled here, owns it")
+	require.ErrorIs(t, err, ErrNotForgettable, "an enabled feature still owns it")
+	require.ErrorContains(t, err, "app, enabled here, owns it")
 
 	muxy.getErr = fmt.Errorf("%w: Muxy is not installed", prefs.ErrUnavailable)
 	m.disable = []string{"app"}
@@ -286,7 +286,8 @@ type savesThenFails struct{ *memoryStore }
 
 func (s savesThenFails) Set(_ context.Context, key string, value any) error {
 	s.values[key] = value
-	return errors.New("muxy config set: no answer within 30s")
+	err := errors.New("muxy config set: no answer within 30s")
+	return err
 }
 
 func TestPrefsASetThatFailedAfterChangingTheValueStillPutsBackTheEarlierOne(t *testing.T) {
@@ -323,7 +324,7 @@ func TestAdoptRefusesASettingWithNoValueHere(t *testing.T) {
 	m.run(false)
 	delete(muxy.values, "terminal.font_families")
 	_, _, err := Adopt(context.Background(), m.plan(), m.state, []string{"muxy:terminal.font_families"}, m.stores)
-	assert.ErrorContains(t, err, "has no value here")
+	require.ErrorContains(t, err, "has no value here")
 	_, _, err = Adopt(context.Background(), m.plan(), m.state, []string{"muxy:appearance.layout"}, m.stores)
 	assert.ErrorIs(t, err, ErrNotManaged, "a key no feature owns")
 }
@@ -368,11 +369,12 @@ func TestAnOverlayAndTheRepositoryCannotOwnOneSetting(t *testing.T) {
 	m.withOverlay()
 	m.writeOverlay("features/personal.muxy/feature.toml", "id = \"personal.muxy\"\ndefault = true\n[provides.prefs]\nmuxy = \"muxy.toml\"\n")
 	m.writeOverlay("features/personal.muxy/muxy.toml", `"appearance.dark_theme" = "Nord"`+"\n")
-	features, err := manifest.LoadFeatures(manifest.Root{Dir: m.repo}, manifest.Root{Dir: m.overlay, Overlay: "personal"})
+	roots := []manifest.Root{{Dir: m.repo}, {Dir: m.overlay, Overlay: "personal"}}
+	features, err := manifest.LoadFeatures(roots...)
 	require.NoError(t, err)
 	res, err := resolve.Resolve(features, nil, &manifest.Machine{}, m.goos)
 	require.NoError(t, err)
-	_, err = plan.Build(features, res.Runnable(features), res.Values(), res.PrefLayers, plan.Env{Home: m.home, GeneratedDir: m.generated, GOOS: m.goos})
+	_, err = plan.Build(features, plan.Selection{Enabled: res.Order, Held: res.Held(features)}, res.Values(), res.PrefLayers, m.planEnv(roots))
 	require.ErrorIs(t, err, plan.ErrPlan)
 	assert.Contains(t, err.Error(), "app and personal.muxy both install muxy:appearance.dark_theme")
 }
@@ -454,10 +456,12 @@ func TestPrefsTeardownStoppedAfterPuttingBackFinishesQuietly(t *testing.T) {
 type f32Store struct{ *memoryStore }
 
 func (s f32Store) Set(ctx context.Context, key string, value any) error {
-	if f, ok := value.(float64); ok {
+	f, ok := value.(float64)
+	if ok {
 		value = float64(float32(f))
 	}
-	return s.memoryStore.Set(ctx, key, value)
+	err := s.memoryStore.Set(ctx, key, value)
+	return err
 }
 
 func TestPrefsARoundedValueIsInStepAndPutBack(t *testing.T) {
@@ -507,11 +511,12 @@ func TestPrefsAClaudeKeyInsideAnObjectIsRefused(t *testing.T) {
 	m.write("features/app/feature.toml", "id = \"app\"\ndefault = true\n[provides.prefs]\nclaude = \"claude.toml\"\n")
 	for _, line := range []string{"permissions.defaultMode = \"acceptEdits\"\n", "\"permissions.defaultMode\" = \"acceptEdits\"\n"} {
 		m.write("features/app/claude.toml", line)
-		features, err := manifest.LoadFeatures(manifest.Root{Dir: m.repo})
+		roots := []manifest.Root{{Dir: m.repo}}
+		features, err := manifest.LoadFeatures(roots...)
 		require.NoError(t, err)
 		res, err := resolve.Resolve(features, nil, &manifest.Machine{}, m.goos)
 		require.NoError(t, err)
-		_, err = plan.Build(features, res.Runnable(features), res.Values(), nil, plan.Env{Home: m.home, GeneratedDir: m.generated, GOOS: m.goos})
+		_, err = plan.Build(features, plan.Selection{Enabled: res.Order, Held: res.Held(features)}, res.Values(), nil, m.planEnv(roots))
 		require.ErrorIs(t, err, plan.ErrPlan, line)
 	}
 }

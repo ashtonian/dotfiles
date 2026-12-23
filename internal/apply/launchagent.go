@@ -1,6 +1,7 @@
 package apply
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -16,12 +17,16 @@ import (
 // of the job (a change to comments or layout only rewrites the file). A reload
 // that would stop a job in the middle of a run waits for a later apply. A
 // plist edited here since apply wrote it is a problem and stays.
-func (r *runner) launchAgent(a plan.LaunchAgent) error {
+func (r *runner) launchAgent(ctx context.Context, a plan.LaunchAgent) error {
 	prev, hadPrev := r.prev.Agents[a.Label]
 	keep := func() {
 		if hadPrev {
 			r.next.Agents[a.Label] = prev
 		}
+	}
+	if r.held(a.Feature) {
+		keep()
+		return nil
 	}
 	for _, path := range a.WhenExists {
 		_, err := os.Stat(path)
@@ -55,17 +60,20 @@ func (r *runner) launchAgent(a plan.LaunchAgent) error {
 	case errors.Is(err, fs.ErrNotExist):
 		write = "agent"
 	case err != nil:
-		return fmt.Errorf("inspect %s: %w", a.Target, err)
+		err = fmt.Errorf("inspect %s: %w", a.Target, err)
+		return err
 	case !info.Mode().IsRegular():
 		r.problem(a.Target, "something other than a file is in the way of LaunchAgent "+a.Label)
 		keep()
 		return nil
 	default:
-		existing, err := os.ReadFile(a.Target)
-		if err != nil {
-			return fmt.Errorf("read %s: %w", a.Target, err)
+		existing, readErr := os.ReadFile(a.Target)
+		if readErr != nil {
+			err = fmt.Errorf("read %s: %w", a.Target, readErr)
+			return err
 		}
-		switch got := hash(existing); {
+		got := hash(existing)
+		switch {
 		case got == want:
 		case hadPrev && got != prev.SHA256:
 			r.problem(a.Target, "edited here since dotfiles last wrote it, so launchd keeps running this version; make the change in "+
@@ -84,7 +92,7 @@ func (r *runner) launchAgent(a plan.LaunchAgent) error {
 		}
 	}
 
-	state, err := r.env.Launchd.State(r.ctx, a.Label)
+	state, err := r.env.Launchd.State(ctx, a.Label)
 	if err != nil {
 		r.problem(a.Target, err.Error())
 		keep()
@@ -110,10 +118,12 @@ func (r *runner) launchAgent(a plan.LaunchAgent) error {
 		}
 		r.act(write, a.Target, detail)
 		if !r.dryRun {
-			if err := r.mkdirParent(a.Target); err != nil {
+			err = r.mkdirParent(a.Target)
+			if err != nil {
 				return err
 			}
-			if err := atomicfile.Write(a.Target, a.Content, 0o644); err != nil {
+			err = atomicfile.Write(a.Target, a.Content, 0o644)
+			if err != nil {
 				return err
 			}
 		}
@@ -124,8 +134,10 @@ func (r *runner) launchAgent(a plan.LaunchAgent) error {
 	if !r.dryRun {
 		// launchd does not create the directories of a job's log files.
 		for _, dir := range a.LogDirs {
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				return fmt.Errorf("create %s for LaunchAgent %s: %w", dir, a.Label, err)
+			err = os.MkdirAll(dir, 0o700)
+			if err != nil {
+				err = fmt.Errorf("create %s for LaunchAgent %s: %w", dir, a.Label, err)
+				return err
 			}
 		}
 	}
@@ -134,7 +146,8 @@ func (r *runner) launchAgent(a plan.LaunchAgent) error {
 	if launch != "" {
 		r.act(launch, a.Target, "")
 		if !r.dryRun {
-			if err := r.relaunch(a, launch == "reload"); err != nil {
+			err = r.relaunch(ctx, a, launch == "reload")
+			if err != nil {
 				r.problem(a.Target, err.Error())
 				record.Loaded = "" // unknown, so the next run loads or reloads it
 			} else {
@@ -146,13 +159,15 @@ func (r *runner) launchAgent(a plan.LaunchAgent) error {
 	return nil
 }
 
-func (r *runner) relaunch(a plan.LaunchAgent, unload bool) error {
+func (r *runner) relaunch(ctx context.Context, a plan.LaunchAgent, unload bool) error {
 	if unload {
-		if err := r.env.Launchd.Unload(r.ctx, a.Label); err != nil {
+		err := r.env.Launchd.Unload(ctx, a.Label)
+		if err != nil {
 			return err
 		}
 	}
-	return r.env.Launchd.Load(r.ctx, a.Target)
+	err := r.env.Launchd.Load(ctx, a.Target)
+	return err
 }
 
 // teardownAgents unloads and removes the LaunchAgents this run does not keep:
@@ -160,10 +175,11 @@ func (r *runner) relaunch(a plan.LaunchAgent, unload bool) error {
 // no longer holds, and unrecorded ones the retired installer left at a label
 // a feature declares. One edited since apply wrote it stays, loaded, and so
 // does one in the middle of a run, until a later apply.
-func (r *runner) teardownAgents() error {
+func (r *runner) teardownAgents(ctx context.Context) error {
 	targets := map[string]string{}
 	for label, rec := range r.prev.Agents {
-		if _, kept := r.next.Agents[label]; !kept {
+		_, kept := r.next.Agents[label]
+		if !kept {
 			targets[label] = rec.Path
 		}
 	}
@@ -171,7 +187,8 @@ func (r *runner) teardownAgents() error {
 		targets[label] = target
 	}
 	for _, label := range sortedKeys(targets) {
-		if err := r.ctx.Err(); err != nil {
+		err := ctx.Err()
+		if err != nil {
 			return err
 		}
 		path := targets[label]
@@ -185,7 +202,8 @@ func (r *runner) teardownAgents() error {
 		exists := err == nil
 		switch {
 		case err != nil && !errors.Is(err, fs.ErrNotExist):
-			return fmt.Errorf("read %s: %w", path, err)
+			err = fmt.Errorf("read %s: %w", path, err)
+			return err
 		case !recorded && !exists:
 			continue
 		case recorded && exists && hash(content) != rec.SHA256:
@@ -197,7 +215,7 @@ func (r *runner) teardownAgents() error {
 			keep()
 			continue
 		}
-		state, err := r.env.Launchd.State(r.ctx, label)
+		state, err := r.env.Launchd.State(ctx, label)
 		if err != nil {
 			r.problem(path, err.Error())
 			keep()
@@ -211,7 +229,8 @@ func (r *runner) teardownAgents() error {
 		if state.Loaded {
 			r.act("unload", path, "")
 			if !r.dryRun {
-				if err := r.env.Launchd.Unload(r.ctx, label); err != nil {
+				err = r.env.Launchd.Unload(ctx, label)
+				if err != nil {
 					r.problem(path, err.Error())
 					keep()
 					continue
@@ -221,8 +240,10 @@ func (r *runner) teardownAgents() error {
 		if exists {
 			r.act("remove-agent", path, "")
 			if !r.dryRun {
-				if err := os.Remove(path); err != nil {
-					return fmt.Errorf("remove %s: %w", path, err)
+				err = os.Remove(path)
+				if err != nil {
+					err = fmt.Errorf("remove %s: %w", path, err)
+					return err
 				}
 			}
 		}
@@ -235,5 +256,6 @@ func (r *runner) teardownAgents() error {
 // is only ever unloaded between runs.
 func keepsAlive(content []byte) bool {
 	job, err := launchd.Read(content)
-	return err == nil && job.KeepAlive
+	kept := err == nil && job.KeepAlive
+	return kept
 }

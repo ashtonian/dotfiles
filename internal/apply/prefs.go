@@ -31,15 +31,21 @@ type PrefStore interface {
 // what apply set was changed here, and is left for the owner; a plan that
 // wants another value (the repository, a profile or the machine manifest
 // moved on) is set. A store that fails is a problem for this setting only.
-func (r *runner) pref(p plan.Pref) error {
+func (r *runner) pref(ctx context.Context, p plan.Pref) error {
 	id := p.ID()
+	if r.held(p.Feature) {
+		carry(r.next.Prefs, r.prev.Prefs, id)
+		return nil
+	}
 	store, ok := r.env.Prefs[p.Store]
 	if !ok {
-		return fmt.Errorf("apply: no store for %s", id)
+		err := fmt.Errorf("apply: no store for %s", id)
+		return err
 	}
 	want, err := prefs.EncodeJSON(p.Value)
 	if err != nil {
-		return fmt.Errorf("apply: %s: %w", id, err)
+		err = fmt.Errorf("apply: %s: %w", id, err)
+		return err
 	}
 	prev, hadPrev := r.prev.Prefs[id]
 	keepPrevious := func() {
@@ -50,9 +56,10 @@ func (r *runner) pref(p plan.Pref) error {
 		}
 	}
 
-	live, present, err := store.Get(r.ctx, p.Key)
+	live, present, err := store.Get(ctx, p.Key)
 	if err != nil {
-		if ctxErr := r.ctx.Err(); ctxErr != nil {
+		ctxErr := ctx.Err()
+		if ctxErr != nil {
 			return ctxErr
 		}
 		r.problem(id, "reading it: "+err.Error())
@@ -61,25 +68,31 @@ func (r *runner) pref(p plan.Pref) error {
 	}
 	record := PrefRecord{Want: want, Previous: prev.Previous, HadPrevious: prev.HadPrevious}
 	if !hadPrev && present {
-		if record.Previous, err = prefs.EncodeJSON(live); err != nil {
-			return fmt.Errorf("apply: %s: %w", id, err)
+		record.Previous, err = prefs.EncodeJSON(live)
+		if err != nil {
+			err = fmt.Errorf("apply: %s: %w", id, err)
+			return err
 		}
 		record.HadPrevious = true
 	}
 
+	// Whether the app still holds what the last run read back after setting it.
+	asRecorded := present && rawEqual(live, prev.Value)
 	switch {
 	case present && prefs.Equal(live, p.Value):
-		if record.Value, err = prefs.EncodeJSON(live); err != nil {
-			return fmt.Errorf("apply: %s: %w", id, err)
+		record.Value, err = prefs.EncodeJSON(live)
+		if err != nil {
+			err = fmt.Errorf("apply: %s: %w", id, err)
+			return err
 		}
 		r.next.Prefs[id] = record
 		return nil
-	case hadPrev && !prev.Pending && bytes.Equal(prev.Want, want) && present && rawEqual(live, prev.Value):
+	case hadPrev && !prev.Pending && bytes.Equal(prev.Want, want) && asRecorded:
 		// What the app stored for this value, read back when apply set it.
 		record.Value = prev.Value
 		r.next.Prefs[id] = record
 		return nil
-	case hadPrev && !prev.Pending && !(present && rawEqual(live, prev.Value)):
+	case hadPrev && !prev.Pending && !asRecorded:
 		setTo := prev.Want
 		if len(setTo) == 0 {
 			setTo = prev.Value // a version 1 record: Value is what apply set
@@ -105,11 +118,14 @@ func (r *runner) pref(p plan.Pref) error {
 	pending := record
 	pending.Want, pending.Value, pending.Pending = prev.Want, prev.Value, true
 	r.next.Prefs[id] = pending
-	if err := r.checkpoint(); err != nil {
+	err = r.checkpoint()
+	if err != nil {
 		return err
 	}
-	if err := store.Set(r.ctx, p.Key, p.Value); err != nil {
-		if ctxErr := r.ctx.Err(); ctxErr != nil {
+	err = store.Set(ctx, p.Key, p.Value)
+	if err != nil {
+		ctxErr := ctx.Err()
+		if ctxErr != nil {
 			return ctxErr
 		}
 		if !errors.Is(err, prefs.ErrNotApplied) {
@@ -121,9 +137,10 @@ func (r *runner) pref(p plan.Pref) error {
 		}
 		r.problem(id, err.Error()+"; restart the app to load it")
 	}
-	stored, has, err := store.Get(r.ctx, p.Key)
+	stored, has, err := store.Get(ctx, p.Key)
 	if err != nil {
-		if ctxErr := r.ctx.Err(); ctxErr != nil {
+		ctxErr := ctx.Err()
+		if ctxErr != nil {
 			return ctxErr
 		}
 		r.problem(id, "set, but reading back what the app stored failed, so the next run sets it again: "+err.Error())
@@ -135,8 +152,10 @@ func (r *runner) pref(p plan.Pref) error {
 		r.act(kind, id, detail)
 		return nil
 	}
-	if record.Value, err = prefs.EncodeJSON(stored); err != nil {
-		return fmt.Errorf("apply: %s: %w", id, err)
+	record.Value, err = prefs.EncodeJSON(stored)
+	if err != nil {
+		err = fmt.Errorf("apply: %s: %w", id, err)
+		return err
 	}
 	if !prefs.Equal(stored, p.Value) {
 		detail += "; the app stored " + string(record.Value)
@@ -152,7 +171,8 @@ func (r *runner) pref(p plan.Pref) error {
 // or its bundle swapped mid-update) nothing can be put back, and the record,
 // the only copy of the earlier value, waits for a later run; `dotfiles
 // forget` drops it once the app is gone for good.
-func (r *runner) teardownPrefs(p *plan.Plan) error {
+func (r *runner) teardownPrefs(ctx context.Context) error {
+	p := r.plan
 	want := make(map[string]bool, len(p.Prefs))
 	for _, pr := range p.Prefs {
 		want[pr.ID()] = true
@@ -161,7 +181,8 @@ func (r *runner) teardownPrefs(p *plan.Plan) error {
 		if want[id] {
 			continue
 		}
-		if err := r.ctx.Err(); err != nil {
+		err := ctx.Err()
+		if err != nil {
 			return err
 		}
 		rec := r.prev.Prefs[id]
@@ -175,14 +196,15 @@ func (r *runner) teardownPrefs(p *plan.Plan) error {
 			r.problem(id, "set by an earlier dotfiles through a store this build does not have, so it was left as it is")
 			continue
 		}
-		live, present, err := store.Get(r.ctx, key)
+		live, present, err := store.Get(ctx, key)
 		if errors.Is(err, prefs.ErrUnavailable) {
 			r.wait(id, fmt.Sprintf("%s, so its value from before dotfiles, %s, waits to be put back; if the app is gone for good, `dotfiles forget %s` drops it", err, earlier, id))
 			r.next.Prefs[id] = rec
 			continue
 		}
 		if err != nil {
-			if ctxErr := r.ctx.Err(); ctxErr != nil {
+			ctxErr := ctx.Err()
+			if ctxErr != nil {
 				return ctxErr
 			}
 			r.problem(id, "no longer managed, and reading it to put back its earlier value failed: "+err.Error())
@@ -192,13 +214,16 @@ func (r *runner) teardownPrefs(p *plan.Plan) error {
 		if (rec.HadPrevious && present && rawEqual(live, rec.Previous)) || (!rec.HadPrevious && !present) {
 			continue // it has its earlier value: never changed, or put back by a run that stopped before saving
 		}
-		if !rec.Pending && !(present && rawEqual(live, rec.Value)) {
+		asRecorded := present && rawEqual(live, rec.Value)
+		if !rec.Pending && !asRecorded {
 			r.problem(id, "no longer managed, but changed since dotfiles set it, so it was left as it is")
 			continue
 		}
 		if !r.dryRun {
-			if err := restore(r.ctx, store, key, rec); err != nil && !errors.Is(err, prefs.ErrNotApplied) {
-				if ctxErr := r.ctx.Err(); ctxErr != nil {
+			err = restore(ctx, store, key, rec)
+			if err != nil && !errors.Is(err, prefs.ErrNotApplied) {
+				ctxErr := ctx.Err()
+				if ctxErr != nil {
 					return ctxErr
 				}
 				r.problem(id, "no longer managed, and putting back its earlier value failed: "+err.Error())
@@ -213,29 +238,36 @@ func (r *runner) teardownPrefs(p *plan.Plan) error {
 
 func restore(ctx context.Context, store PrefStore, key string, rec PrefRecord) error {
 	if !rec.HadPrevious {
-		return store.Unset(ctx, key)
+		err := store.Unset(ctx, key)
+		return err
 	}
 	previous, err := prefs.DecodeJSON(rec.Previous)
 	if err != nil {
-		return fmt.Errorf("reading the recorded value: %w", err)
+		err = fmt.Errorf("reading the recorded value: %w", err)
+		return err
 	}
-	return store.Set(ctx, key, previous)
+	err = store.Set(ctx, key, previous)
+	return err
 }
 
 // oneLine renders a value the state recorded on one line: the state file is
 // indented, and so is every value read back from it.
 func oneLine(recorded json.RawMessage) string {
 	var b bytes.Buffer
-	if err := json.Compact(&b, recorded); err != nil {
-		return string(recorded)
+	err := json.Compact(&b, recorded)
+	if err != nil {
+		line := string(recorded)
+		return line
 	}
-	return b.String()
+	line := b.String()
+	return line
 }
 
 // rawEqual compares a live value with one the state recorded.
 func rawEqual(live any, recorded json.RawMessage) bool {
 	v, err := prefs.DecodeJSON(recorded)
-	return err == nil && prefs.Equal(live, v)
+	equal := err == nil && prefs.Equal(live, v)
+	return equal
 }
 
 func describe(v any, present bool) string {
@@ -244,7 +276,9 @@ func describe(v any, present bool) string {
 	}
 	b, err := prefs.EncodeJSON(v)
 	if err != nil {
-		return fmt.Sprint(v)
+		text := fmt.Sprint(v)
+		return text
 	}
-	return string(b)
+	encoded := string(b)
+	return encoded
 }

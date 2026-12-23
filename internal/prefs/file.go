@@ -23,7 +23,8 @@ func ReadFile(path string) ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Parse(path, data)
+	file, err := Parse(path, data)
+	return file, err
 }
 
 // Parse reads a prefs file: TOML with one top-level `key = value` per line,
@@ -40,17 +41,23 @@ func Parse(path string, data []byte) ([]Entry, error) {
 			continue
 		}
 		if strings.HasPrefix(trimmed, "[") {
-			return nil, fmt.Errorf("%s:%d: a table header; write a table inline on its key's line, as key = { a = 1 }", path, n)
+			err := fmt.Errorf("%s:%d: a table header; write a table inline on its key's line, as key = { a = 1 }", path, n)
+			return nil, err
 		}
 		key, value, err := parseLine(line)
 		if err != nil {
-			return nil, fmt.Errorf("%s:%d: %w", path, n, err)
+			err = fmt.Errorf("%s:%d: %w", path, n, err)
+			return nil, err
 		}
-		if first, dup := seen[key]; dup {
-			return nil, fmt.Errorf("%s:%d: %q is already set on line %d", path, n, key, first)
+		first, dup := seen[key]
+		if dup {
+			err = fmt.Errorf("%s:%d: %q is already set on line %d", path, n, key, first)
+			return nil, err
 		}
-		if err := CheckValue(value); err != nil {
-			return nil, fmt.Errorf("%s:%d: %s: %w", path, n, key, err)
+		err = CheckValue(value)
+		if err != nil {
+			err = fmt.Errorf("%s:%d: %s: %w", path, n, key, err)
+			return nil, err
 		}
 		seen[key] = n
 		entries = append(entries, Entry{Key: key, Value: value, Line: n})
@@ -64,13 +71,17 @@ func Parse(path string, data []byte) ([]Entry, error) {
 // key of it the line does not name included.
 func parseLine(line string) (string, any, error) {
 	var one map[string]any
-	if _, err := toml.Decode(line, &one); err != nil || len(one) != 1 {
-		return "", nil, fmt.Errorf("each setting is one `key = value` line")
+	_, err := toml.Decode(line, &one)
+	if err != nil || len(one) != 1 {
+		err = fmt.Errorf("each setting is one `key = value` line")
+		return "", nil, err
 	}
 	keyText, _, _, _ := lineParts(line)
-	if parts := keyParts(keyText); len(parts) > 1 {
-		return "", nil, fmt.Errorf("%s is a dotted key, which TOML reads as a table; to name one setting whose key holds a dot, quote it, as %s = ...",
+	parts := keyParts(keyText)
+	if len(parts) > 1 {
+		err = fmt.Errorf("%s is a dotted key, which TOML reads as a table; to name one setting whose key holds a dot, quote it, as %s = <value>",
 			strings.TrimSpace(keyText), encodeString(strings.Join(parts, ".")))
+		return "", nil, err
 	}
 	var key string
 	var value any
@@ -87,13 +98,15 @@ func parseLine(line string) (string, any, error) {
 // only names the file in errors.
 func SetLine(path string, data []byte, table, key string, value any) ([]byte, error) {
 	if table == "" {
-		if _, err := Parse(path, data); err != nil {
+		_, err := Parse(path, data)
+		if err != nil {
 			return nil, err
 		}
 	}
 	rendered, err := EncodeTOML(value)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %s: %w", path, key, err)
+		err = fmt.Errorf("%s: %s: %w", path, key, err)
+		return nil, err
 	}
 	lines := bytes.Split(data, []byte("\n"))
 	current := ""
@@ -111,23 +124,29 @@ func SetLine(path string, data []byte, table, key string, value any) ([]byte, er
 			continue
 		}
 		var one map[string]any
-		if _, err := toml.Decode(line, &one); err != nil || len(one) != 1 {
+		_, err = toml.Decode(line, &one)
+		if err != nil || len(one) != 1 {
 			continue
 		}
-		if _, ok := one[key]; !ok {
+		_, ok := one[key]
+		if !ok {
 			continue
 		}
 		keyText, _, comment, _ := lineParts(line)
-		if len(keyParts(keyText)) != 1 {
+		parts := keyParts(keyText)
+		if len(parts) != 1 {
 			continue // a dotted key that only begins with key
 		}
 		lines[i] = []byte(strings.TrimRight(keyText, " \t") + " = " + rendered + comment)
-		return bytes.Join(lines, []byte("\n")), nil
+		setLine := bytes.Join(lines, []byte("\n"))
+		return setLine, nil
 	}
 	if table == "" {
-		return nil, fmt.Errorf("%s does not set %q", path, key)
+		err = fmt.Errorf("%s does not set %q", path, key)
+		return nil, err
 	}
-	return nil, fmt.Errorf("%s does not set %q on a line of its own in [%s]", path, key, table)
+	err = fmt.Errorf("%s does not set %q on a line of its own in [%s]", path, key, table)
+	return nil, err
 }
 
 // tableName returns the name of a [table] header line; an array of tables'
@@ -137,7 +156,8 @@ func tableName(header string) string {
 		return header
 	}
 	code, _, _, _ := lineParts(header) // the text before a comment
-	return strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(code), "["), "]"))
+	name := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(code), "["), "]"))
+	return name
 }
 
 // lineParts splits a TOML line at its first '=' and at the '#' of a trailing
@@ -176,10 +196,14 @@ scan:
 		end = hash
 	}
 	if eq < 0 {
-		return line[:end], "", line[end:], false
+		key = line[:end]
+		comment = line[end:]
+		return key, "", comment, false
 	}
 	value = strings.TrimRight(line[eq+1:end], " \t")
-	return line[:eq], value, line[eq+1+len(value):], true
+	key = line[:eq]
+	comment = line[eq+1+len(value):]
+	return key, value, comment, true
 }
 
 // keyParts splits a TOML key at the dots outside quotes, dropping the quotes
@@ -207,7 +231,8 @@ func keyParts(key string) []string {
 			part.WriteByte(c)
 		}
 	}
-	return append(parts, strings.TrimSpace(part.String()))
+	parts = append(parts, strings.TrimSpace(part.String()))
+	return parts
 }
 
 // CheckSetting reports why store cannot take key = value. A Muxy setting is
@@ -216,16 +241,20 @@ func keyParts(key string) []string {
 // holds a dot would be a new key of that name, not one inside an object.
 func CheckSetting(store, key string, value any) error {
 	if key == "" {
-		return fmt.Errorf("%s: an empty key", store)
+		err := fmt.Errorf("%s: an empty key", store)
+		return err
 	}
 	switch store {
 	case "muxy":
-		if _, isTable := value.(map[string]any); isTable {
-			return fmt.Errorf("muxy: %s is a table; name each setting on its own line, with dotted keys quoted, as \"appearance.dark_theme\" = \"Dracula\"", key)
+		_, isTable := value.(map[string]any)
+		if isTable {
+			err := fmt.Errorf("muxy: %s is a table; name each setting on its own line, with dotted keys quoted, as \"appearance.dark_theme\" = \"Dracula\"", key)
+			return err
 		}
 	case "claude":
 		if strings.Contains(key, ".") {
-			return fmt.Errorf("claude: %q is not a top-level key of settings.json; this store sets top-level keys only, so a key inside an object such as permissions is the machine's own", key)
+			err := fmt.Errorf("claude: %q is not a top-level key of settings.json; this store sets top-level keys only, so a key inside an object such as permissions is the machine's own", key)
+			return err
 		}
 	}
 	return nil
@@ -235,11 +264,14 @@ func CheckSetting(store, key string, value any) error {
 // `dotfiles adopt` and [prefs] overrides write it.
 func ParseID(id string) (store, key string, err error) {
 	store, key, ok := strings.Cut(id, ":")
-	if !ok || !slices.Contains(Stores, store) {
-		return "", "", fmt.Errorf("%q does not name an app setting; write <store>:<key> with a store from %v, as \"muxy:terminal.font_size\"", id, Stores)
+	stores := Stores()
+	if !ok || !slices.Contains(stores, store) {
+		err = fmt.Errorf("%q does not name an app setting; write <store>:<key> with a store from %v, as \"muxy:terminal.font_size\"", id, stores)
+		return "", "", err
 	}
 	if key == "" {
-		return "", "", fmt.Errorf("%q names no key", id)
+		err = fmt.Errorf("%q names no key", id)
+		return "", "", err
 	}
 	return store, key, nil
 }

@@ -24,13 +24,16 @@ func Forget(p *plan.Plan, prev *State, ids []string) (*Report, *State, error) {
 	next := prev.clone()
 	report := &Report{}
 	for _, id := range ids {
-		if feature, ok := owned[id]; ok {
-			return nil, nil, fmt.Errorf("%w: %s: %s, enabled here, owns it; disable the feature first, and apply puts back its earlier value",
+		feature, ok := owned[id]
+		if ok {
+			err := fmt.Errorf("%w: %s: %s, enabled here, owns it; disable the feature first, and apply puts back its earlier value",
 				ErrNotForgettable, id, feature)
+			return nil, nil, err
 		}
 		rec, ok := prev.Prefs[id]
 		if !ok {
-			return nil, nil, fmt.Errorf("%w: %s: the state holds no record of it", ErrNotForgettable, id)
+			err := fmt.Errorf("%w: %s: the state holds no record of it", ErrNotForgettable, id)
+			return nil, nil, err
 		}
 		earlier := "no value"
 		if rec.HadPrevious {

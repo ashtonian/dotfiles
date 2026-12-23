@@ -28,11 +28,13 @@ type Job struct {
 func Read(data []byte) (Job, error) {
 	var job Job
 	dec := xml.NewDecoder(bytes.NewReader(data))
-	if err := expectStart(dec, "plist"); err != nil {
-		return job, err
+	expectStartErr := expectStart(dec, "plist")
+	if expectStartErr != nil {
+		return job, expectStartErr
 	}
-	if err := expectStart(dec, "dict"); err != nil {
-		return job, err
+	expectStartErr = expectStart(dec, "dict")
+	if expectStartErr != nil {
+		return job, expectStartErr
 	}
 	strs := map[string]*string{"Label": &job.Label, "StandardOutPath": &job.StandardOutPath, "StandardErrorPath": &job.StandardErrorPath}
 	for {
@@ -40,16 +42,20 @@ func Read(data []byte) (Job, error) {
 		if err != nil {
 			return job, err
 		}
-		if end, ok := tok.(xml.EndElement); ok && end.Name.Local == "dict" {
+		end, ok := tok.(xml.EndElement)
+		if ok && end.Name.Local == "dict" {
 			return job, nil
 		}
 		start, ok := tok.(xml.StartElement)
 		if !ok || start.Name.Local != "key" {
-			return job, fmt.Errorf("property list: want <key> in the root dictionary, got %v", tok)
+			err = fmt.Errorf("property list: want <key> in the root dictionary, got %v", tok)
+			return job, err
 		}
 		var key string
-		if err := dec.DecodeElement(&key, &start); err != nil {
-			return job, fmt.Errorf("property list: %w", err)
+		err = dec.DecodeElement(&key, &start)
+		if err != nil {
+			err = fmt.Errorf("property list: %w", err)
+			return job, err
 		}
 		tok, err = nextElement(dec)
 		if err != nil {
@@ -57,22 +63,29 @@ func Read(data []byte) (Job, error) {
 		}
 		value, ok := tok.(xml.StartElement)
 		if !ok {
-			return job, fmt.Errorf("property list: key %q has no value", key)
+			err = fmt.Errorf("property list: key %q has no value", key)
+			return job, err
 		}
-		if dst, ok := strs[key]; ok {
+		dst, ok := strs[key]
+		if ok {
 			if value.Name.Local != "string" {
-				return job, fmt.Errorf("property list: %s is <%s>, want <string>", key, value.Name.Local)
+				err = fmt.Errorf("property list: %s is <%s>, want <string>", key, value.Name.Local)
+				return job, err
 			}
-			if err := dec.DecodeElement(dst, &value); err != nil {
-				return job, fmt.Errorf("property list: %s: %w", key, err)
+			err = dec.DecodeElement(dst, &value)
+			if err != nil {
+				err = fmt.Errorf("property list: %s: %w", key, err)
+				return job, err
 			}
 			continue
 		}
 		if key == "KeepAlive" {
 			job.KeepAlive = value.Name.Local == "true" || value.Name.Local == "dict"
 		}
-		if err := dec.Skip(); err != nil {
-			return job, fmt.Errorf("property list: %s: %w", key, err)
+		err = dec.Skip()
+		if err != nil {
+			err = fmt.Errorf("property list: %s: %w", key, err)
+			return job, err
 		}
 	}
 }
@@ -83,17 +96,21 @@ func nextElement(dec *xml.Decoder) (xml.Token, error) {
 	for {
 		tok, err := dec.Token()
 		if errors.Is(err, io.EOF) {
-			return nil, errors.New("property list: ends inside the root dictionary")
+			err = errors.New("property list: ends inside the root dictionary")
+			return nil, err
 		}
 		if err != nil {
-			return nil, fmt.Errorf("property list: %w", err)
+			err = fmt.Errorf("property list: %w", err)
+			return nil, err
 		}
 		switch t := tok.(type) {
 		case xml.StartElement, xml.EndElement:
 			return t, nil
 		case xml.CharData:
-			if text := strings.TrimSpace(string(t)); text != "" {
-				return nil, fmt.Errorf("property list: unexpected text %q", text)
+			text := strings.TrimSpace(string(t))
+			if text != "" {
+				err = fmt.Errorf("property list: unexpected text %q", text)
+				return nil, err
 			}
 		}
 	}
@@ -104,14 +121,22 @@ func expectStart(dec *xml.Decoder, name string) error {
 	if err != nil {
 		return err
 	}
-	if start, ok := tok.(xml.StartElement); !ok || start.Name.Local != name {
-		return fmt.Errorf("property list: want <%s>, got %v", name, tok)
+	start, ok := tok.(xml.StartElement)
+	if !ok || start.Name.Local != name {
+		err = fmt.Errorf("property list: want <%s>, got %v", name, tok)
+		return err
 	}
 	return nil
 }
 
-// containers are the property list elements that hold other elements.
-var containers = map[string]bool{"plist": true, "dict": true, "array": true}
+// isContainer reports whether a property list element holds other elements.
+func isContainer(element string) bool {
+	switch element {
+	case "plist", "dict", "array":
+		return true
+	}
+	return false
+}
 
 // Definition fingerprints what launchd reads from a property list: its
 // elements, attributes and values, without comments, the XML declaration, the
@@ -126,29 +151,32 @@ func Definition(data []byte) (string, error) {
 		tok, err := dec.Token()
 		if errors.Is(err, io.EOF) {
 			if len(open) > 0 {
-				return "", errors.New("property list: ends inside <" + open[len(open)-1] + ">")
+				err = errors.New("property list: ends inside <" + open[len(open)-1] + ">")
+				return "", err
 			}
-			return hex.EncodeToString(sum.Sum(nil)), nil
+			definition := hex.EncodeToString(sum.Sum(nil))
+			return definition, nil
 		}
 		if err != nil {
-			return "", fmt.Errorf("property list: %w", err)
+			err = fmt.Errorf("property list: %w", err)
+			return "", err
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
 			open = append(open, t.Name.Local)
-			fmt.Fprintf(sum, "<%s", t.Name.Local)
+			sum.Write([]byte("<" + t.Name.Local))
 			for _, a := range t.Attr {
-				fmt.Fprintf(sum, " %s=%q", a.Name.Local, a.Value)
+				sum.Write(fmt.Appendf(nil, " %s=%q", a.Name.Local, a.Value))
 			}
 			sum.Write([]byte{'>'})
 		case xml.EndElement:
 			open = open[:len(open)-1]
-			fmt.Fprintf(sum, "</%s>", t.Name.Local)
+			sum.Write([]byte("</" + t.Name.Local + ">"))
 		case xml.CharData:
 			// Text between a container's elements lays them out; inside any
 			// other element (key, string, integer, real, date, data) it is a value.
-			if len(open) > 0 && !containers[open[len(open)-1]] {
-				fmt.Fprintf(sum, "%q", string(t))
+			if len(open) > 0 && !isContainer(open[len(open)-1]) {
+				sum.Write(fmt.Appendf(nil, "%q", string(t)))
 			}
 		}
 	}

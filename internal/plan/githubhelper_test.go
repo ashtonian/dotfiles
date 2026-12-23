@@ -33,8 +33,8 @@ func TestGitHubCredentialsComeFromGh(t *testing.T) {
 	result, err := resolve.Resolve(features, profiles, &manifest.Machine{Profiles: []string{"base"}}, "darwin")
 	require.NoError(t, err)
 	root := t.TempDir()
-	p, err := Build(features, result.Runnable(features), result.Values(), result.PrefLayers,
-		Env{Home: filepath.Join(root, "home"), GeneratedDir: filepath.Join(root, "gen"), GOOS: "darwin"})
+	p, err := Build(features, Selection{Enabled: result.Order, Held: result.Held(features)}, result.Values(), result.PrefLayers,
+		Env{Roots: walked(t, repo), Home: filepath.Join(root, "home"), GeneratedDir: filepath.Join(root, "gen"), GOOS: "darwin"})
 	require.NoError(t, err)
 	gitconfig := filepath.Join(root, "gitconfig")
 	require.NoError(t, os.WriteFile(gitconfig, []byte(generated(t, p, "gitconfig")), 0o644))
@@ -43,8 +43,9 @@ func TestGitHubCredentialsComeFromGh(t *testing.T) {
 	require.NoError(t, os.MkdirAll(bin, 0o755))
 	calls := filepath.Join(root, "calls")
 	recorder := func(name, op string) string {
-		return "#!/bin/sh\necho \"" + name + " " + op + "\" >> \"$CALLS\"\ncat >/dev/null\n" +
+		recorder := "#!/bin/sh\necho \"" + name + " " + op + "\" >> \"$CALLS\"\ncat >/dev/null\n" +
 			"if [ \"" + op + "\" = get ]; then printf 'username=" + name + "\\npassword=secret\\n'; fi\n"
+		return recorder
 	}
 	// gh is called as `gh auth git-credential <op>`, the keychain helper as
 	// `git-credential-osxkeychain <op>`; each script records the op it got.
@@ -53,7 +54,7 @@ func TestGitHubCredentialsComeFromGh(t *testing.T) {
 		[]byte(recorder("osxkeychain", "$1")), 0o755))
 
 	git := func(stdin string, args ...string) string {
-		cmd := exec.Command(gitBin, args...)
+		cmd := exec.CommandContext(t.Context(), gitBin, args...)
 		cmd.Env = []string{
 			"HOME=" + filepath.Join(root, "home"),
 			"PATH=" + bin + ":/usr/bin:/bin",
@@ -65,7 +66,8 @@ func TestGitHubCredentialsComeFromGh(t *testing.T) {
 		}
 		cmd.Stdin = strings.NewReader(stdin)
 		out, _ := cmd.Output()
-		return string(out)
+		printed := string(out)
+		return printed
 	}
 	recorded := func() []string {
 		data, err := os.ReadFile(calls)
@@ -74,7 +76,8 @@ func TestGitHubCredentialsComeFromGh(t *testing.T) {
 		}
 		require.NoError(t, err)
 		require.NoError(t, os.Remove(calls))
-		return strings.Split(strings.TrimSpace(string(data)), "\n")
+		recorded := strings.Split(strings.TrimSpace(string(data)), "\n")
+		return recorded
 	}
 
 	for _, host := range []string{"github.com", "gist.github.com"} {

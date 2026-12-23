@@ -33,7 +33,7 @@ func TestParseRejectsWhatAdoptCouldNotRewrite(t *testing.T) {
 		{"multi-line value", "fonts = [\n  \"a\",\n]\n", "muxy.toml:1: each setting is one"},
 		{"two lines for one key", "\"a.b\" = 1\n'a.b' = 2\n", `muxy.toml:2: "a.b" is already set on line 1`},
 		{"a dotted key", "permissions.defaultMode = \"acceptEdits\"\n",
-			`muxy.toml:1: permissions.defaultMode is a dotted key, which TOML reads as a table; to name one setting whose key holds a dot, quote it, as "permissions.defaultMode" = ...`},
+			`muxy.toml:1: permissions.defaultMode is a dotted key, which TOML reads as a table; to name one setting whose key holds a dot, quote it, as "permissions.defaultMode" = <value>`},
 		{"a partly quoted dotted key", "appearance.\"dark_theme\" = \"Dracula\"\n", "is a dotted key"},
 		{"a date", "when = 2026-11-20\n", "muxy.toml:1: when: a time.Time is not a setting value"},
 		{"not a number", "ratio = nan\n", "muxy.toml:1: ratio: NaN has no JSON form"},
@@ -79,7 +79,7 @@ func TestSetLineRewritesAManifestsOverride(t *testing.T) {
 		`"muxy:terminal.font_size" = 12.5 # the small screen`, 1), string(after))
 
 	_, err = SetLine("machine.toml", []byte("[prefs]\n\"muxy:a\" = 1\n"), "prefs", "muxy:b", int64(2))
-	assert.ErrorContains(t, err, `machine.toml does not set "muxy:b" on a line of its own in [prefs]`)
+	require.ErrorContains(t, err, `machine.toml does not set "muxy:b" on a line of its own in [prefs]`)
 	_, err = SetLine("machine.toml", []byte("prefs = { \"muxy:a\" = 1 }\n"), "prefs", "muxy:a", int64(2))
 	assert.ErrorContains(t, err, "on a line of its own in [prefs]")
 }
@@ -151,10 +151,10 @@ func TestEqualComparesNumbersByValue(t *testing.T) {
 }
 
 func TestCheckSettingKeepsMuxySettingsToOneKey(t *testing.T) {
-	assert.NoError(t, CheckSetting("muxy", "appearance.dark_theme", "Dracula"))
-	assert.ErrorContains(t, CheckSetting("muxy", "appearance", map[string]any{"dark_theme": "Dracula"}),
+	require.NoError(t, CheckSetting("muxy", "appearance.dark_theme", "Dracula"))
+	require.ErrorContains(t, CheckSetting("muxy", "appearance", map[string]any{"dark_theme": "Dracula"}),
 		"muxy: appearance is a table")
-	assert.NoError(t, CheckSetting("claude", "permissions", map[string]any{"allow": []any{"Read"}}),
+	require.NoError(t, CheckSetting("claude", "permissions", map[string]any{"allow": []any{"Read"}}),
 		"a Claude Code setting can be an object")
 	assert.ErrorContains(t, CheckSetting("claude", "permissions.defaultMode", "acceptEdits"),
 		`claude: "permissions.defaultMode" is not a top-level key of settings.json`)

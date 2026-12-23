@@ -40,7 +40,8 @@ func claudeHome(t *testing.T, content string) (*Claude, string) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 		require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 	}
-	return NewClaude(home), path
+	claude := NewClaude(home)
+	return claude, path
 }
 
 func TestClaudeSetChangesOnlyTheKey(t *testing.T) {
@@ -73,6 +74,13 @@ func TestClaudeSetChangesOnlyTheKey(t *testing.T) {
 	assert.Equal(t, want, string(got), "unsetting the added key restores the file")
 }
 
+// draculaSettings is the exact text of a settings file whose one setting is
+// the dracula theme: the layout is part of what Set writes.
+func draculaSettings() string {
+	text := strings.Join([]string{"{", `  "theme": "custom:dracula"`, "}", ""}, "\n")
+	return text
+}
+
 func TestClaudeCreatesAMissingFilePrivately(t *testing.T) {
 	ctx := context.Background()
 	c, path := claudeHome(t, "")
@@ -83,7 +91,7 @@ func TestClaudeCreatesAMissingFilePrivately(t *testing.T) {
 	require.NoError(t, c.Set(ctx, "theme", "custom:dracula"))
 	got, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Equal(t, "{\n  \"theme\": \"custom:dracula\"\n}\n", string(got))
+	assert.Equal(t, draculaSettings(), string(got))
 	info, err := os.Stat(path)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
@@ -105,8 +113,8 @@ func TestClaudeRefusesAFileThatIsNotAnObject(t *testing.T) {
 	ctx := context.Background()
 	c, path := claudeHome(t, "[1, 2]\n")
 	_, _, err := c.Get(ctx, "theme")
-	assert.ErrorContains(t, err, "not a JSON object")
-	assert.ErrorContains(t, c.Set(ctx, "theme", "dark"), "not a JSON object")
+	require.ErrorContains(t, err, "not a JSON object")
+	require.ErrorContains(t, c.Set(ctx, "theme", "dark"), "not a JSON object")
 	got, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, "[1, 2]\n", string(got), "a file it cannot read is left alone")
@@ -127,11 +135,11 @@ func TestClaudeWritesThroughALinkedSettingsFile(t *testing.T) {
 	assert.Equal(t, kept, dest)
 	data, err := os.ReadFile(kept)
 	require.NoError(t, err)
-	assert.Equal(t, "{\n  \"theme\": \"custom:dracula\"\n}\n", string(data))
+	assert.Equal(t, draculaSettings(), string(data))
 
 	require.NoError(t, os.Remove(kept))
 	err = NewClaude(home).Set(context.Background(), "theme", "dark")
-	assert.ErrorContains(t, err, "is a link to a file that cannot be written")
+	require.ErrorContains(t, err, "is a link to a file that cannot be written")
 	_, err = os.Readlink(link)
 	assert.NoError(t, err, "a dangling link is left for the owner, not replaced")
 }

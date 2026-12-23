@@ -28,7 +28,8 @@ type Claude struct {
 
 // NewClaude returns the store for the user settings under home.
 func NewClaude(home string) *Claude {
-	return &Claude{path: filepath.Join(home, ".claude", "settings.json")}
+	claude := &Claude{path: filepath.Join(home, ".claude", "settings.json")}
+	return claude
 }
 
 // Get returns key's value, and false when the file or the key is missing.
@@ -38,18 +39,21 @@ func (c *Claude) Get(_ context.Context, key string) (any, bool, error) {
 		return nil, false, nil
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("reading %s: %w", c.path, err)
+		err = fmt.Errorf("reading %s: %w", c.path, err)
+		return nil, false, err
 	}
 	members, err := parseObject(data)
 	if err != nil {
-		return nil, false, fmt.Errorf("reading %s: %w", c.path, err)
+		err = fmt.Errorf("reading %s: %w", c.path, err)
+		return nil, false, err
 	}
 	// JSON.parse, as Claude Code reads it, keeps the last of a repeated key.
 	for i := len(members) - 1; i >= 0; i-- {
 		if members[i].key == key {
 			v, err := DecodeJSON(members[i].value)
 			if err != nil {
-				return nil, false, fmt.Errorf("reading %s: %s: %w", c.path, key, err)
+				err = fmt.Errorf("reading %s: %s: %w", c.path, key, err)
+				return nil, false, err
 			}
 			return v, true, nil
 		}
@@ -61,9 +65,10 @@ func (c *Claude) Get(_ context.Context, key string) (any, bool, error) {
 func (c *Claude) Set(ctx context.Context, key string, value any) error {
 	raw, err := EncodeJSON(value)
 	if err != nil {
-		return fmt.Errorf("setting %s in %s: %w", key, c.path, err)
+		err = fmt.Errorf("setting %s in %s: %w", key, c.path, err)
+		return err
 	}
-	return c.update(ctx, key, func(members []member) []member {
+	err = c.update(ctx, key, func(members []member) []member {
 		found := false
 		for i := range members {
 			if members[i].key == key {
@@ -76,11 +81,12 @@ func (c *Claude) Set(ctx context.Context, key string, value any) error {
 		}
 		return members
 	})
+	return err
 }
 
 // Unset removes key.
 func (c *Claude) Unset(ctx context.Context, key string) error {
-	return c.update(ctx, key, func(members []member) []member {
+	err := c.update(ctx, key, func(members []member) []member {
 		kept := members[:0]
 		for _, m := range members {
 			if m.key != key {
@@ -89,6 +95,7 @@ func (c *Claude) Unset(ctx context.Context, key string) error {
 		}
 		return kept
 	})
+	return err
 }
 
 // update rewrites the file with change applied. Claude Code may write the
@@ -97,7 +104,8 @@ func (c *Claude) Unset(ctx context.Context, key string) error {
 // concurrent write is lost to the rename itself.
 func (c *Claude) update(ctx context.Context, key string, change func([]member) []member) error {
 	for range claudeWriteAttempts {
-		if err := ctx.Err(); err != nil {
+		err := ctx.Err()
+		if err != nil {
 			return err
 		}
 		before, mode, err := c.read()
@@ -106,13 +114,16 @@ func (c *Claude) update(ctx context.Context, key string, change func([]member) [
 		}
 		members := []member{}
 		if before != nil {
-			if members, err = parseObject(before); err != nil {
-				return fmt.Errorf("reading %s: %w", c.path, err)
+			members, err = parseObject(before)
+			if err != nil {
+				err = fmt.Errorf("reading %s: %w", c.path, err)
+				return err
 			}
 		}
 		after, err := renderObject(change(members), before == nil || bytes.HasSuffix(before, []byte("\n")))
 		if err != nil {
-			return fmt.Errorf("setting %s in %s: %w", key, c.path, err)
+			err = fmt.Errorf("setting %s in %s: %w", key, c.path, err)
+			return err
 		}
 		if bytes.Equal(before, after) {
 			return nil
@@ -125,17 +136,21 @@ func (c *Claude) update(ctx context.Context, key string, change func([]member) [
 			continue
 		}
 		if before == nil {
-			if err := os.MkdirAll(filepath.Dir(c.path), 0o700); err != nil {
-				return fmt.Errorf("creating %s: %w", filepath.Dir(c.path), err)
+			mkdirAllErr := os.MkdirAll(filepath.Dir(c.path), 0o700)
+			if mkdirAllErr != nil {
+				err = fmt.Errorf("creating %s: %w", filepath.Dir(c.path), mkdirAllErr)
+				return err
 			}
 		}
 		target, err := c.target()
 		if err != nil {
 			return err
 		}
-		return atomicfile.Write(target, after, mode)
+		err = atomicfile.Write(target, after, mode)
+		return err
 	}
-	return fmt.Errorf("setting %s in %s: the file kept changing while it was being written", key, c.path)
+	err := fmt.Errorf("setting %s in %s: the file kept changing while it was being written", key, c.path)
+	return err
 }
 
 // target is the file a write replaces: the settings file, or the file it
@@ -143,15 +158,18 @@ func (c *Claude) update(ctx context.Context, key string, change func([]member) [
 // linked.
 func (c *Claude) target() (string, error) {
 	info, err := os.Lstat(c.path)
-	if errors.Is(err, fs.ErrNotExist) || (err == nil && info.Mode()&fs.ModeSymlink == 0) {
+	notLink := errors.Is(err, fs.ErrNotExist) || (err == nil && info.Mode()&fs.ModeSymlink == 0)
+	if notLink {
 		return c.path, nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("reading %s: %w", c.path, err)
+		err = fmt.Errorf("reading %s: %w", c.path, err)
+		return "", err
 	}
 	resolved, err := filepath.EvalSymlinks(c.path)
 	if err != nil {
-		return "", fmt.Errorf("%s is a link to a file that cannot be written: %w", c.path, err)
+		err = fmt.Errorf("%s is a link to a file that cannot be written: %w", c.path, err)
+		return "", err
 	}
 	return resolved, nil
 }
@@ -164,13 +182,16 @@ func (c *Claude) read() ([]byte, fs.FileMode, error) {
 		return nil, 0o600, nil
 	}
 	if err != nil {
-		return nil, 0, fmt.Errorf("reading %s: %w", c.path, err)
+		err = fmt.Errorf("reading %s: %w", c.path, err)
+		return nil, 0, err
 	}
 	info, err := os.Stat(c.path)
 	if err != nil {
-		return nil, 0, fmt.Errorf("reading %s: %w", c.path, err)
+		err = fmt.Errorf("reading %s: %w", c.path, err)
+		return nil, 0, err
 	}
-	return data, info.Mode().Perm(), nil
+	perm := info.Mode().Perm()
+	return data, perm, nil
 }
 
 // member is one top-level key of a JSON object and its value as written.
@@ -182,8 +203,10 @@ type member struct {
 // parseObject lists a JSON object's top-level members in order.
 func parseObject(data []byte) ([]member, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
-		return nil, errors.New("not a JSON object")
+	token, tokenErr := dec.Token()
+	if tokenErr != nil || token != json.Delim('{') {
+		err := errors.New("not a JSON object")
+		return nil, err
 	}
 	var members []member
 	for dec.More() {
@@ -193,19 +216,25 @@ func parseObject(data []byte) ([]member, error) {
 		}
 		key, ok := tok.(string)
 		if !ok {
-			return nil, errors.New("not a JSON object")
+			err = errors.New("not a JSON object")
+			return nil, err
 		}
 		var value json.RawMessage
-		if err := dec.Decode(&value); err != nil {
-			return nil, fmt.Errorf("%s: %w", key, err)
+		err = dec.Decode(&value)
+		if err != nil {
+			err = fmt.Errorf("%s: %w", key, err)
+			return nil, err
 		}
 		members = append(members, member{key: key, value: value})
 	}
-	if _, err := dec.Token(); err != nil {
+	_, err := dec.Token()
+	if err != nil {
 		return nil, err
 	}
-	if _, err := dec.Token(); err == nil {
-		return nil, errors.New("more than one JSON value")
+	_, err = dec.Token()
+	if err == nil {
+		err = errors.New("more than one JSON value")
+		return nil, err
 	}
 	return members, nil
 }
@@ -229,11 +258,13 @@ func renderObject(members []member, newline bool) ([]byte, error) {
 	}
 	compact.WriteByte('}')
 	var out bytes.Buffer
-	if err := json.Indent(&out, compact.Bytes(), "", "  "); err != nil {
+	err := json.Indent(&out, compact.Bytes(), "", "  ")
+	if err != nil {
 		return nil, err
 	}
 	if newline {
 		out.WriteByte('\n')
 	}
-	return out.Bytes(), nil
+	indented := out.Bytes()
+	return indented, nil
 }

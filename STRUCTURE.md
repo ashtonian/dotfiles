@@ -12,19 +12,22 @@ This file maps the checked-in implementation.
 ├── config.sh                # Optional system/app preferences
 ├── sync.sh                  # Signed Git publication, engine build and apply, packages, native Claude Code
 ├── go.mod                   # The feature engine's Go module
-├── cmd/dotfiles/            # Engine command: init, apply, doctor, status, check, adopt
+├── .golangci.yml            # golangci-lint configuration for the engine
+├── cmd/dotfiles/            # Engine command: init, apply, doctor, status, check, overlays, adopt, forget
 ├── cmd/drive-exec/          # The launcher the drive jobs run under, so one grant per kind of drive covers them (macOS)
 ├── internal/manifest/       # Feature, profile and machine manifests from the repository and overlays; strict parsing and validation
 ├── internal/resolve/        # Defaults, profiles, machine overrides; requirements, conflicts, platforms, settings
-├── internal/plan/           # Links, managed copies, generated outputs, stubs, LaunchAgents and app settings to install
-├── internal/apply/          # Converge on a plan; unfold old stow links, retire, adopt, LaunchAgents, app settings, feature hooks and checks, state, teardown, locking
+├── internal/inventory/      # The files a checkout offers to install: the ones git tracks, or every file of an export
+├── internal/plan/           # Links, managed copies, generated outputs, stubs, LaunchAgents and app settings to install; held features
+├── internal/apply/          # Converge on a plan; unfold old stow links, retire, adopt, LaunchAgents, app settings, feature hooks and checks in their own process groups, the terminal lent to sudo hooks, state, teardown, locking
 ├── internal/launchd/        # LaunchAgent plist reading; launchctl print, bootstrap and bootout in gui/<uid>
 ├── internal/prefs/          # App settings owned key by key: prefs files, and the Muxy and Claude Code stores
 ├── internal/atomicfile/     # Write beside, then rename into place
+├── internal/gorules/        # The ruleguard rules golangci-lint runs
 ├── internal/driveexec/      # drive-exec: start a job's command, pass stop signals on, start nothing while a drive without a grant is mounted; the grant probe and check (standard library only)
 ├── features/<id>/           # feature.toml, home/ (mirrors $HOME), fragments such as gitconfig, launchagents/, prefs files
 ├── profiles/                # Named feature sets: base, dev, desktop, server, work, studio
-├── .github/workflows/ci.yml # Engine tests on macOS and Ubuntu; shell suite on macOS; Finder checks on macOS 27
+├── .github/workflows/ci.yml # Engine lint and tests on macOS and Ubuntu; shell suite on macOS; Finder checks on macOS 27
 ├── .github/scripts/tested-merge.sh # Lets a push to master skip the jobs its tested pull request merge already passed
 ├── bin/                     # Executable entry points
 ├── lib_sh/                  # Libraries sourced by Zsh or config.sh
@@ -55,7 +58,7 @@ sourced by the modular Zsh configuration.
 ## Features
 
 Each directory under `features/` is one feature; `home/` mirrors `$HOME`, and
-`apply` links every file under a `link` entry on its own. `retire` lists where
+`apply` links every file git tracks under a `link` entry on its own. `retire` lists where
 the old stow package linked a file, so `apply` removes the link on a machine
 where the feature is off. A `launch_agent` is a plist template under the
 feature's `launchagents/`, installed into `~/Library/LaunchAgents` and loaded.

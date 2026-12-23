@@ -103,9 +103,9 @@ func TestDefinitionIgnoresCommentsAndLayout(t *testing.T) {
 		"an attribute":    strings.Replace(base, `version="1.0"`, `version="2.0"`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := Definition([]byte(other))
-			require.NoError(t, err)
-			assert.NotEqual(t, want, got)
+			changed, changedErr := Definition([]byte(other))
+			require.NoError(t, changedErr)
+			assert.NotEqual(t, want, changed)
 		})
 	}
 	_, err = Definition([]byte("<plist><dict>"))
@@ -152,7 +152,8 @@ func (f *fakeLaunchctl) calls(t *testing.T) []string {
 		return nil
 	}
 	require.NoError(t, err)
-	return strings.Split(strings.TrimSpace(string(data)), "\n")
+	calls := strings.Split(strings.TrimSpace(string(data)), "\n")
+	return calls
 }
 
 func TestClientLoadsChecksAndUnloadsInTheGUIDomain(t *testing.T) {

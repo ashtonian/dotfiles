@@ -7,15 +7,16 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/ashtonian/dotfiles/internal/inventory"
 	"github.com/ashtonian/dotfiles/internal/launchd"
 	"github.com/ashtonian/dotfiles/internal/manifest"
 	"github.com/ashtonian/dotfiles/internal/prefs"
@@ -24,13 +25,23 @@ import (
 
 // ErrPlan wraps failures caused by the features themselves, such as a missing
 // source file or two features claiming one target.
-var ErrPlan = errors.New("cannot plan features")
+var ErrPlan = errors.New("planning features")
 
-// Env is where a plan lands.
+// Env is where a plan lands and what it installs from.
 type Env struct {
 	Home         string // the user's home directory
 	GeneratedDir string // where generated outputs go, such as ~/.config/dotfiles/generated
 	GOOS         string
+	// Roots are the checkouts the features come from, each with the files it
+	// offers. A link or copy entry installs only those, so every checkout of
+	// one revision installs the same files.
+	Roots []Root
+}
+
+// Root is a checkout that holds features, and its installable files.
+type Root struct {
+	Dir   string
+	Files *inventory.Files
 }
 
 // Link is a file in $HOME that should be a symlink to a tracked file.
@@ -101,7 +112,10 @@ type Pref struct {
 
 // ID names the setting in reports, the state file, `dotfiles adopt` and
 // [prefs] overrides, as <store>:<key>.
-func (p Pref) ID() string { return p.Store + ":" + p.Key }
+func (p Pref) ID() string {
+	id := p.Store + ":" + p.Key
+	return id
+}
 
 // SetBy names where Value comes from: the feature that owns the setting, or
 // the layer that overrides it.
@@ -127,10 +141,28 @@ type Hook struct {
 	Env []string
 }
 
+// Selection is the features a plan covers.
+type Selection struct {
+	// Enabled lists the enabled features, in dependency order.
+	Enabled []string
+	// Held maps the enabled features to leave as they are to what each waits
+	// for; see resolve.Result.Held.
+	Held map[string]string
+	// Installed holds the features the last apply recorded as installed. A
+	// held feature among them keeps its part of the generated outputs; one
+	// that was never installed has no part in them yet.
+	Installed map[string]bool
+}
+
 // Plan is the desired state for one machine.
 type Plan struct {
 	// Enabled lists the enabled features, in dependency order.
-	Enabled      []string
+	Enabled []string
+	// Held maps the enabled features apply leaves as they are to what each
+	// waits for. Their links, copies, stubs, LaunchAgents, app settings and
+	// hooks are planned like any other feature's, so nothing else claims
+	// them and nothing removes them; apply skips them.
+	Held         map[string]string
 	Links        []Link
 	Copies       []Copy
 	Generated    []File
@@ -151,18 +183,25 @@ type Plan struct {
 	// Hooks lists the enabled features that have hooks or a check, in
 	// feature order.
 	Hooks []Hook
+	// Untracked lists the files under the enabled features' link and copy
+	// entries that git neither tracks nor ignores. Nothing installs one
+	// until `git add` makes it part of the checkout.
+	Untracked []string
 }
 
-// Build plans the enabled features, in dependency order. values holds the
+// Build plans the selected features, in dependency order. values holds the
 // resolved settings, by setting name; overrides are the [prefs] tables that
 // replace the values the features' prefs files give, lowest precedence first.
-func Build(features map[string]*manifest.Feature, order []string, values map[string]any,
+func Build(features map[string]*manifest.Feature, selection Selection, values map[string]any,
 	overrides []resolve.PrefLayer, env Env) (*Plan, error) {
-	p := &Plan{Enabled: slices.Clone(order)}
+	order := selection.Enabled
+	p := &Plan{Enabled: slices.Clone(order), Held: maps.Clone(selection.Held)}
 	owner := map[string]string{} // target -> feature, to catch two features claiming one file
 	claim := func(target, feature string) error {
-		if prev, ok := owner[target]; ok {
-			return fmt.Errorf("%w: %s and %s both install %s", ErrPlan, prev, feature, target)
+		prev, ok := owner[target]
+		if ok {
+			err := fmt.Errorf("%w: %s and %s both install %s", ErrPlan, prev, feature, target)
+			return err
 		}
 		owner[target] = feature
 		return nil
@@ -170,23 +209,31 @@ func Build(features map[string]*manifest.Feature, order []string, values map[str
 
 	for _, id := range order {
 		f := features[id]
+		offered, rootErr := sourcesOf(f, env.Roots)
+		if rootErr != nil {
+			return nil, rootErr
+		}
 		for _, entry := range f.Provides.Link {
-			files, err := expand(f, entry)
+			files, untracked, err := offered.expand(entry)
 			if err != nil {
 				return nil, err
 			}
+			p.Untracked = append(p.Untracked, untracked...)
 			var unless []string
-			if held, ok := f.Provides.LinkUnlessExists[entry]; ok {
+			holders, ok := f.Provides.LinkUnlessExists[entry]
+			if ok {
 				if underLibrary(entry) {
-					return nil, fmt.Errorf("%w: %s: link_unless_exists %s: files under Library/ are installed as copies on macOS, which it cannot hold", ErrPlan, id, entry)
+					err = fmt.Errorf("%w: %s: link_unless_exists %s: files under Library/ are installed as copies on macOS, which it cannot hold", ErrPlan, id, entry)
+					return nil, err
 				}
-				for _, path := range held {
+				for _, path := range holders {
 					unless = append(unless, homePath(path, env.Home))
 				}
 			}
 			for _, rel := range files {
 				target := filepath.Join(env.Home, rel)
-				if err := claim(target, id); err != nil {
+				err = claim(target, id)
+				if err != nil {
 					return nil, err
 				}
 				source := filepath.Join(f.Dir, "home", rel)
@@ -201,27 +248,33 @@ func Build(features map[string]*manifest.Feature, order []string, values map[str
 		}
 		for _, rel := range slices.Sorted(maps.Keys(f.Provides.LinkGenerated)) {
 			name := f.Provides.LinkGenerated[rel]
-			if !slices.Contains(generatedNames(), name) {
-				return nil, fmt.Errorf("%w: %s: link_generated %s: %q is not a generated output (want one of %s)",
+			names := generatedNames()
+			if !slices.Contains(names, name) {
+				err := fmt.Errorf("%w: %s: link_generated %s: %q is not a generated output (want one of %s)",
 					ErrPlan, id, rel, name, strings.Join(generatedNames(), ", "))
+				return nil, err
 			}
 			if env.GOOS == "darwin" && underLibrary(rel) {
-				return nil, fmt.Errorf("%w: %s: link_generated %s: files under Library/ are installed as copies on macOS, and a generated output cannot be", ErrPlan, id, rel)
+				err := fmt.Errorf("%w: %s: link_generated %s: files under Library/ are installed as copies on macOS, and a generated output cannot be", ErrPlan, id, rel)
+				return nil, err
 			}
 			target := filepath.Join(env.Home, filepath.FromSlash(rel))
-			if err := claim(target, id); err != nil {
+			err := claim(target, id)
+			if err != nil {
 				return nil, err
 			}
 			p.Links = append(p.Links, Link{Target: target, Source: filepath.Join(env.GeneratedDir, name), Feature: id})
 		}
 		for _, entry := range f.Provides.Copy {
-			files, err := expand(f, entry)
+			files, untracked, err := offered.expand(entry)
 			if err != nil {
 				return nil, err
 			}
+			p.Untracked = append(p.Untracked, untracked...)
 			for _, rel := range files {
 				target := filepath.Join(env.Home, rel)
-				if err := claim(target, id); err != nil {
+				err = claim(target, id)
+				if err != nil {
 					return nil, err
 				}
 				p.Copies = append(p.Copies, Copy{Target: target, Source: filepath.Join(f.Dir, "home", rel), Feature: id})
@@ -229,18 +282,23 @@ func Build(features map[string]*manifest.Feature, order []string, values map[str
 		}
 		for _, script := range f.Provides.Bin {
 			source := filepath.Join(f.Dir, filepath.FromSlash(script))
-			if info, err := os.Stat(source); err != nil || !info.Mode().IsRegular() {
-				return nil, fmt.Errorf("%w: %s: bin %s is not a file", ErrPlan, id, script)
+			info, err := os.Stat(source)
+			notFile := err != nil || !info.Mode().IsRegular()
+			if notFile {
+				err = fmt.Errorf("%w: %s: bin %s is not a file", ErrPlan, id, script)
+				return nil, err
 			}
 			target := filepath.Join(env.Home, ".local", "bin", filepath.Base(source))
-			if err := claim(target, id); err != nil {
+			err = claim(target, id)
+			if err != nil {
 				return nil, err
 			}
 			p.Links = append(p.Links, Link{Target: target, Source: source, Feature: id})
 		}
 		for _, s := range f.Provides.Stub {
 			target := filepath.Join(env.Home, filepath.FromSlash(s.Path))
-			if err := claim(target, id); err != nil {
+			err := claim(target, id)
+			if err != nil {
 				return nil, err
 			}
 			p.Stubs = append(p.Stubs, Stub{Path: target, Line: s.Line, Feature: id, Before: s.Before, KeepExisting: s.KeepExisting})
@@ -253,7 +311,8 @@ func Build(features map[string]*manifest.Feature, order []string, values map[str
 			if err != nil {
 				return nil, err
 			}
-			if err := claim(agent.Target, id); err != nil {
+			err = claim(agent.Target, id)
+			if err != nil {
 				return nil, err
 			}
 			p.LaunchAgents = append(p.LaunchAgents, agent)
@@ -262,14 +321,18 @@ func Build(features map[string]*manifest.Feature, order []string, values map[str
 			source := filepath.Join(f.Dir, filepath.FromSlash(f.Provides.Prefs[store]))
 			entries, err := prefs.ReadFile(source)
 			if err != nil {
-				return nil, fmt.Errorf("%w: %s: %w", ErrPlan, id, err)
+				err = fmt.Errorf("%w: %s: %w", ErrPlan, id, err)
+				return nil, err
 			}
 			for _, e := range entries {
-				if err := prefs.CheckSetting(store, e.Key, e.Value); err != nil {
-					return nil, fmt.Errorf("%w: %s: %s:%d: %w", ErrPlan, id, source, e.Line, err)
+				err = prefs.CheckSetting(store, e.Key, e.Value)
+				if err != nil {
+					err = fmt.Errorf("%w: %s: %s:%d: %w", ErrPlan, id, source, e.Line, err)
+					return nil, err
 				}
 				pref := Pref{Store: store, Key: e.Key, Value: e.Value, Feature: id, Shared: e.Value, File: source}
-				if err := claim(pref.ID(), id); err != nil {
+				err = claim(pref.ID(), id)
+				if err != nil {
 					return nil, err
 				}
 				p.Prefs = append(p.Prefs, pref)
@@ -284,7 +347,8 @@ func Build(features map[string]*manifest.Feature, order []string, values map[str
 		}
 	}
 
-	if err := overridePrefs(p, features, order, overrides); err != nil {
+	err := overridePrefs(p, features, order, overrides)
+	if err != nil {
 		return nil, err
 	}
 
@@ -298,7 +362,8 @@ func Build(features map[string]*manifest.Feature, order []string, values map[str
 	for _, id := range ids {
 		for _, rel := range features[id].Retire {
 			target := filepath.Join(env.Home, filepath.FromSlash(rel))
-			if _, installed := owner[target]; !installed {
+			_, installed := owner[target]
+			if !installed {
 				p.Retire = append(p.Retire, target)
 			}
 		}
@@ -317,7 +382,14 @@ func Build(features map[string]*manifest.Feature, order []string, values map[str
 		}
 	}
 
-	generated, err := generate(features, order, values, env)
+	// A held feature that was never installed has no part in the outputs yet.
+	absent := map[string]bool{}
+	for id := range selection.Held {
+		if !selection.Installed[id] {
+			absent[id] = true
+		}
+	}
+	generated, err := generate(features, order, absent, values, env)
 	if err != nil {
 		return nil, err
 	}
@@ -325,12 +397,6 @@ func Build(features map[string]*manifest.Feature, order []string, values map[str
 	return p, nil
 }
 
-// overridePrefs applies the [prefs] tables over the values the features'
-// prefs files give, in order, so the last layer that names a setting decides
-// it. A table names only settings a feature owns. The machine manifest
-// describes this machine, so it names one a feature enabled here owns. A
-// profile is shared by machines that turn features on and off, so one it
-// names may belong to a feature that is off here, and is then left out.
 // IgnoredPref is a machine manifest override of an app setting that only a
 // feature off on this machine owns.
 type IgnoredPref struct {
@@ -339,6 +405,12 @@ type IgnoredPref struct {
 	File    string // the machine manifest
 }
 
+// overridePrefs applies the [prefs] tables over the values the features'
+// prefs files give, in order, so the last layer that names a setting decides
+// it. A table names only settings a feature owns. The machine manifest
+// describes this machine, so it names one a feature enabled here owns. A
+// profile is shared by machines that turn features on and off, so one it
+// names may belong to a feature that is off here, and is then left out.
 func overridePrefs(p *Plan, features map[string]*manifest.Feature, order []string, layers []resolve.PrefLayer) error {
 	at := make(map[string]int, len(p.Prefs))
 	for i, pr := range p.Prefs {
@@ -354,24 +426,31 @@ func overridePrefs(p *Plan, features map[string]*manifest.Feature, order []strin
 			value := layer.Values[id]
 			store, key, err := prefs.ParseID(id)
 			if err != nil {
-				return fmt.Errorf("%w: %s: [prefs]: %w", ErrPlan, where, err)
+				err = fmt.Errorf("%w: %s: [prefs]: %w", ErrPlan, where, err)
+				return err
 			}
-			if err := prefs.CheckValue(value); err != nil {
-				return fmt.Errorf("%w: %s: [prefs] %q: %w", ErrPlan, where, id, err)
+			checkValueErr := prefs.CheckValue(value)
+			if checkValueErr != nil {
+				err = fmt.Errorf("%w: %s: [prefs] %q: %w", ErrPlan, where, id, checkValueErr)
+				return err
 			}
-			if err := prefs.CheckSetting(store, key, value); err != nil {
-				return fmt.Errorf("%w: %s: [prefs] %q: %w", ErrPlan, where, id, err)
+			checkSettingErr := prefs.CheckSetting(store, key, value)
+			if checkSettingErr != nil {
+				err = fmt.Errorf("%w: %s: [prefs] %q: %w", ErrPlan, where, id, checkSettingErr)
+				return err
 			}
 			i, owned := at[id]
 			if !owned {
 				if off == nil {
-					if off, err = offPrefs(features, order); err != nil {
+					off, err = offPrefs(features, order)
+					if err != nil {
 						return err
 					}
 				}
 				feature, ok := off[id]
 				if !ok {
-					return fmt.Errorf("%w: %s: [prefs] %q: no feature owns this setting", ErrPlan, where, id)
+					err = fmt.Errorf("%w: %s: [prefs] %q: no feature owns this setting", ErrPlan, where, id)
+					return err
 				}
 				// Its feature is off here. A profile is shared by machines
 				// that turn features on and off, so only the machine's own
@@ -401,7 +480,8 @@ func offPrefs(features map[string]*manifest.Feature, order []string) (map[string
 		for store, file := range f.Provides.Prefs {
 			entries, err := prefs.ReadFile(filepath.Join(f.Dir, filepath.FromSlash(file)))
 			if err != nil {
-				return nil, fmt.Errorf("%w: %s: %w", ErrPlan, id, err)
+				err = fmt.Errorf("%w: %s: %w", ErrPlan, id, err)
+				return nil, err
 			}
 			for _, e := range entries {
 				owned[store+":"+e.Key] = id
@@ -411,41 +491,56 @@ func offPrefs(features map[string]*manifest.Feature, order []string) (map[string
 	return owned, nil
 }
 
-// expand lists the files under <feature>/home/<entry>, relative to home/. A
-// directory expands to every file inside it, so no directory is ever linked.
-func expand(f *manifest.Feature, entry string) ([]string, error) {
-	root := filepath.Join(f.Dir, "home")
-	start := filepath.Join(root, filepath.FromSlash(entry))
-	info, err := os.Lstat(start)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s: %s: %w", ErrPlan, f.ID, entry, err)
+// sources are the files one feature's root offers under the feature's home/.
+type sources struct {
+	feature *manifest.Feature
+	files   *inventory.Files
+	home    string // the feature's home/, slash-separated and relative to its root
+}
+
+// sourcesOf finds the root f installs files from. A feature that links and
+// copies nothing needs none.
+func sourcesOf(f *manifest.Feature, roots []Root) (sources, error) {
+	offered := sources{feature: f}
+	entries := len(f.Provides.Link) + len(f.Provides.Copy)
+	if entries == 0 {
+		return offered, nil
 	}
-	if !info.IsDir() {
-		rel, err := filepath.Rel(root, start)
-		return []string{rel}, err
-	}
-	var files []string
-	err = filepath.WalkDir(start, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	for _, root := range roots {
+		rel, err := filepath.Rel(root.Dir, f.Dir)
+		outside := err != nil || !filepath.IsLocal(rel)
+		if outside {
+			continue
 		}
-		if d.IsDir() {
-			return nil
-		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		files = append(files, rel)
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s: %s: %w", ErrPlan, f.ID, entry, err)
+		offered.files = root.Files
+		offered.home = path.Join(filepath.ToSlash(rel), "home")
+		return offered, nil
 	}
-	if len(files) == 0 {
-		return nil, fmt.Errorf("%w: %s: %s holds no files", ErrPlan, f.ID, entry)
+	err := fmt.Errorf("%w: %s: %s is in none of the roots the plan was given", ErrPlan, f.ID, f.Dir)
+	return offered, err
+}
+
+// expand lists the files the root offers at <feature>/home/<entry>, relative
+// to home/. A directory expands to every such file inside it, so no directory
+// is ever linked. It also returns the paths of the files there that git
+// neither tracks nor ignores, which are left out.
+func (s sources) expand(entry string) (files, untracked []string, err error) {
+	tracked, others := s.files.Under(path.Join(s.home, entry))
+	for _, name := range others {
+		untracked = append(untracked, filepath.Join(s.feature.Dir, "home", filepath.FromSlash(strings.TrimPrefix(name, s.home+"/"))))
 	}
-	return files, nil
+	if len(tracked) == 0 {
+		_, err = os.Lstat(filepath.Join(s.feature.Dir, "home", filepath.FromSlash(entry)))
+		if err == nil {
+			err = errors.New("git tracks no file there; `git add` what it should install")
+		}
+		err = fmt.Errorf("%w: %s: %s: %w", ErrPlan, s.feature.ID, entry, err)
+		return nil, nil, err
+	}
+	for _, name := range tracked {
+		files = append(files, filepath.FromSlash(strings.TrimPrefix(name, s.home+"/")))
+	}
+	return files, untracked, nil
 }
 
 // launchAgent renders a feature's LaunchAgent template for home. The template
@@ -455,19 +550,24 @@ func launchAgent(f *manifest.Feature, a manifest.LaunchAgent, home string) (Laun
 	source := filepath.Join(f.Dir, filepath.FromSlash(a.Plist))
 	template, err := os.ReadFile(source)
 	if err != nil {
-		return LaunchAgent{}, fmt.Errorf("%w: %s: launch_agent: %w", ErrPlan, f.ID, err)
+		err = fmt.Errorf("%w: %s: launch_agent: %w", ErrPlan, f.ID, err)
+		return LaunchAgent{}, err
 	}
 	content := bytes.ReplaceAll(template, []byte("$HOME"), []byte(home))
 	job, err := launchd.Read(content)
 	if err != nil {
-		return LaunchAgent{}, fmt.Errorf("%w: %s: %s: %w", ErrPlan, f.ID, a.Plist, err)
+		err = fmt.Errorf("%w: %s: %s: %w", ErrPlan, f.ID, a.Plist, err)
+		return LaunchAgent{}, err
 	}
-	if job.Label != a.Label() {
-		return LaunchAgent{}, fmt.Errorf("%w: %s: %s has Label %q; name the file <Label>.plist", ErrPlan, f.ID, a.Plist, job.Label)
+	label := a.Label()
+	if job.Label != label {
+		err = fmt.Errorf("%w: %s: %s has Label %q; name the file <Label>.plist", ErrPlan, f.ID, a.Plist, job.Label)
+		return LaunchAgent{}, err
 	}
 	def, err := launchd.Definition(content)
 	if err != nil {
-		return LaunchAgent{}, fmt.Errorf("%w: %s: %s: %w", ErrPlan, f.ID, a.Plist, err)
+		err = fmt.Errorf("%w: %s: %s: %w", ErrPlan, f.ID, a.Plist, err)
+		return LaunchAgent{}, err
 	}
 	agent := LaunchAgent{Label: job.Label, Target: agentTarget(home, job.Label), Source: source, Content: content,
 		Definition: def, Feature: f.ID, KeepAlive: job.KeepAlive}
@@ -487,21 +587,25 @@ func launchAgent(f *manifest.Feature, a manifest.LaunchAgent, home string) (Laun
 }
 
 func agentTarget(home, label string) string {
-	return filepath.Join(home, "Library", "LaunchAgents", label+".plist")
+	target := filepath.Join(home, "Library", "LaunchAgents", label+".plist")
+	return target
 }
 
 // homePath turns a manifest path that starts with ~/ into one under home;
 // an absolute path stays as it is.
 func homePath(path, home string) string {
-	if rest, ok := strings.CutPrefix(path, "~/"); ok {
-		return filepath.Join(home, filepath.FromSlash(rest))
+	rest, ok := strings.CutPrefix(path, "~/")
+	if ok {
+		underHome := filepath.Join(home, filepath.FromSlash(rest))
+		return underHome
 	}
 	return path
 }
 
 func underLibrary(rel string) bool {
 	first, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
-	return first == "Library"
+	under := first == "Library"
+	return under
 }
 
 // packageLine renders a Brewfile brew or cask entry. Homebrew refuses to load
@@ -510,7 +614,8 @@ func underLibrary(rel string) bool {
 // that one item, never its whole tap; `brew bundle` records it before it loads
 // anything.
 func packageLine(kind, name string, opts ...string) string {
-	if strings.Count(name, "/") == 2 {
+	slashes := strings.Count(name, "/")
+	if slashes == 2 {
 		opts = append(opts, "trusted: true")
 	}
 	var line strings.Builder
@@ -519,18 +624,20 @@ func packageLine(kind, name string, opts ...string) string {
 		line.WriteString(", ")
 		line.WriteString(o)
 	}
-	return line.String()
+	rendered := line.String()
+	return rendered
 }
 
 // generate renders the outputs shells and tools read, so no shell startup
 // parses a manifest. Every output is written even when empty, so stubs and
-// includes can load it unconditionally.
-func generate(features map[string]*manifest.Feature, order []string, values map[string]any, env Env) ([]File, error) {
+// includes can load it unconditionally. The features in absent are checked
+// like the others and left out of the outputs.
+func generate(features map[string]*manifest.Feature, order []string, absent map[string]bool, values map[string]any, env Env) ([]File, error) {
 	var brew bytes.Buffer
 	brew.WriteString("# Generated by `dotfiles apply` from the enabled features; edits are replaced.\n")
 	seen := map[string]bool{}
 	entry := func(line, feature string) {
-		if seen[line] {
+		if seen[line] || absent[feature] {
 			return
 		}
 		seen[line] = true
@@ -547,7 +654,8 @@ func generate(features map[string]*manifest.Feature, order []string, values map[
 			case "brew":
 				for _, n := range pr.Brew {
 					var opts []string
-					if link, ok := pr.BrewLink[n]; ok {
+					link, ok := pr.BrewLink[n]
+					if ok {
 						opts = append(opts, fmt.Sprintf("link: %t", link))
 					}
 					entry(packageLine("brew", n, opts...), id)
@@ -583,7 +691,7 @@ func generate(features map[string]*manifest.Feature, order []string, values map[
 	}
 
 	files := []File{{Path: filepath.Join(env.GeneratedDir, brewfileName), Content: brew.Bytes()}}
-	for _, frag := range fragments {
+	for _, frag := range fragments() {
 		var b bytes.Buffer
 		b.WriteString(frag.header)
 		for _, id := range order {
@@ -593,7 +701,11 @@ func generate(features map[string]*manifest.Feature, order []string, values map[
 			}
 			content, err := os.ReadFile(filepath.Join(features[id].Dir, filepath.FromSlash(name)))
 			if err != nil {
-				return nil, fmt.Errorf("%w: %s: %s: %w", ErrPlan, id, name, err)
+				err = fmt.Errorf("%w: %s: %s: %w", ErrPlan, id, name, err)
+				return nil, err
+			}
+			if absent[id] {
+				continue
 			}
 			fmt.Fprintf(&b, frag.marker, id)
 			b.Write(content)
@@ -602,7 +714,7 @@ func generate(features map[string]*manifest.Feature, order []string, values map[
 			}
 		}
 		if frag.name == "env.sh" {
-			writeExports(&b, features, order, values)
+			writeExports(&b, features, order, absent, values)
 		}
 		files = append(files, File{Path: filepath.Join(env.GeneratedDir, frag.name), Content: b.Bytes()})
 	}
@@ -611,34 +723,36 @@ func generate(features map[string]*manifest.Feature, order []string, values map[
 
 const brewfileName = "Brewfile"
 
-// fragments are the generated outputs that join one kind of feature fragment
-// in feature order. Each fragment follows a marker naming its feature, in the
+// fragment is a generated output that joins one kind of feature fragment in
+// feature order. Each fragment follows a marker naming its feature, in the
 // output's own comment syntax.
-var fragments = []struct {
+type fragment struct {
 	name, header string
 	marker       string // a format taking the feature id
 	pick         func(manifest.Provides) string
-}{
-	{"env.sh", "# Generated by `dotfiles apply`; POSIX sh, sourced by every shell and agent.\n", "\n# --- %s\n", func(p manifest.Provides) string { return p.Env }},
-	{"zshrc.zsh", "# Generated by `dotfiles apply`; interactive zsh fragments.\n", "\n# --- %s\n", func(p manifest.Provides) string { return p.Zshrc }},
-	{"gitconfig", "# Generated by `dotfiles apply`; included by ~/.config/git/config.\n", "\n# --- %s\n", func(p manifest.Provides) string { return p.Gitconfig }},
-	{"ssh_config", "# Generated by `dotfiles apply`; included by ~/.ssh/config.\n", "\n# --- %s\n", func(p manifest.Provides) string { return p.SSHConfig }},
-	{"AGENTS.md", "<!-- Generated by `dotfiles apply` from the enabled features' agent_rules files; edit those, since apply replaces this file. -->\n", "\n<!-- %s -->\n", func(p manifest.Provides) string { return p.AgentRules }},
+}
+
+// fragments lists the generated outputs that join feature fragments.
+func fragments() []fragment {
+	outputs := []fragment{
+		{"env.sh", "# Generated by `dotfiles apply`; POSIX sh, sourced by every shell and agent.\n", "\n# --- %s\n", func(p manifest.Provides) string { return p.Env }},
+		{"zshrc.zsh", "# Generated by `dotfiles apply`; interactive zsh fragments.\n", "\n# --- %s\n", func(p manifest.Provides) string { return p.Zshrc }},
+		{"gitconfig", "# Generated by `dotfiles apply`; included by ~/.config/git/config.\n", "\n# --- %s\n", func(p manifest.Provides) string { return p.Gitconfig }},
+		{"ssh_config", "# Generated by `dotfiles apply`; included by ~/.ssh/config.\n", "\n# --- %s\n", func(p manifest.Provides) string { return p.SSHConfig }},
+		{"AGENTS.md", "<!-- Generated by `dotfiles apply` from the enabled features' agent_rules files; edit those, since apply replaces this file. -->\n", "\n<!-- %s -->\n", func(p manifest.Provides) string { return p.AgentRules }},
+	}
+	return outputs
 }
 
 // generatedNames lists the outputs a feature's link_generated can name.
 func generatedNames() []string {
 	names := []string{brewfileName}
-	for _, frag := range fragments {
+	for _, frag := range fragments() {
 		names = append(names, frag.name)
 	}
 	return names
 }
 
-// writeExports appends an export for every enabled feature's setting that
-// declares an environment name and has a value, unless the variable is
-// already set. A path starting with ~/ is written relative to $HOME, so the
-// file stays valid for any user.
 // featureHook plans f's hooks and check; false when it has neither.
 func featureHook(f *manifest.Feature, values map[string]any, home string) (Hook, bool, error) {
 	if f.Hooks.Apply == "" && f.Hooks.Teardown == "" && f.Check.Script == "" {
@@ -658,8 +772,10 @@ func featureHook(f *manifest.Feature, values map[string]any, home string) (Hook,
 		}
 		path := filepath.Join(f.Dir, filepath.FromSlash(script.rel))
 		info, err := os.Stat(path)
-		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o100 == 0 {
-			return Hook{}, false, fmt.Errorf("%w: %s: %s %s is not an executable file", ErrPlan, f.ID, script.key, script.rel)
+		notExecutable := err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o100 == 0
+		if notExecutable {
+			err = fmt.Errorf("%w: %s: %s %s is not an executable file", ErrPlan, f.ID, script.key, script.rel)
+			return Hook{}, false, err
 		}
 		*script.dest = path
 	}
@@ -691,17 +807,25 @@ func exportedSettings(f *manifest.Feature, values map[string]any) []exported {
 			continue
 		}
 		e := exported{setting: name, env: s.Env, value: fmt.Sprint(v)}
-		if val, isString := v.(string); isString && s.Type == "path" && strings.HasPrefix(val, "~/") {
-			e.value, e.homeRelative = strings.TrimPrefix(val, "~/"), true
+		text, isString := v.(string)
+		if isString && s.Type == "path" && strings.HasPrefix(text, "~/") {
+			e.value, e.homeRelative = strings.TrimPrefix(text, "~/"), true
 		}
 		out = append(out, e)
 	}
 	return out
 }
 
-func writeExports(b *bytes.Buffer, features map[string]*manifest.Feature, order []string, values map[string]any) {
+// writeExports appends an export for every setting of an enabled feature not
+// in absent that declares an environment name and has a value, unless the
+// variable is already set. A path starting with ~/ is written relative to
+// $HOME, so the file stays valid for any user.
+func writeExports(b *bytes.Buffer, features map[string]*manifest.Feature, order []string, absent map[string]bool, values map[string]any) {
 	var lines []string
 	for _, id := range order {
+		if absent[id] {
+			continue
+		}
 		for _, e := range exportedSettings(features[id], values) {
 			rendered := shellQuote(e.value)
 			if e.homeRelative {
@@ -723,5 +847,6 @@ func writeExports(b *bytes.Buffer, features map[string]*manifest.Feature, order 
 
 // shellQuote quotes s for POSIX sh.
 func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	quoted := "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	return quoted
 }

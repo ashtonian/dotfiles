@@ -36,7 +36,8 @@ func (m *machine) runs(name string) int {
 		return 0
 	}
 	require.NoError(m.t, err)
-	return strings.Count(string(data), "run\n")
+	runs := strings.Count(string(data), "run\n")
+	return runs
 }
 
 func problemsOf(r *Report, subject string) []string {

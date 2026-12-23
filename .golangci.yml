@@ -1,0 +1,77 @@
+# golangci-lint v2 configuration for the engine (cmd/, internal/). CI's lint
+# job runs it over the whole tree, with no list of accepted findings.
+# It is the configuration the owner's Go repositories share, as
+# github.com/ashtonian/pkg carries it, with this header and the ruleguard
+# rules' path changed. Verified with golangci-lint 2.16.0, the version CI
+# runs, and Go 1.27.
+# The ruleguard rules file needs `github.com/quasilyte/go-ruleguard/dsl`
+# (v0.3.23) in go.mod. Keep the file in a normal package directory: the go
+# tool ignores dot-directories, so `go mod tidy` would drop the requirement if
+# the file lived under .golangci/.
+version: "2"
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - noctx
+    - rowserrcheck
+    - sqlclosecheck
+    - errorlint
+    - contextcheck
+    - usetesting
+    - testifylint
+    - gochecknoinits
+    - gochecknoglobals
+    - depguard
+    - sloglint
+    - revive
+    - gocritic
+  settings:
+    depguard:
+      rules:
+        logging:
+          files: ["$all"]
+          deny:
+            - pkg: github.com/sirupsen/logrus
+              desc: use log/slog
+            - pkg: go.uber.org/zap
+              desc: use log/slog
+            - pkg: github.com/rs/zerolog
+              desc: use log/slog
+            - pkg: log$
+              desc: use log/slog
+    sloglint:
+      attr-only: true
+      no-global: all
+      context: scope
+      static-msg: true
+      msg-style: lowercased
+      key-naming-case: snake
+    revive:
+      rules:
+        - name: early-return
+        - name: indent-error-flow
+        - name: superfluous-else
+        - name: error-strings
+    gocritic:
+      enabled-checks: [ruleguard]
+      settings:
+        ruleguard:
+          rules: "${base-path}/internal/gorules/rules.go"
+          failOn: all
+  exclusions:
+    # drive-exec is rebuilt whenever its sources change, and each Mac's drive
+    # grants then have to be given again at its screen (docs/OPERATIONS.md,
+    # "Drive access"). Its sources follow these rules in a change of their own.
+    paths:
+      - ^cmd/drive-exec/
+      - ^internal/driveexec/
+formatters:
+  enable: [gofmt, goimports]
+issues:
+  # Report every issue: a capped list makes an agent fix, rerun and find more.
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false
+run:
+  relative-path-mode: cfg
