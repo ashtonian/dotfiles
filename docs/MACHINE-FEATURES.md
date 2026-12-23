@@ -76,7 +76,7 @@ in the repository, and the emptied directories there are removed.
 | Term | Where it lives | Tracked | Purpose |
 | --- | --- | --- | --- |
 | Feature | `features/<id>/feature.toml` plus payload files | yes | The unit of toggling: what to install, link, schedule and check |
-| Profile | `profiles/<name>.toml` | yes | A named set of feature decisions and setting values (`base`, `dev`, `desktop`, `server`, `work`, `studio`) |
+| Profile | `profiles/<name>.toml` | yes | A named set of feature decisions and setting values (`base`, `dev`, `desktop`, `server`, `work`) |
 | Overlay | `~/.dotfiles-overlays/<context>`, a private repository per context | in its own repository | One context's features and profiles (personal work, or one client), loaded after the repository's when `machine.toml` lists it; its IDs all start with its name |
 | Machine manifest | `~/.config/dotfiles/machine.toml` | no | This machine's overlays, profiles, feature overrides and setting overrides |
 | Setting | declared by a feature, valued by profiles and the machine manifest | values may be either | Typed configuration a feature consumes, such as `paths.playwright_browsers` |
@@ -728,10 +728,9 @@ a client's machine never holds personal data and a personal machine holds a
 client's only when it is worked from there. Each profile names its context's store (`mackup.store`). Inside it:
 
 ```text
-mackup-personal/
+mackup-<context>/
   common/      apps shared by every machine in the context
-  studio/      apps specific to studio
-  mini/        apps specific to the Mac mini
+  <host>/      apps specific to one machine, a folder for each
 ```
 
 - **Scope.** Each enabled app has one scope on each machine: `common` or
@@ -1131,10 +1130,11 @@ and asdf.
   (`GOTOOLCHAIN=local`), under LaunchAgent PATHs that have no shims; shells and
   agents find mise's shims ahead of it.
 - **Go patch releases.** Each week `dotfiles-update.sh` on the canary machine
-  (`mise.canary`, `studio` in the base profile) asks mise for the newest patch
-  of the pinned minor, installs it, checks that `go version` reports it, and
-  commits the one-line pin, signed; its sync publishes it and every other
-  machine's next sync installs it before any build needs it. It leaves the pin
+  (`mise.canary`, set by the context's overlay profile) asks mise for the
+  newest patch of the pinned minor, installs it, checks that `go version`
+  reports it, and commits the one-line pin, signed; its sync publishes it and
+  every other machine's next sync installs it before any build needs it. It
+  leaves the pin
   alone when the checkout is off its tracking branch or the file has
   uncommitted edits. A new minor changes the compiler and runtime under every
   benchmark, so it is a deliberate edit. With rollout step 6 this moves into
@@ -1156,9 +1156,9 @@ and asdf.
   pins `mise.version`. `apply` installs that
   release from GitHub after checking it against the release's
   `SHASUMS256.txt` and that file's minisign signature, on every OS. Each week,
-  `update.mise` on the context's canary machine (`mise.canary`, studio by
-  default) installs the newest release, runs `mise doctor` and resolves the
-  tool versions of the projects under the trusted roots; when that passes, it
+  `update.mise` on the context's canary machine (`mise.canary`) installs the
+  newest release, runs `mise doctor` and resolves the tool versions of the
+  projects under the trusted roots; when that passes, it
   commits the new pin, and other machines follow on their next pull. A failure
   shows on the status page and the pin stays.
 - **Migration.** `fnm` and `asdf` leave the package lists, and `env.sh` drops
@@ -1217,7 +1217,7 @@ and its status. Decided entries record who decided.
 | --- | --- | --- |
 | D0.1 | Every capability is a per-machine toggle with fine granularity (each Oh My Zsh plugin, each extension, each scheduled step) | owner |
 | D0.2 | Updates and sync run automatically on every machine; a local status page shows feature and automation health | owner |
-| D1 | Role profiles `base`, `dev`, `desktop`, `server` and `work`, plus host profiles that hold only host facts such as volume paths (`studio`). studio runs `base, dev, desktop, studio`; the Mac mini `base, dev, desktop, server`; the work machine `base, dev, work`. Personal-only features are enabled by `desktop`, which the work machine does not use | owner |
+| D1 | Role profiles `base`, `dev`, `desktop`, `server` and `work`, plus host profiles that hold only host facts such as volume paths, which live in the machine's context overlay (`<overlay>.<host>`). A desktop Mac runs `base, dev, desktop` and its host profile; one that is also a server `base, dev, desktop, server`; the work machine `base, dev, work`. Personal-only features are enabled by `desktop`, which the work machine does not use | owner |
 | D2 | Entry points (`~/.zshenv`, `~/.zprofile`, `~/.zshrc`, `~/.zlogin`, `~/.bashrc`, `~/.bash_profile`, `~/.gitconfig`, `~/.ssh/config`) are one-line local stubs `apply` creates once; the shared files they load are linked per file under `~/.config` and `~/.ssh` | owner |
 | D4 | No Tailscale. opencode listens on loopback only (`OPENCODE_HOSTNAME` opts in to another address), and no feature listens on the LAN | owner |
 | D7 | Mackup runs only in copy mode through the engine; link mode is never used, backup never modifies an original, and restore is per app with snapshot and rollback | owner |
@@ -1234,7 +1234,7 @@ and its status. Decided entries record who decided.
 | D0.5 | Work happens on branch `plan/machine-features` | owner |
 | D14 | Chrome and Brave extensions are provisioned through the OS policy location (root on macOS and Linux, admin on Windows); `apply --sudo` runs only when the generated policy changes | owner |
 | D16 | Brave uses its hosted MV2 uBlock Origin; enabling it is a manual per-profile toggle listed on the status page | owner |
-| D22 | The Mac mini's signing key is registered on GitHub; `tool.gpg-signing` still imports the account's other keys and the web-flow key | done |
+| D22 | The signing key of the Mac that had none on GitHub is registered; `tool.gpg-signing` still imports the account's other keys and the web-flow key | done |
 | D3 | Codex gets bash through system config, not `chsh`: `/etc/codex/config.toml` turns shell snapshots off and marks command shells with `AGENT_SHELL`, and `zlogin.zsh` hands a marked `zsh -lc` command to Homebrew bash (`zshenv.zsh` a plain `zsh -c` one); `$SHELL` stays zsh for tmux, ssh and editors | owner; built in rollout step 2 |
 | D6 | The feature engine is Go (`cmd/dotfiles`): typed manifests, dependency resolution, `html/template`, table-driven tests, one static binary per OS | owner; built in rollout step 4 |
 | D27 | One private repository per context (personal work, and each client), cloned as an overlay at `~/.dotfiles-overlays/<context>`. It holds the context's features and profiles. A machine lists only its own contexts in `machine.toml`, so a client's machine never holds personal data or another client's, and a personal machine holds a client's only when it is worked from there | owner, 2026-11-23 |
@@ -1322,7 +1322,7 @@ mode itself from Mackup-format definitions with Windows paths.
 Status: open.
 
 **D29. Which OS does each machine run?**
-Needed: the OS of each machine (studio, the Mac mini, the work PC, any Linux
+Needed: the OS of each machine (each Mac, the work PC, any Linux
 hosts), the Linux distributions, and whether Windows machines use WSL.
 Status: waiting on the owner.
 

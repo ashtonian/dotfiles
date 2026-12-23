@@ -18,4 +18,4 @@ doc = "Space-separated cache names under ~/.cache holding one directory per bran
 [settings."disk_hygiene.cache_drive"]
 type = "path"
 env = "DISK_HYGIENE_CACHE_DRIVE"
-doc = "A mounted drive (such as /Volumes/E2TB) that holds the developer-tool caches in DISK_HYGIENE_RELOCATE instead of the internal disk: disk-hygiene moves each to <drive>/cache/xdg/<name> and links it from its usual place. A host fact, so a host profile or the machine manifest sets it; unset leaves the caches where their tools put them"
+doc = "A mounted drive (such as /Volumes/Cache) that holds the developer-tool caches in DISK_HYGIENE_RELOCATE instead of the internal disk: disk-hygiene moves each to <drive>/cache/xdg/<name> and links it from its usual place. A host fact, so a host profile or the machine manifest sets it; unset leaves the caches where their tools put them"

@@ -496,6 +496,19 @@ class EngineCommands(EngineBinary):
 
 
 @unittest.skipUnless(shutil.which('go'), 'Go required to build the engine')
+class PublicProfiles(unittest.TestCase):
+    """A profile in this repository holds nothing about one machine: that is an overlay's or machine.toml's."""
+
+    def test_no_profile_names_a_machine_or_one_of_its_paths(self):
+        profiles = sorted((ROOT / 'profiles').glob('*.toml'))
+        self.assertTrue(profiles)
+        for profile in profiles:
+            with self.subTest(profile=profile.name):
+                body = profile.read_text()
+                self.assertNotIn('/Volumes/', body, 'a volume path belongs to one machine')
+                self.assertNotIn('mise.canary', body, 'the canary is one machine, named by its context')
+
+
 class RealFeatures(EngineBinary):
     """The repository's own features and profiles, applied by the real engine to a fresh home."""
 
@@ -625,9 +638,10 @@ else:
         return subprocess.run([str(self.engine), *args, '--home', str(self.home), '--repo', str(ROOT)],
                               env=self.env, capture_output=True, text=True, timeout=60, check=False)
 
-    def converge(self, profiles):
+    def converge(self, profiles, overlays=()):
         self.install_muxy()
-        p = self.dotfiles('init', '--profiles', profiles)
+        listed = ['--overlays', ','.join(overlays)] if overlays else []
+        p = self.dotfiles('init', '--profiles', profiles, *listed)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         p = self.dotfiles('apply')
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
@@ -933,11 +947,22 @@ else:
         self.assertTrue((codex / 'SKILL.md').samefile(claude / 'SKILL.md'))
         self.assertTrue((codex / 'agents/openai.yaml').samefile(claude / 'agents/openai.yaml'))
 
-    def test_a_host_profile_sets_its_values(self):
-        self.converge('base,dev,desktop,studio')
+    def test_an_overlays_host_profile_sets_the_paths_features_here_declare(self):
+        overlays = self.path / 'overlays'
+        profiles = overlays / 'site/profiles'
+        profiles.mkdir(parents=True)
+        (profiles / 'site.laptop.toml').write_text(
+            '[settings]\n'
+            '"paths.playwright_browsers" = "/Volumes/Cache/ms-playwright"\n'
+            '"paths.go_extra_build_caches" = "/Volumes/Cache/go/build"\n'
+            '"disk_hygiene.cache_drive" = "/Volumes/Cache"\n')
+        self.env['DOTFILES_OVERLAY_DIR'] = str(overlays)
+        self.converge('base,dev,desktop,site.laptop', overlays=('site',))
         env = (self.home / '.config/dotfiles/generated/env.sh').read_text()
-        self.assertIn("PLAYWRIGHT_BROWSERS_PATH='/Volumes/E2TB/cache/ms-playwright'", env)
-        self.assertIn("GO_EXTRA_BUILD_CACHES='/Volumes/E2TB2/cache/go/build'", env)
+        self.assertIn("PLAYWRIGHT_BROWSERS_PATH='/Volumes/Cache/ms-playwright'", env)
+        self.assertIn("GO_EXTRA_BUILD_CACHES='/Volumes/Cache/go/build'", env)
+        if sys.platform == 'darwin':
+            self.assertIn("DISK_HYGIENE_CACHE_DRIVE='/Volumes/Cache'", env)
 
     def agent(self, label):
         return self.home / 'Library/LaunchAgents' / f'{label}.plist'

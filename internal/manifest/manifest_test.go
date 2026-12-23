@@ -192,7 +192,7 @@ func TestLoadFeaturesFromOverlays(t *testing.T) {
 	writeFeature(t, personal, "personal.git", "id = \"personal.git\"\ndefault = true\n")
 	writeFeature(t, personal, "personal", "id = \"personal\"\n")
 	writeProfile(t, repo, "base", "")
-	writeProfile(t, personal, "personal.studio", "")
+	writeProfile(t, personal, "personal.laptop", "")
 
 	roots := []Root{{Dir: repo}, {Dir: personal, Overlay: "personal"}}
 	features, err := LoadFeatures(roots...)
@@ -204,7 +204,7 @@ func TestLoadFeaturesFromOverlays(t *testing.T) {
 	profiles, err := LoadProfiles(roots...)
 	require.NoError(t, err)
 	assert.Contains(t, profiles, "base")
-	assert.Contains(t, profiles, "personal.studio")
+	assert.Contains(t, profiles, "personal.laptop")
 }
 
 func TestOverlaysKeepToTheirOwnNames(t *testing.T) {
@@ -223,8 +223,8 @@ func TestOverlaysKeepToTheirOwnNames(t *testing.T) {
 			writeFeature(t, repo, "client-a.rules", "id = \"client-a.rules\"\n")
 		}, `feature "client-a.rules" in the repository starts with the name of overlay client-a`},
 		{"an overlay profile without the overlay's name", func(t *testing.T, repo, overlay string) {
-			writeProfile(t, overlay, "studio", "")
-		}, `profile "studio" is in overlay client-a`},
+			writeProfile(t, overlay, "laptop", "")
+		}, `profile "laptop" is in overlay client-a`},
 		{"a repository profile in an overlay's namespace", func(t *testing.T, repo, overlay string) {
 			writeProfile(t, repo, "client-a", "")
 		}, `profile "client-a" in the repository starts with the name of overlay client-a`},
