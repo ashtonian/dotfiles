@@ -118,7 +118,7 @@ func run(args []string) int {
 			fmt.Fprintln(os.Stderr, usage)
 			return driveexec.ExitUsage
 		}
-		status = launcher.Run(command)
+		status = launcher.Run(ctx, command)
 	}
 	return status
 }

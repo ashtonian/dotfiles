@@ -86,7 +86,7 @@ func sha(s string) string {
 func runs(t *testing.T, l *Launcher) bool {
 	t.Helper()
 	marker := filepath.Join(t.TempDir(), "ran")
-	status := l.Run([]string{"/usr/bin/touch", marker})
+	status := l.Run(t.Context(), []string{"/usr/bin/touch", marker})
 	_, err := os.Stat(marker)
 	started := err == nil
 	if started {
@@ -116,14 +116,14 @@ func TestRunReturnsTheCommandsStatus(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			l, _, _ := launcher(t, "build")
-			assert.Equal(t, tt.want, l.Run(tt.args))
+			assert.Equal(t, tt.want, l.Run(t.Context(), tt.args))
 		})
 	}
 }
 
 func TestRunPassesTheCommandsOutputThrough(t *testing.T) {
 	l, stdout, stderr := launcher(t, "build")
-	status := l.Run([]string{"/bin/sh", "-c", "echo out; echo err >&2"})
+	status := l.Run(t.Context(), []string{"/bin/sh", "-c", "echo out; echo err >&2"})
 	assert.Equal(t, 0, status)
 	assert.Equal(t, "out\n", stdout.String())
 	assert.Equal(t, "err\n", stderr.String())
@@ -137,7 +137,7 @@ func TestRunPassesStopSignalsOnAndWaitsForTheCommand(t *testing.T) {
 	script := `trap 'sleep 0.2; exit 7' TERM; : > "$1"; while :; do sleep 0.05; done`
 	statuses := make(chan int, 1)
 	go func() {
-		statuses <- l.Run([]string{"/bin/sh", "-c", script, "sh", ready})
+		statuses <- l.Run(t.Context(), []string{"/bin/sh", "-c", script, "sh", ready})
 	}()
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(ready)
