@@ -34,7 +34,7 @@ func TestGitHubCredentialsComeFromGh(t *testing.T) {
 	require.NoError(t, err)
 	root := t.TempDir()
 	p, err := Build(features, Selection{Enabled: result.Order, Held: result.Held(features)}, result.Values(), result.PrefLayers,
-		Env{Home: filepath.Join(root, "home"), GeneratedDir: filepath.Join(root, "gen"), GOOS: "darwin"})
+		Env{Roots: walked(t, repo), Home: filepath.Join(root, "home"), GeneratedDir: filepath.Join(root, "gen"), GOOS: "darwin"})
 	require.NoError(t, err)
 	gitconfig := filepath.Join(root, "gitconfig")
 	require.NoError(t, os.WriteFile(gitconfig, []byte(generated(t, p, "gitconfig")), 0o644))

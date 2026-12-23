@@ -369,11 +369,12 @@ func TestAnOverlayAndTheRepositoryCannotOwnOneSetting(t *testing.T) {
 	m.withOverlay()
 	m.writeOverlay("features/personal.muxy/feature.toml", "id = \"personal.muxy\"\ndefault = true\n[provides.prefs]\nmuxy = \"muxy.toml\"\n")
 	m.writeOverlay("features/personal.muxy/muxy.toml", `"appearance.dark_theme" = "Nord"`+"\n")
-	features, err := manifest.LoadFeatures(manifest.Root{Dir: m.repo}, manifest.Root{Dir: m.overlay, Overlay: "personal"})
+	roots := []manifest.Root{{Dir: m.repo}, {Dir: m.overlay, Overlay: "personal"}}
+	features, err := manifest.LoadFeatures(roots...)
 	require.NoError(t, err)
 	res, err := resolve.Resolve(features, nil, &manifest.Machine{}, m.goos)
 	require.NoError(t, err)
-	_, err = plan.Build(features, plan.Selection{Enabled: res.Order, Held: res.Held(features)}, res.Values(), res.PrefLayers, plan.Env{Home: m.home, GeneratedDir: m.generated, GOOS: m.goos})
+	_, err = plan.Build(features, plan.Selection{Enabled: res.Order, Held: res.Held(features)}, res.Values(), res.PrefLayers, m.planEnv(roots))
 	require.ErrorIs(t, err, plan.ErrPlan)
 	assert.Contains(t, err.Error(), "app and personal.muxy both install muxy:appearance.dark_theme")
 }
@@ -510,11 +511,12 @@ func TestPrefsAClaudeKeyInsideAnObjectIsRefused(t *testing.T) {
 	m.write("features/app/feature.toml", "id = \"app\"\ndefault = true\n[provides.prefs]\nclaude = \"claude.toml\"\n")
 	for _, line := range []string{"permissions.defaultMode = \"acceptEdits\"\n", "\"permissions.defaultMode\" = \"acceptEdits\"\n"} {
 		m.write("features/app/claude.toml", line)
-		features, err := manifest.LoadFeatures(manifest.Root{Dir: m.repo})
+		roots := []manifest.Root{{Dir: m.repo}}
+		features, err := manifest.LoadFeatures(roots...)
 		require.NoError(t, err)
 		res, err := resolve.Resolve(features, nil, &manifest.Machine{}, m.goos)
 		require.NoError(t, err)
-		_, err = plan.Build(features, plan.Selection{Enabled: res.Order, Held: res.Held(features)}, res.Values(), nil, plan.Env{Home: m.home, GeneratedDir: m.generated, GOOS: m.goos})
+		_, err = plan.Build(features, plan.Selection{Enabled: res.Order, Held: res.Held(features)}, res.Values(), nil, m.planEnv(roots))
 		require.ErrorIs(t, err, plan.ErrPlan, line)
 	}
 }

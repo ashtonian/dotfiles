@@ -60,6 +60,7 @@ import (
 
 	"github.com/ashtonian/dotfiles/internal/apply"
 	"github.com/ashtonian/dotfiles/internal/atomicfile"
+	"github.com/ashtonian/dotfiles/internal/inventory"
 	"github.com/ashtonian/dotfiles/internal/launchd"
 	"github.com/ashtonian/dotfiles/internal/manifest"
 	"github.com/ashtonian/dotfiles/internal/plan"
@@ -152,7 +153,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	case "status":
 		code = c.status(ctx, rest)
 	case "check":
-		code = c.check(rest)
+		code = c.check(ctx, rest)
 	case "overlays":
 		code = c.overlays(rest)
 	case "adopt":
@@ -286,6 +287,7 @@ func (c *cli) release(unlock func() error, code int) int {
 
 type loaded struct {
 	roots    []manifest.Root // the repository first, then the machine's overlays
+	sources  []plan.Root     // each root with the files it offers, in the same order
 	features map[string]*manifest.Feature
 	result   *resolve.Result
 }
@@ -300,7 +302,10 @@ func (p paths) roots(overlays []string) ([]manifest.Root, error) {
 	return roots, nil
 }
 
-func load(p paths) (*loaded, error) {
+// load reads the machine manifest, the features and profiles of its roots
+// and the files each root offers, and resolves which features are on. Listing
+// one checkout's files takes at most gitTimeout.
+func load(ctx context.Context, p paths, gitTimeout time.Duration) (*loaded, error) {
 	machine, err := manifest.LoadMachine(p.machine)
 	if errors.Is(err, manifest.ErrNoMachine) {
 		profiles, perr := manifest.LoadProfiles(manifest.Root{Dir: p.repo})
@@ -330,6 +335,13 @@ func load(p paths) (*loaded, error) {
 		return nil, err
 	}
 	tree := &loaded{roots: roots, features: features, result: result}
+	for _, root := range roots {
+		files, readErr := inventory.Read(ctx, root.Dir, gitTimeout)
+		if readErr != nil {
+			return nil, readErr
+		}
+		tree.sources = append(tree.sources, plan.Root{Dir: root.Dir, Files: files})
+	}
 	return tree, nil
 }
 
@@ -339,7 +351,7 @@ func load(p paths) (*loaded, error) {
 func (l *loaded) plan(p paths, installed map[string]bool) (*plan.Plan, error) {
 	selection := plan.Selection{Enabled: l.result.Order, Held: l.result.Held(l.features), Installed: installed}
 	built, err := plan.Build(l.features, selection, l.result.Values(), l.result.PrefLayers,
-		plan.Env{Home: p.home, GeneratedDir: p.generated, GOOS: runtime.GOOS})
+		plan.Env{Home: p.home, GeneratedDir: p.generated, GOOS: runtime.GOOS, Roots: l.sources})
 	return built, err
 }
 
@@ -353,8 +365,8 @@ type planned struct {
 
 // loadPlan reads the manifests and the saved state and plans this machine
 // from them.
-func loadPlan(p paths) (planned, error) {
-	l, err := load(p)
+func loadPlan(ctx context.Context, p paths, gitTimeout time.Duration) (planned, error) {
+	l, err := load(ctx, p, gitTimeout)
 	if err != nil {
 		return planned{}, err
 	}
@@ -379,6 +391,13 @@ func prefStores(home, muxyApp string, appTimeout time.Duration) map[string]apply
 	return stores
 }
 
+// addGitTimeout adds the limit of every command that plans, which lists the
+// files of each checkout it reads.
+func addGitTimeout(flags *flag.FlagSet) *time.Duration {
+	limit := flags.Duration("git-timeout", 30*time.Second, "how long reading one checkout with git may take")
+	return limit
+}
+
 // convergeFlags are the limits apply and doctor share.
 type convergeFlags struct {
 	gitTimeout       *time.Duration
@@ -389,7 +408,7 @@ type convergeFlags struct {
 
 func addConvergeFlags(flags *flag.FlagSet) convergeFlags {
 	added := convergeFlags{
-		gitTimeout:       flags.Duration("git-timeout", 30*time.Second, "how long listing a checkout's tracked files may take"),
+		gitTimeout:       addGitTimeout(flags),
 		launchctlTimeout: flags.Duration("launchctl-timeout", 30*time.Second, "how long one launchctl call may take"),
 		appTimeout:       flags.Duration("app-timeout", 15*time.Second, "how long one call to an app's settings command may take"),
 		launchAgents:     flags.Bool("launch-agents", true, "install, load and remove LaunchAgents; false leaves them as they are"),
@@ -530,15 +549,12 @@ func oneLine(text string) string {
 // value, a link it made.
 func (c *cli) converge(ctx context.Context, p paths, run convergence) (leftover, error) {
 	var left leftover
-	read, err := loadPlan(p)
+	read, err := loadPlan(ctx, p, run.gitTimeout)
 	if err != nil {
 		return left, err
 	}
 	pl := read.plan
-	env, err := c.applyEnv(ctx, p, read.loaded.roots, run)
-	if err != nil {
-		return left, err
-	}
+	env := c.applyEnv(p, read.loaded.sources, run)
 	report, next, runErr := apply.Run(ctx, pl, read.prev, env, run.dryRun)
 	if !run.dryRun && next != nil {
 		saveErr := next.Save(p.state)
@@ -578,6 +594,9 @@ func (c *cli) converge(ctx context.Context, p paths, run convergence) (leftover,
 		for _, ig := range pl.IgnoredPrefs {
 			c.out.printf("ignored     %s\n", describeIgnored(ig))
 		}
+		for _, source := range pl.Untracked {
+			c.out.printf("waiting     %s: not installed until git tracks it; `git add` it, or ignore it\n", source)
+		}
 	}
 	for _, id := range sortedKeys(pl.Held) {
 		problem(id, "left as it is "+pl.Held[id])
@@ -592,7 +611,7 @@ func (c *cli) converge(ctx context.Context, p paths, run convergence) (leftover,
 
 // applyEnv describes this machine to apply: each root with the files git
 // tracks in it, the app settings stores and, on macOS, the launchd domain.
-func (c *cli) applyEnv(ctx context.Context, p paths, roots []manifest.Root, run convergence) (apply.Env, error) {
+func (c *cli) applyEnv(p paths, roots []plan.Root, run convergence) apply.Env {
 	env := apply.Env{
 		Home:     p.home,
 		StowTree: filepath.Join(p.repo, retiredStowTree),
@@ -606,15 +625,7 @@ func (c *cli) applyEnv(ctx context.Context, p paths, roots []manifest.Root, run 
 		HookOutput:        c.errOut.w,
 	}
 	for _, root := range roots {
-		tracked, err := trackedFiles(ctx, root.Dir, run.gitTimeout)
-		if err != nil {
-			return apply.Env{}, err
-		}
-		isTracked := func(rel string) bool {
-			listed := tracked[filepath.ToSlash(rel)]
-			return listed
-		}
-		env.Roots = append(env.Roots, apply.Root{Dir: root.Dir, Tracked: isTracked})
+		env.Roots = append(env.Roots, apply.Root{Dir: root.Dir, Tracked: root.Files.Tracked})
 	}
 	if run.sudo {
 		env.HookStdin = c.stdin
@@ -624,7 +635,7 @@ func (c *cli) applyEnv(ctx context.Context, p paths, roots []manifest.Root, run 
 		// launchd names the job a process runs in; a terminal's is no LaunchAgent's label.
 		env.Job = os.Getenv("XPC_SERVICE_NAME")
 	}
-	return env, nil
+	return env
 }
 
 // writeAttention keeps the problems an apply left, one per line, where a new
@@ -726,14 +737,15 @@ func (c *cli) init(args []string) int {
 // or changing anything under $HOME. Sync runs an upstream checkout's own
 // engine this way before merging it, so a merge never brings a layout this
 // machine cannot install.
-func (c *cli) check(args []string) int {
+func (c *cli) check(ctx context.Context, args []string) int {
 	flags, loc := c.flagSet("check")
+	gitTimeout := addGitTimeout(flags)
 	parsed := c.parse(flags, args, false)
 	if !parsed {
 		return exitUsage
 	}
 	p := loc.paths()
-	l, err := load(p)
+	l, err := load(ctx, p, *gitTimeout)
 	if err != nil {
 		code := c.fail(err)
 		return code
@@ -754,6 +766,9 @@ func (c *cli) check(args []string) int {
 	}
 	for _, ig := range pl.IgnoredPrefs {
 		c.out.printf("note: %s\n", describeIgnored(ig))
+	}
+	for _, source := range pl.Untracked {
+		c.out.printf("note: %s is not installed until git tracks it\n", source)
 	}
 	c.out.printf("ok: %d features plan for %s\n", len(pl.Enabled)-len(pl.Held), p.machine)
 	return exitOK
@@ -785,6 +800,7 @@ func (c *cli) overlays(args []string) int {
 func (c *cli) forget(ctx context.Context, args []string) int {
 	flags, loc := c.flagSet("forget")
 	lockWait := flags.Duration("lock-wait", time.Minute, "how long to wait for another run to finish")
+	gitTimeout := addGitTimeout(flags)
 	parsed := c.parse(flags, args, true)
 	if !parsed {
 		return exitUsage
@@ -804,7 +820,7 @@ func (c *cli) forget(ctx context.Context, args []string) int {
 		report, next, forgetErr := apply.Forget(pl, prev, ids)
 		return report, next, forgetErr
 	}
-	code := c.record(p, change)
+	code := c.record(ctx, p, *gitTimeout, change)
 	code = c.release(unlock, code)
 	return code
 }
@@ -814,6 +830,7 @@ func (c *cli) forget(ctx context.Context, args []string) int {
 func (c *cli) adopt(ctx context.Context, args []string) int {
 	flags, loc := c.flagSet("adopt")
 	lockWait := flags.Duration("lock-wait", time.Minute, "how long to wait for another run to finish")
+	gitTimeout := addGitTimeout(flags)
 	appTimeout := flags.Duration("app-timeout", 15*time.Second, "how long one call to an app's settings command may take")
 	parsed := c.parse(flags, args, true)
 	if !parsed {
@@ -850,7 +867,7 @@ func (c *cli) adopt(ctx context.Context, args []string) int {
 		report, next, adoptErr := apply.Adopt(ctx, pl, prev, resolved, stores)
 		return report, next, adoptErr
 	}
-	code := c.record(p, change)
+	code := c.record(ctx, p, *gitTimeout, change)
 	code = c.release(unlock, code)
 	return code
 }
@@ -859,8 +876,8 @@ func (c *cli) adopt(ctx context.Context, args []string) int {
 // plans the machine, reads the saved state, runs change on them, saves the
 // state change returns and prints what it did. Its caller holds the apply
 // lock, so the plan and the state are the ones the change is saved against.
-func (c *cli) record(p paths, change func(*plan.Plan, *apply.State) (*apply.Report, *apply.State, error)) int {
-	read, err := loadPlan(p)
+func (c *cli) record(ctx context.Context, p paths, gitTimeout time.Duration, change func(*plan.Plan, *apply.State) (*apply.Report, *apply.State, error)) int {
+	read, err := loadPlan(ctx, p, gitTimeout)
 	if err != nil {
 		code := c.fail(err)
 		return code
@@ -924,13 +941,13 @@ type statusReport struct {
 func (c *cli) status(ctx context.Context, args []string) int {
 	flags, loc := c.flagSet("status")
 	jsonOut := flags.Bool("json", false, "print JSON")
-	gitTimeout := flags.Duration("git-timeout", 30*time.Second, "how long reading a checkout's commit and changes may take")
+	gitTimeout := addGitTimeout(flags)
 	parsed := c.parse(flags, args, false)
 	if !parsed {
 		return exitUsage
 	}
 	p := loc.paths()
-	l, err := load(p)
+	l, err := load(ctx, p, *gitTimeout)
 	if err != nil {
 		code := c.fail(err)
 		return code
@@ -1074,28 +1091,6 @@ func gitState(ctx context.Context, dir string, timeout time.Duration) (commit st
 	}
 	dirty = changes != ""
 	return commit, dirty, nil
-}
-
-// trackedFiles lists the files git tracks in repo, slash-separated and
-// relative to it.
-func trackedFiles(ctx context.Context, repo string, timeout time.Duration) (map[string]bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", repo, "ls-files", "-z")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		err = fmt.Errorf("list tracked files in %s: %w: %s", repo, err, strings.TrimSpace(stderr.String()))
-		return nil, err
-	}
-	tracked := map[string]bool{}
-	for _, name := range strings.Split(string(out), "\x00") {
-		if name != "" {
-			tracked[name] = true
-		}
-	}
-	return tracked, nil
 }
 
 func envOr(name, fallback string) string {

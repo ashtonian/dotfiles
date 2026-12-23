@@ -2132,9 +2132,17 @@ class EngineCommands(EngineBinary):
                                                'requires = ["tool.three"]\n\n'
                                                '[provides]\nlink = [".config/four/config"]\n',
             'features/tool.four/home/.config/four/config': 'four\n',
+            # tool.five installs two whole directories.
+            'features/tool.five/feature.toml': 'id = "tool.five"\ndescription = "five"\ncategory = "tools"\n\n'
+                                               '[provides]\nlink = [".config/five"]\ncopy = [".local/share/five"]\n',
+            'features/tool.five/home/.config/five/config': 'five\n',
+            'features/tool.five/home/.config/five/sub/more': 'more\n',
+            'features/tool.five/home/.local/share/five/data': 'data\n',
+            '.gitignore': '*.log\n',
             'profiles/base.toml': enabling('tool.one'),
             'profiles/extra.toml': enabling('tool.two'),
             'profiles/needy.toml': enabling('tool.three', 'tool.four'),
+            'profiles/dirs.toml': enabling('tool.five'),
         }
         for name, text in files.items():
             (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
@@ -2307,6 +2315,72 @@ class EngineCommands(EngineBinary):
         p = self.dotfiles('doctor')
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertNotIn('waiting up to', p.stderr)
+
+    def installed(self, home):
+        """What a home holds outside the engine's own state: each path with its content."""
+        found = {}
+        for path in sorted(home.rglob('*')):
+            rel = path.relative_to(home)
+            if path.is_dir() or rel.parts[:3] == ('.local', 'state', 'dotfiles') or rel.parts[:2] == ('.config', 'dotfiles'):
+                continue
+            found[str(rel)] = path.read_text()
+        return found
+
+    def test_a_declared_directory_installs_what_git_tracks_and_nothing_else(self):
+        five = self.repo / 'features/tool.five/home'
+        scratch, draft, log = five / '.config/five/scratch', five / '.local/share/five/draft', five / '.config/five/debug.log'
+        for path in (scratch, draft, log):
+            path.write_text('not part of the revision\n')
+        tracked = {'.config/one/config': 'one\n', '.config/five/config': 'five\n', '.config/five/sub/more': 'more\n',
+                   '.local/share/five/data': 'data\n'}
+        self.ok('init', '--profiles', 'base,dirs')
+        self.ok('apply')
+        self.assertEqual(self.installed(self.home), tracked, 'neither the untracked files nor the ignored one')
+
+        waiting = [f'waiting     {path}: not installed until git tracks it' for path in (scratch, draft)]
+        doctor = self.ok('doctor').stdout
+        for line in waiting:
+            self.assertIn(line, doctor)
+        self.assertNotIn(str(log), doctor, 'git ignores it, so nothing waits for it')
+        check = self.ok('check').stdout
+        self.assertIn(f'note: {scratch} is not installed until git tracks it', check)
+        self.assertNotIn(str(log), check)
+
+        # The same revision exported, as sync checks an incoming commit: no
+        # checkout, so every file in it is the revision's.
+        export, home = self.path / 'export', self.path / 'elsewhere'
+        export.mkdir()
+        home.mkdir()
+        tree = subprocess.run(['git', '-C', str(self.repo), 'write-tree'], env=self.env, check=True, capture_output=True,
+                              text=True).stdout.strip()
+        archive = subprocess.run(['git', '-C', str(self.repo), 'archive', tree], env=self.env, check=True,
+                                 capture_output=True).stdout
+        subprocess.run(['tar', '-x', '-C', str(export)], input=archive, check=True)
+        env = dict(self.env, HOME=str(home), XDG_CONFIG_HOME=str(home / '.config'),
+                   XDG_STATE_HOME=str(home / '.local/state'))
+        for command in (['init', '--profiles', 'base,dirs'], ['apply']):
+            p = subprocess.run([str(self.engine), command[0], '--home', str(home), '--repo', str(export), *command[1:]],
+                               env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.installed(home), tracked, 'what the checkout installed')
+
+        # Staging a file is how it joins the checkout's installation.
+        subprocess.run(['git', '-C', str(self.repo), 'add', str(scratch)], env=self.env, check=True, capture_output=True)
+        self.ok('apply')
+        self.assertEqual(self.installed(self.home), dict(tracked, **{'.config/five/scratch': 'not part of the revision\n'}))
+        self.assertNotIn(str(scratch), self.ok('doctor').stdout)
+
+        # An entry git tracks nothing of stops the plan, as it would on every other machine.
+        (self.repo / 'features/tool.five/feature.toml').write_text(
+            'id = "tool.five"\ndescription = "five"\ncategory = "tools"\n\n[provides]\ncopy = [".local/share/five/draft"]\n')
+        before = self.snapshot()
+        p = self.dotfiles('apply')
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('tool.five: .local/share/five/draft: git tracks no file there', p.stderr)
+        after = self.snapshot()
+        after.pop(str(self.state / 'attention'), None)
+        before.pop(str(self.state / 'attention'), None)
+        self.assertEqual(after, before, 'a plan that fails changes nothing but the attention file')
 
     def test_a_feature_missing_a_required_setting_keeps_what_it_installed(self):
         machine = 'profiles = ["base", "needy"]\n'

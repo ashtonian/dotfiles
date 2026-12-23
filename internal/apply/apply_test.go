@@ -7,10 +7,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ashtonian/dotfiles/internal/inventory"
 	"github.com/ashtonian/dotfiles/internal/manifest"
 	"github.com/ashtonian/dotfiles/internal/plan"
 	"github.com/ashtonian/dotfiles/internal/resolve"
@@ -92,9 +94,22 @@ func (m *machine) plan() *plan.Plan {
 	res, err := resolve.Resolve(features, nil, mach, m.goos)
 	require.NoError(m.t, err)
 	selection := plan.Selection{Enabled: res.Order, Held: res.Held(features), Installed: m.state.Features}
-	p, err := plan.Build(features, selection, res.Values(), res.PrefLayers, plan.Env{Home: m.home, GeneratedDir: m.generated, GOOS: m.goos})
+	p, err := plan.Build(features, selection, res.Values(), res.PrefLayers, m.planEnv(roots))
 	require.NoError(m.t, err)
 	return p
+}
+
+// planEnv is the plan's view of the machine: every file in each root is one
+// the root offers, as in a checkout with nothing untracked.
+func (m *machine) planEnv(roots []manifest.Root) plan.Env {
+	m.t.Helper()
+	env := plan.Env{Home: m.home, GeneratedDir: m.generated, GOOS: m.goos}
+	for _, root := range roots {
+		files, err := inventory.Read(m.t.Context(), root.Dir, time.Minute)
+		require.NoError(m.t, err)
+		env.Roots = append(env.Roots, plan.Root{Dir: root.Dir, Files: files})
+	}
+	return env
 }
 
 func (m *machine) machinePath() string {

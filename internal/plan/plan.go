@@ -7,15 +7,16 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/ashtonian/dotfiles/internal/inventory"
 	"github.com/ashtonian/dotfiles/internal/launchd"
 	"github.com/ashtonian/dotfiles/internal/manifest"
 	"github.com/ashtonian/dotfiles/internal/prefs"
@@ -26,11 +27,21 @@ import (
 // source file or two features claiming one target.
 var ErrPlan = errors.New("planning features")
 
-// Env is where a plan lands.
+// Env is where a plan lands and what it installs from.
 type Env struct {
 	Home         string // the user's home directory
 	GeneratedDir string // where generated outputs go, such as ~/.config/dotfiles/generated
 	GOOS         string
+	// Roots are the checkouts the features come from, each with the files it
+	// offers. A link or copy entry installs only those, so every checkout of
+	// one revision installs the same files.
+	Roots []Root
+}
+
+// Root is a checkout that holds features, and its installable files.
+type Root struct {
+	Dir   string
+	Files *inventory.Files
 }
 
 // Link is a file in $HOME that should be a symlink to a tracked file.
@@ -172,6 +183,10 @@ type Plan struct {
 	// Hooks lists the enabled features that have hooks or a check, in
 	// feature order.
 	Hooks []Hook
+	// Untracked lists the files under the enabled features' link and copy
+	// entries that git neither tracks nor ignores. Nothing installs one
+	// until `git add` makes it part of the checkout.
+	Untracked []string
 }
 
 // Build plans the selected features, in dependency order. values holds the
@@ -194,11 +209,16 @@ func Build(features map[string]*manifest.Feature, selection Selection, values ma
 
 	for _, id := range order {
 		f := features[id]
+		offered, rootErr := sourcesOf(f, env.Roots)
+		if rootErr != nil {
+			return nil, rootErr
+		}
 		for _, entry := range f.Provides.Link {
-			files, err := expand(f, entry)
+			files, untracked, err := offered.expand(entry)
 			if err != nil {
 				return nil, err
 			}
+			p.Untracked = append(p.Untracked, untracked...)
 			var unless []string
 			holders, ok := f.Provides.LinkUnlessExists[entry]
 			if ok {
@@ -246,10 +266,11 @@ func Build(features map[string]*manifest.Feature, selection Selection, values ma
 			p.Links = append(p.Links, Link{Target: target, Source: filepath.Join(env.GeneratedDir, name), Feature: id})
 		}
 		for _, entry := range f.Provides.Copy {
-			files, err := expand(f, entry)
+			files, untracked, err := offered.expand(entry)
 			if err != nil {
 				return nil, err
 			}
+			p.Untracked = append(p.Untracked, untracked...)
 			for _, rel := range files {
 				target := filepath.Join(env.Home, rel)
 				err = claim(target, id)
@@ -470,45 +491,56 @@ func offPrefs(features map[string]*manifest.Feature, order []string) (map[string
 	return owned, nil
 }
 
-// expand lists the files under <feature>/home/<entry>, relative to home/. A
-// directory expands to every file inside it, so no directory is ever linked.
-func expand(f *manifest.Feature, entry string) ([]string, error) {
-	root := filepath.Join(f.Dir, "home")
-	start := filepath.Join(root, filepath.FromSlash(entry))
-	info, err := os.Lstat(start)
-	if err != nil {
-		err = fmt.Errorf("%w: %s: %s: %w", ErrPlan, f.ID, entry, err)
-		return nil, err
+// sources are the files one feature's root offers under the feature's home/.
+type sources struct {
+	feature *manifest.Feature
+	files   *inventory.Files
+	home    string // the feature's home/, slash-separated and relative to its root
+}
+
+// sourcesOf finds the root f installs files from. A feature that links and
+// copies nothing needs none.
+func sourcesOf(f *manifest.Feature, roots []Root) (sources, error) {
+	offered := sources{feature: f}
+	entries := len(f.Provides.Link) + len(f.Provides.Copy)
+	if entries == 0 {
+		return offered, nil
 	}
-	if !info.IsDir() {
-		rel, err := filepath.Rel(root, start)
-		rels := []string{rel}
-		return rels, err
-	}
-	var files []string
-	err = filepath.WalkDir(start, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	for _, root := range roots {
+		rel, err := filepath.Rel(root.Dir, f.Dir)
+		outside := err != nil || !filepath.IsLocal(rel)
+		if outside {
+			continue
 		}
-		if d.IsDir() {
-			return nil
-		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		files = append(files, rel)
-		return nil
-	})
-	if err != nil {
-		err = fmt.Errorf("%w: %s: %s: %w", ErrPlan, f.ID, entry, err)
-		return nil, err
+		offered.files = root.Files
+		offered.home = path.Join(filepath.ToSlash(rel), "home")
+		return offered, nil
 	}
-	if len(files) == 0 {
-		err = fmt.Errorf("%w: %s: %s holds no files", ErrPlan, f.ID, entry)
-		return nil, err
+	err := fmt.Errorf("%w: %s: %s is in none of the roots the plan was given", ErrPlan, f.ID, f.Dir)
+	return offered, err
+}
+
+// expand lists the files the root offers at <feature>/home/<entry>, relative
+// to home/. A directory expands to every such file inside it, so no directory
+// is ever linked. It also returns the paths of the files there that git
+// neither tracks nor ignores, which are left out.
+func (s sources) expand(entry string) (files, untracked []string, err error) {
+	tracked, others := s.files.Under(path.Join(s.home, entry))
+	for _, name := range others {
+		untracked = append(untracked, filepath.Join(s.feature.Dir, "home", filepath.FromSlash(strings.TrimPrefix(name, s.home+"/"))))
 	}
-	return files, nil
+	if len(tracked) == 0 {
+		_, err = os.Lstat(filepath.Join(s.feature.Dir, "home", filepath.FromSlash(entry)))
+		if err == nil {
+			err = errors.New("git tracks no file there; `git add` what it should install")
+		}
+		err = fmt.Errorf("%w: %s: %s: %w", ErrPlan, s.feature.ID, entry, err)
+		return nil, nil, err
+	}
+	for _, name := range tracked {
+		files = append(files, filepath.FromSlash(strings.TrimPrefix(name, s.home+"/")))
+	}
+	return files, untracked, nil
 }
 
 // launchAgent renders a feature's LaunchAgent template for home. The template
