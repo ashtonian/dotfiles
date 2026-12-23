@@ -12,9 +12,10 @@ import (
 )
 
 // stateVersion is the state file format this build writes. Version 2 added
-// prefs and version 3 teardowns; a build refuses a newer file rather than
-// save over it without what it does not know.
-const stateVersion = 3
+// prefs, version 3 teardowns and version 4 the installed features; a build
+// refuses a newer file rather than save over it without what it does not
+// know.
+const stateVersion = 4
 
 // State records what apply installed, so a later run can tell its own files
 // from the user's and remove exactly what it added when a feature goes away.
@@ -37,6 +38,10 @@ type State struct {
 	// it, which runs once the feature is no longer enabled, even if it is gone
 	// from the repository by then.
 	Teardowns map[string]TeardownRecord `json:"teardowns"`
+	// Features holds the features apply has installed: each enabled feature
+	// it ran, and a held one it had installed before. A held feature that is
+	// not among them has nothing here yet, and gets nothing until it can run.
+	Features map[string]bool `json:"features"`
 }
 
 // TeardownRecord is a feature's teardown hook as apply last planned it.
@@ -95,6 +100,7 @@ func newState() *State {
 		Prefs:     map[string]PrefRecord{},
 		Agents:    map[string]AgentRecord{},
 		Teardowns: map[string]TeardownRecord{},
+		Features:  map[string]bool{},
 	}
 	return state
 }
@@ -115,12 +121,16 @@ func (s *State) overlay(o *State) {
 	maps.Copy(s.Prefs, o.Prefs)
 	maps.Copy(s.Agents, o.Agents)
 	maps.Copy(s.Teardowns, o.Teardowns)
+	maps.Copy(s.Features, o.Features)
 }
 
 // LoadState reads the state file; a missing file is a machine apply has
 // never touched. A version 1 file, from before app settings existed, has no
-// prefs, which reads as none set; one before version 3 has no teardowns. A file from a newer build is refused: saving
-// over it would drop what this build does not know.
+// prefs, which reads as none set; one before version 3 has no teardowns. One
+// before version 4 lists no installed features, which is right for it: the
+// builds that wrote it removed what a feature had installed as soon as it
+// could not run. A file from a newer build is refused: saving over it would
+// drop what this build does not know.
 func LoadState(path string) (*State, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -152,6 +162,9 @@ func LoadState(path string) (*State, error) {
 	}
 	if s.Teardowns == nil {
 		s.Teardowns = map[string]TeardownRecord{}
+	}
+	if s.Features == nil {
+		s.Features = map[string]bool{}
 	}
 	return s, nil
 }

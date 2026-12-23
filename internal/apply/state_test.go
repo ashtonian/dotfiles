@@ -2,6 +2,7 @@ package apply
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,6 +20,7 @@ func TestStateFromAnOlderBuildIsReadAndSavedAsThisOnes(t *testing.T) {
 	assert.Equal(t, "/r/zshrc", s.Links["/h/.zshrc"])
 	assert.Empty(t, s.Prefs, "a version 1 file set no app settings")
 	assert.NotNil(t, s.Teardowns, "nor recorded a teardown")
+	assert.NotNil(t, s.Features, "nor the features it installed")
 	require.NoError(t, s.Save(path))
 
 	var saved struct{ Version int }
@@ -30,7 +32,7 @@ func TestStateFromAnOlderBuildIsReadAndSavedAsThisOnes(t *testing.T) {
 
 func TestStateFromANewerBuildIsRefused(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "applied.json")
-	newer := []byte(`{"version": 4, "links": {}, "later": {"x": 1}}`)
+	newer := fmt.Appendf(nil, `{"version": %d, "links": {}, "later": {"x": 1}}`, stateVersion+1)
 	require.NoError(t, os.WriteFile(path, newer, 0o600))
 
 	_, err := LoadState(path)

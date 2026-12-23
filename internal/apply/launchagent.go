@@ -24,6 +24,10 @@ func (r *runner) launchAgent(ctx context.Context, a plan.LaunchAgent) error {
 			r.next.Agents[a.Label] = prev
 		}
 	}
+	if r.held(a.Feature) {
+		keep()
+		return nil
+	}
 	for _, path := range a.WhenExists {
 		_, err := os.Stat(path)
 		if errors.Is(err, fs.ErrNotExist) {

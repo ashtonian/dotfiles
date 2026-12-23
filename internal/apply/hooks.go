@@ -43,13 +43,20 @@ func (c checkResult) String() string {
 	return text
 }
 
-// hook records h's teardown hook and runs its check. While the check reports
+// hook records h's teardown hook and runs its check, unless its feature is
+// held. While the check reports
 // anything but ok or pending, the apply hook runs and the check runs again to
 // confirm it; a sudo hook outside `apply --sudo` is reported instead. Pending,
 // before or after the hook, waits for the event its detail names, such as a
 // restart. A hook or check that fails is a problem for the owner, never the
 // end of the run.
 func (r *runner) hook(ctx context.Context, h plan.Hook) error {
+	if r.held(h.Feature) {
+		// Its hooks wait with it; the teardown it recorded is the one that
+		// undoes what is installed.
+		carry(r.next.Teardowns, r.prev.Teardowns, h.Feature)
+		return nil
+	}
 	if h.Teardown != "" {
 		script, err := os.ReadFile(h.Teardown)
 		if err != nil {

@@ -334,23 +334,40 @@ func load(p paths) (*loaded, error) {
 }
 
 // plan builds the desired state for this machine from what load resolved.
-func (l *loaded) plan(p paths) (*plan.Plan, error) {
-	built, err := plan.Build(l.features, l.result.Runnable(l.features), l.result.Values(), l.result.PrefLayers,
+// installed holds the features the saved state lists as installed, which
+// decides what a held feature keeps; nil for a plan that is only checked.
+func (l *loaded) plan(p paths, installed map[string]bool) (*plan.Plan, error) {
+	selection := plan.Selection{Enabled: l.result.Order, Held: l.result.Held(l.features), Installed: installed}
+	built, err := plan.Build(l.features, selection, l.result.Values(), l.result.PrefLayers,
 		plan.Env{Home: p.home, GeneratedDir: p.generated, GOOS: runtime.GOOS})
 	return built, err
 }
 
-// loadPlan reads the manifests and plans this machine from them.
-func loadPlan(p paths) (*loaded, *plan.Plan, error) {
+// planned is this machine's manifests, the state the last apply saved and the
+// plan the two give.
+type planned struct {
+	loaded *loaded
+	prev   *apply.State
+	plan   *plan.Plan
+}
+
+// loadPlan reads the manifests and the saved state and plans this machine
+// from them.
+func loadPlan(p paths) (planned, error) {
 	l, err := load(p)
 	if err != nil {
-		return nil, nil, err
+		return planned{}, err
 	}
-	pl, err := l.plan(p)
+	prev, err := apply.LoadState(p.state)
 	if err != nil {
-		return nil, nil, err
+		return planned{}, err
 	}
-	return l, pl, nil
+	pl, err := l.plan(p, prev.Features)
+	if err != nil {
+		return planned{}, err
+	}
+	read := planned{loaded: l, prev: prev, plan: pl}
+	return read, nil
 }
 
 // prefStores builds the store for each app in prefs.Stores.
@@ -513,19 +530,16 @@ func oneLine(text string) string {
 // value, a link it made.
 func (c *cli) converge(ctx context.Context, p paths, run convergence) (leftover, error) {
 	var left leftover
-	l, pl, err := loadPlan(p)
+	read, err := loadPlan(p)
 	if err != nil {
 		return left, err
 	}
-	prev, err := apply.LoadState(p.state)
+	pl := read.plan
+	env, err := c.applyEnv(ctx, p, read.loaded.roots, run)
 	if err != nil {
 		return left, err
 	}
-	env, err := c.applyEnv(ctx, p, l.roots, run)
-	if err != nil {
-		return left, err
-	}
-	report, next, runErr := apply.Run(ctx, pl, prev, env, run.dryRun)
+	report, next, runErr := apply.Run(ctx, pl, read.prev, env, run.dryRun)
 	if !run.dryRun && next != nil {
 		saveErr := next.Save(p.state)
 		runErr = errors.Join(runErr, saveErr)
@@ -565,8 +579,8 @@ func (c *cli) converge(ctx context.Context, p paths, run convergence) (leftover,
 			c.out.printf("ignored     %s\n", describeIgnored(ig))
 		}
 	}
-	for _, id := range sortedKeys(l.result.Missing) {
-		problem(id, fmt.Sprintf("skipped until these settings have values: %v", l.result.Missing[id]))
+	for _, id := range sortedKeys(pl.Held) {
+		problem(id, "left as it is "+pl.Held[id])
 	}
 	xdg := os.Getenv("XDG_CONFIG_HOME")
 	elsewhere := xdg != "" && filepath.Clean(xdg) != p.config
@@ -719,13 +733,18 @@ func (c *cli) check(args []string) int {
 		return exitUsage
 	}
 	p := loc.paths()
-	l, pl, err := loadPlan(p)
+	l, err := load(p)
 	if err != nil {
 		code := c.fail(err)
 		return code
 	}
-	for _, id := range sortedKeys(l.result.Missing) {
-		c.out.printf("note: %s is skipped until these settings have values: %v\n", id, l.result.Missing[id])
+	pl, err := l.plan(p, nil)
+	if err != nil {
+		code := c.fail(err)
+		return code
+	}
+	for _, id := range sortedKeys(pl.Held) {
+		c.out.printf("note: %s is left as it is %s\n", id, pl.Held[id])
 	}
 	for _, root := range l.roots[1:] {
 		c.out.printf("overlay: %s at %s\n", root.Overlay, root.Dir)
@@ -736,7 +755,7 @@ func (c *cli) check(args []string) int {
 	for _, ig := range pl.IgnoredPrefs {
 		c.out.printf("note: %s\n", describeIgnored(ig))
 	}
-	c.out.printf("ok: %d features plan for %s\n", len(l.result.Runnable(l.features)), p.machine)
+	c.out.printf("ok: %d features plan for %s\n", len(pl.Enabled)-len(pl.Held), p.machine)
 	return exitOK
 }
 
@@ -841,17 +860,12 @@ func (c *cli) adopt(ctx context.Context, args []string) int {
 // state change returns and prints what it did. Its caller holds the apply
 // lock, so the plan and the state are the ones the change is saved against.
 func (c *cli) record(p paths, change func(*plan.Plan, *apply.State) (*apply.Report, *apply.State, error)) int {
-	_, pl, err := loadPlan(p)
+	read, err := loadPlan(p)
 	if err != nil {
 		code := c.fail(err)
 		return code
 	}
-	prev, err := apply.LoadState(p.state)
-	if err != nil {
-		code := c.fail(err)
-		return code
-	}
-	report, next, err := change(pl, prev)
+	report, next, err := change(read.plan, read.prev)
 	if err != nil {
 		code := c.fail(err)
 		return code
@@ -881,6 +895,8 @@ type statusFeature struct {
 	ID      string `json:"id"`
 	Enabled bool   `json:"enabled"`
 	Source  string `json:"source"`
+	// Held is what an enabled feature that apply leaves as it is waits for.
+	Held string `json:"held,omitempty"`
 }
 
 // statusPref is one app setting in the status report.
@@ -920,7 +936,8 @@ func (c *cli) status(ctx context.Context, args []string) int {
 		return code
 	}
 	// A plan error is reported after the rest, which still helps find it.
-	pl, planErr := l.plan(p)
+	pl, planErr := l.plan(p, nil)
+	held := l.result.Held(l.features)
 	var report statusReport
 	for _, root := range l.roots {
 		row := statusRoot{Name: root.Overlay, Dir: root.Dir}
@@ -935,7 +952,7 @@ func (c *cli) status(ctx context.Context, args []string) int {
 	}
 	for _, id := range sortedKeys(l.result.Decisions) {
 		d := l.result.Decisions[id]
-		report.Features = append(report.Features, statusFeature{ID: id, Enabled: d.Enabled, Source: d.Source})
+		report.Features = append(report.Features, statusFeature{ID: id, Enabled: d.Enabled, Source: d.Source, Held: held[id]})
 	}
 	if planErr == nil {
 		for _, pr := range pl.Prefs {
@@ -981,7 +998,11 @@ func (c *cli) statusTable(report statusReport) {
 	rows.println()
 	rows.println("FEATURE\tENABLED\tDECIDED BY")
 	for _, r := range report.Features {
-		rows.printf("%s\t%t\t%s\n", r.ID, r.Enabled, r.Source)
+		enabled := fmt.Sprint(r.Enabled)
+		if r.Held != "" {
+			enabled = "held " + r.Held
+		}
+		rows.printf("%s\t%s\t%s\n", r.ID, enabled, r.Source)
 	}
 	if len(report.Prefs) > 0 {
 		rows.println()

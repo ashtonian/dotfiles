@@ -2120,12 +2120,26 @@ class EngineCommands(EngineBinary):
             'features/tool.two/feature.toml': 'id = "tool.two"\ndescription = "two"\ncategory = "tools"\n\n'
                                               '[provides]\ncopy = [".config/two/settings"]\n',
             'features/tool.two/home/.config/two/settings': 'shared\n',
+            # tool.three needs a setting, and tool.four needs tool.three.
+            'features/tool.three/feature.toml': 'id = "tool.three"\ndescription = "three"\ncategory = "tools"\n\n'
+                                                '[provides]\ncopy = [".config/three/settings"]\n\n'
+                                                '[settings."three.token"]\ntype = "string"\nrequired = true\n'
+                                                'doc = "a token"\n\n'
+                                                '[hooks]\nteardown = "teardown.sh"\n',
+            'features/tool.three/home/.config/three/settings': 'three\n',
+            'features/tool.three/teardown.sh': '#!/bin/sh\necho run >> "$HOME/.three-teardowns"\n',
+            'features/tool.four/feature.toml': 'id = "tool.four"\ndescription = "four"\ncategory = "tools"\n'
+                                               'requires = ["tool.three"]\n\n'
+                                               '[provides]\nlink = [".config/four/config"]\n',
+            'features/tool.four/home/.config/four/config': 'four\n',
             'profiles/base.toml': enabling('tool.one'),
             'profiles/extra.toml': enabling('tool.two'),
+            'profiles/needy.toml': enabling('tool.three', 'tool.four'),
         }
         for name, text in files.items():
             (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
             (self.repo / name).write_text(text)
+        (self.repo / 'features/tool.three/teardown.sh').chmod(0o755)
         # Tracked is enough for the engine; nothing here needs a commit.
         subprocess.run(['git', 'init', '-q', str(self.repo)], env=self.env, check=True, capture_output=True)
         subprocess.run(['git', '-C', str(self.repo), 'add', '.'], env=self.env, check=True, capture_output=True)
@@ -2293,6 +2307,50 @@ class EngineCommands(EngineBinary):
         p = self.dotfiles('doctor')
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertNotIn('waiting up to', p.stderr)
+
+    def test_a_feature_missing_a_required_setting_keeps_what_it_installed(self):
+        machine = 'profiles = ["base", "needy"]\n'
+        with_token = machine + '\n[settings]\n"three.token" = "secret"\n'
+        copy, link = self.home / '.config/three/settings', self.home / '.config/four/config'
+        teardowns, attention = self.home / '.three-teardowns', self.state / 'attention'
+        self.machine.parent.mkdir(parents=True)
+        self.machine.write_text(with_token)
+        self.ok('apply')
+        self.assertEqual(copy.read_text(), 'three\n')
+        self.assertTrue(link.is_symlink())
+
+        # The setting loses its value while both features stay enabled.
+        self.machine.write_text(machine)
+        waits = ('tool.three', 'left as it is until these settings have values: three.token')
+        needs = ('tool.four', 'left as it is until tool.three, which it requires, can run')
+        check = self.ok('check')
+        for feature, reason in (waits, needs):
+            self.assertIn(f'note: {feature} is {reason}\n', check.stdout)
+        self.assertIn('ok: 1 features plan', check.stdout)
+        for _ in range(2):
+            p = self.dotfiles('apply')
+            self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+            self.assertEqual(p.stdout, ''.join(f'problem     {feature}: {reason}\n' for feature, reason in (needs, waits)))
+            self.assertEqual(copy.read_text(), 'three\n', 'the copy stays')
+            self.assertTrue(link.is_symlink(), 'and so does what requires the feature')
+            self.assertFalse(teardowns.exists(), 'its teardown hook does not run')
+            self.assertEqual(attention.read_text().splitlines(), [f'{feature}: {reason}' for feature, reason in (needs, waits)])
+        rows = {r['id']: r for r in json.loads(self.ok('status', '--json').stdout)['features']}
+        self.assertEqual((rows['tool.three']['enabled'], rows['tool.three']['held']), (True, waits[1].removeprefix('left as it is ')))
+        self.assertNotIn('held', rows['tool.one'])
+
+        # With the value back the run is clean again.
+        self.machine.write_text(with_token)
+        self.assertEqual(self.ok('apply').stdout, '')
+        self.assertFalse(attention.exists())
+
+        # Turning the features off is what removes them.
+        self.machine.write_text('profiles = ["base"]\n')
+        p = self.ok('apply')
+        self.assertFalse(copy.exists())
+        self.assertFalse(link.is_symlink())
+        self.assertEqual(teardowns.read_text(), 'run\n')
+        self.assertIn('teardown    tool.three', p.stdout)
 
     def test_an_apply_that_stops_early_says_so_where_the_owner_looks(self):
         attention = self.state / 'attention'

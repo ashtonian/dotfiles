@@ -186,6 +186,12 @@ func Run(ctx context.Context, p *plan.Plan, prev *State, env Env, dryRun bool) (
 			r.spellings = append(r.spellings, spelling{dir: resolved, root: i})
 		}
 	}
+	for _, id := range p.Enabled {
+		_, held := p.Held[id]
+		if !held || prev.Features[id] {
+			r.next.Features[id] = true
+		}
+	}
 	for _, l := range p.Links {
 		at, ok := r.locate(l.Source)
 		if ok {
@@ -278,6 +284,21 @@ func (r *runner) checkpoint() error {
 		return err
 	}
 	return nil
+}
+
+// held reports whether the run leaves feature as it is; see plan.Plan.Held.
+func (r *runner) held(feature string) bool {
+	_, held := r.plan.Held[feature]
+	return held
+}
+
+// carry keeps the record the last run saved under key, if it saved one: what
+// the run leaves alone stays apply's.
+func carry[K comparable, V any](next, prev map[K]V, key K) {
+	rec, ok := prev[key]
+	if ok {
+		next[key] = rec
+	}
 }
 
 func (r *runner) act(kind, path, detail string) {
@@ -710,10 +731,11 @@ func (r *runner) generated(_ context.Context, f plan.File) error {
 
 func (r *runner) link(_ context.Context, l plan.Link) error {
 	keepPrevious := func() {
-		src, ok := r.prev.Links[l.Target]
-		if ok {
-			r.next.Links[l.Target] = src
-		}
+		carry(r.next.Links, r.prev.Links, l.Target)
+	}
+	if r.held(l.Feature) {
+		keepPrevious()
+		return nil
 	}
 	// Checked before prepare, which may unfold a parent: a held link changes
 	// nothing on disk.
@@ -786,6 +808,10 @@ func (r *runner) link(_ context.Context, l plan.Link) error {
 }
 
 func (r *runner) copy(_ context.Context, c plan.Copy) error {
+	if r.held(c.Feature) {
+		carry(r.next.Copies, r.prev.Copies, c.Target)
+		return nil
+	}
 	content, err := os.ReadFile(c.Source)
 	if err != nil {
 		err = fmt.Errorf("read %s: %w", c.Source, err)
@@ -876,6 +902,10 @@ func (r *runner) copy(_ context.Context, c plan.Copy) error {
 }
 
 func (r *runner) stub(_ context.Context, s plan.Stub) error {
+	if r.held(s.Feature) {
+		carry(r.next.Stubs, r.prev.Stubs, s.Path)
+		return nil
+	}
 	line := s.Line + "\n"
 	pretend, err := r.prepare(s.Path)
 	if err != nil {

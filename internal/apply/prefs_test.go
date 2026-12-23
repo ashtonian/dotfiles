@@ -373,7 +373,7 @@ func TestAnOverlayAndTheRepositoryCannotOwnOneSetting(t *testing.T) {
 	require.NoError(t, err)
 	res, err := resolve.Resolve(features, nil, &manifest.Machine{}, m.goos)
 	require.NoError(t, err)
-	_, err = plan.Build(features, res.Runnable(features), res.Values(), res.PrefLayers, plan.Env{Home: m.home, GeneratedDir: m.generated, GOOS: m.goos})
+	_, err = plan.Build(features, plan.Selection{Enabled: res.Order, Held: res.Held(features)}, res.Values(), res.PrefLayers, plan.Env{Home: m.home, GeneratedDir: m.generated, GOOS: m.goos})
 	require.ErrorIs(t, err, plan.ErrPlan)
 	assert.Contains(t, err.Error(), "app and personal.muxy both install muxy:appearance.dark_theme")
 }
@@ -514,7 +514,7 @@ func TestPrefsAClaudeKeyInsideAnObjectIsRefused(t *testing.T) {
 		require.NoError(t, err)
 		res, err := resolve.Resolve(features, nil, &manifest.Machine{}, m.goos)
 		require.NoError(t, err)
-		_, err = plan.Build(features, res.Runnable(features), res.Values(), nil, plan.Env{Home: m.home, GeneratedDir: m.generated, GOOS: m.goos})
+		_, err = plan.Build(features, plan.Selection{Enabled: res.Order, Held: res.Held(features)}, res.Values(), nil, plan.Env{Home: m.home, GeneratedDir: m.generated, GOOS: m.goos})
 		require.ErrorIs(t, err, plan.ErrPlan, line)
 	}
 }

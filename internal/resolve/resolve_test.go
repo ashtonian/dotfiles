@@ -178,13 +178,17 @@ func TestSettings(t *testing.T) {
 		assert.Equal(t, Value{Value: "report", Source: "default"}, res.Settings["app.mode"])
 		assert.NotContains(t, res.Settings, "off.flag")
 		assert.Empty(t, res.Missing)
-		assert.Equal(t, []string{"app", "plugin"}, res.Runnable(features))
+		assert.Empty(t, res.Held(features))
 	})
 	t.Run("a missing required setting blocks the feature and what needs it", func(t *testing.T) {
 		res, err := Resolve(features, profiles, &manifest.Machine{Profiles: []string{"base"}}, "linux")
 		require.NoError(t, err)
 		assert.Equal(t, map[string][]string{"app": {"app.token"}}, res.Missing)
-		assert.Empty(t, res.Runnable(features))
+		assert.Equal(t, []string{"app", "plugin"}, res.Order, "a held feature stays enabled")
+		assert.Equal(t, map[string]string{
+			"app":    "until these settings have values: app.token",
+			"plugin": "until app, which it requires, can run",
+		}, res.Held(features))
 	})
 
 	errorCases := []struct {

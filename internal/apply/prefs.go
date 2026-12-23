@@ -33,6 +33,10 @@ type PrefStore interface {
 // moved on) is set. A store that fails is a problem for this setting only.
 func (r *runner) pref(ctx context.Context, p plan.Pref) error {
 	id := p.ID()
+	if r.held(p.Feature) {
+		carry(r.next.Prefs, r.prev.Prefs, id)
+		return nil
+	}
 	store, ok := r.env.Prefs[p.Store]
 	if !ok {
 		err := fmt.Errorf("apply: no store for %s", id)

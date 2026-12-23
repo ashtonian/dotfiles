@@ -66,7 +66,7 @@ func TestBrewfileFollowsThePlatform(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.goos, func(t *testing.T) {
-			p, err := Build(features, []string{"pkgs", "again"}, nil, nil, Env{Home: filepath.Join(root, "home"), GeneratedDir: filepath.Join(root, "gen"), GOOS: tt.goos})
+			p, err := Build(features, Selection{Enabled: []string{"pkgs", "again"}}, nil, nil, Env{Home: filepath.Join(root, "home"), GeneratedDir: filepath.Join(root, "gen"), GOOS: tt.goos})
 			require.NoError(t, err)
 			brewfile := generated(t, p, "Brewfile")
 			for _, line := range append([]string{`tap "owner/tap" # pkgs`, `brew "git" # pkgs`, `brew "zoxide", link: false # pkgs`,
@@ -88,7 +88,7 @@ func TestTwoFeaturesCannotInstallOneFile(t *testing.T) {
 	files := map[string]string{"home/.config/tool/config": "x\n"}
 	a := feature(t, root, manifest.Feature{ID: "a", Provides: manifest.Provides{Link: []string{".config/tool"}}}, files)
 	b := feature(t, root, manifest.Feature{ID: "b", Provides: manifest.Provides{Copy: []string{".config/tool/config"}}}, files)
-	_, err := Build(map[string]*manifest.Feature{"a": a, "b": b}, []string{"a", "b"}, nil, nil,
+	_, err := Build(map[string]*manifest.Feature{"a": a, "b": b}, Selection{Enabled: []string{"a", "b"}}, nil, nil,
 		Env{Home: filepath.Join(root, "home"), GeneratedDir: filepath.Join(root, "gen"), GOOS: "linux"})
 	require.ErrorIs(t, err, ErrPlan)
 	assert.Contains(t, err.Error(), "a and b both install")
@@ -102,7 +102,7 @@ func TestPrefsArePlannedPerKey(t *testing.T) {
 		"muxy.toml":   "\"appearance.dark_theme\" = \"Dracula\"\n",
 		"claude.toml": "theme = \"custom:dracula\"\n",
 	})
-	p, err := Build(map[string]*manifest.Feature{"theme": theme}, []string{"theme"}, nil, nil, env)
+	p, err := Build(map[string]*manifest.Feature{"theme": theme}, Selection{Enabled: []string{"theme"}}, nil, nil, env)
 	require.NoError(t, err)
 	assert.Equal(t, []Pref{
 		{Store: "claude", Key: "theme", Value: "custom:dracula", Shared: "custom:dracula", Feature: "theme", File: filepath.Join(theme.Dir, "claude.toml")},
@@ -125,7 +125,7 @@ func TestPrefsArePlannedPerKey(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			other := feature(t, t.TempDir(), manifest.Feature{ID: "other", Provides: manifest.Provides{Prefs: map[string]string{"muxy": "muxy.toml"}}}, tt.files)
-			_, err := Build(map[string]*manifest.Feature{"theme": theme, "other": other}, []string{"theme", "other"}, nil, nil, env)
+			_, err := Build(map[string]*manifest.Feature{"theme": theme, "other": other}, Selection{Enabled: []string{"theme", "other"}}, nil, nil, env)
 			require.ErrorIs(t, err, ErrPlan)
 			assert.Contains(t, err.Error(), tt.want)
 		})
@@ -145,7 +145,7 @@ func TestPrefOverridesFollowTheSettingsOrder(t *testing.T) {
 			"muxy:terminal.font_size": 13.0, "muxy:appearance.dark_theme": "Nord", "claude:theme": "light"}},
 		{Source: "machine", File: "/home/.config/dotfiles/machine.toml", Values: map[string]any{"muxy:terminal.font_size": int64(12)}},
 	}
-	p, err := Build(features, []string{"term"}, nil, layers, env)
+	p, err := Build(features, Selection{Enabled: []string{"term"}}, nil, layers, env)
 	require.NoError(t, err)
 	byID := map[string]Pref{}
 	for _, pr := range p.Prefs {
@@ -160,7 +160,7 @@ func TestPrefOverridesFollowTheSettingsOrder(t *testing.T) {
 	assert.Empty(t, p.IgnoredPrefs, "and is not reported: profiles are shared")
 
 	machineOff := resolve.PrefLayer{Source: "machine", File: "machine.toml", Values: map[string]any{"claude:theme": "light"}}
-	p, err = Build(features, []string{"term"}, nil, []resolve.PrefLayer{machineOff}, env)
+	p, err = Build(features, Selection{Enabled: []string{"term"}}, nil, []resolve.PrefLayer{machineOff}, env)
 	require.NoError(t, err, "machine.toml naming a setting a feature that is off owns is no error")
 	assert.Len(t, p.Prefs, 3)
 	assert.Equal(t, []IgnoredPref{{ID: "claude:theme", Feature: "off", File: "machine.toml"}}, p.IgnoredPrefs,
@@ -184,7 +184,7 @@ func TestPrefOverridesFollowTheSettingsOrder(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := Build(features, []string{"term"}, nil, []resolve.PrefLayer{tt.layer}, env)
+			_, err := Build(features, Selection{Enabled: []string{"term"}}, nil, []resolve.PrefLayer{tt.layer}, env)
 			require.ErrorIs(t, err, ErrPlan)
 			assert.Contains(t, err.Error(), tt.want)
 		})
@@ -197,7 +197,7 @@ func TestRetireSkipsPathsAFeatureInstalls(t *testing.T) {
 	now := feature(t, root, manifest.Feature{ID: "now", Provides: manifest.Provides{Link: []string{".toolrc"}}},
 		map[string]string{"home/.toolrc": "x\n"})
 	old := feature(t, root, manifest.Feature{ID: "old", Retire: []string{".toolrc", ".gone"}}, nil)
-	p, err := Build(map[string]*manifest.Feature{"now": now, "old": old}, []string{"now"}, nil, nil,
+	p, err := Build(map[string]*manifest.Feature{"now": now, "old": old}, Selection{Enabled: []string{"now"}}, nil, nil,
 		Env{Home: home, GeneratedDir: filepath.Join(root, "gen"), GOOS: "linux"})
 	require.NoError(t, err)
 	assert.Equal(t, []string{filepath.Join(home, ".gone")}, p.Retire,
@@ -213,7 +213,7 @@ func TestSettingExports(t *testing.T) {
 		"tool.quiet":  {Type: "bool"},
 	}}, nil)
 	values := map[string]any{"paths.cache": "~/Library/Caches/it's", "tool.label": "a'b $HOME", "tool.jobs": int64(4), "tool.quiet": true}
-	p, err := Build(map[string]*manifest.Feature{"env": f}, []string{"env"}, values, nil,
+	p, err := Build(map[string]*manifest.Feature{"env": f}, Selection{Enabled: []string{"env"}}, values, nil,
 		Env{Home: filepath.Join(root, "home"), GeneratedDir: filepath.Join(root, "gen"), GOOS: "darwin"})
 	require.NoError(t, err)
 	env := generated(t, p, "env.sh")
@@ -231,7 +231,7 @@ func TestLinkHoldsAreExpandedForTheHome(t *testing.T) {
 		LinkUnlessExists: map[string][]string{".local/bin/tool": {"~/.local/bin/.tool", "/opt/tool"}},
 	}}, map[string]string{"home/.local/bin/tool": "", "home/.local/bin/helper": ""})
 
-	p, err := Build(map[string]*manifest.Feature{"tool": tool}, []string{"tool"}, nil, nil,
+	p, err := Build(map[string]*manifest.Feature{"tool": tool}, Selection{Enabled: []string{"tool"}}, nil, nil,
 		Env{Home: home, GeneratedDir: filepath.Join(home, "gen"), GOOS: "darwin"})
 	require.NoError(t, err)
 	holds := map[string][]string{}
@@ -252,7 +252,7 @@ func TestALinkHoldUnderLibraryIsRefused(t *testing.T) {
 	}}, map[string]string{"home/Library/Preferences/app.plist": ""})
 
 	for _, goos := range []string{"darwin", "linux"} {
-		_, err := Build(map[string]*manifest.Feature{"app": app}, []string{"app"}, nil, nil,
+		_, err := Build(map[string]*manifest.Feature{"app": app}, Selection{Enabled: []string{"app"}}, nil, nil,
 			Env{Home: filepath.Join(root, "home"), GeneratedDir: filepath.Join(root, "gen"), GOOS: goos})
 		require.ErrorIs(t, err, ErrPlan, goos)
 		assert.Contains(t, err.Error(), "installed as copies on macOS, which it cannot hold")
@@ -282,7 +282,7 @@ func TestLaunchAgentsRenderForTheHome(t *testing.T) {
 			WhenExists: []string{"/opt/homebrew/bin/go", "~/.config/trim/on"}}},
 	}}, map[string]string{"launchagents/com.example.trim.plist": agentTemplate})
 
-	p, err := Build(map[string]*manifest.Feature{"trim": trim}, []string{"trim"}, nil, nil, Env{Home: home, GeneratedDir: filepath.Join(home, "gen"), GOOS: "darwin"})
+	p, err := Build(map[string]*manifest.Feature{"trim": trim}, Selection{Enabled: []string{"trim"}}, nil, nil, Env{Home: home, GeneratedDir: filepath.Join(home, "gen"), GOOS: "darwin"})
 	require.NoError(t, err)
 	require.Len(t, p.LaunchAgents, 1)
 	a := p.LaunchAgents[0]
@@ -310,13 +310,13 @@ func TestLaunchAgentsOfFeaturesOffHereAreListedForRemoval(t *testing.T) {
 		}}, map[string]string{label + ".plist": strings.ReplaceAll(agentTemplate, "com.example.trim", label)})
 	}
 
-	p, err := Build(features, []string{"on"}, nil, nil, Env{Home: home, GOOS: "darwin"})
+	p, err := Build(features, Selection{Enabled: []string{"on"}}, nil, nil, Env{Home: home, GOOS: "darwin"})
 	require.NoError(t, err)
 	require.Len(t, p.LaunchAgents, 1)
 	assert.Equal(t, "com.example.on", p.LaunchAgents[0].Label)
 	assert.Equal(t, map[string]string{"com.example.off": filepath.Join(home, "Library/LaunchAgents/com.example.off.plist")}, p.OffAgents)
 
-	p, err = Build(features, []string{"on"}, nil, nil, Env{Home: home, GOOS: "linux"})
+	p, err = Build(features, Selection{Enabled: []string{"on"}}, nil, nil, Env{Home: home, GOOS: "linux"})
 	require.NoError(t, err)
 	assert.Empty(t, p.LaunchAgents, "launchd is macOS's")
 	assert.Empty(t, p.OffAgents)
@@ -333,7 +333,7 @@ func TestLaunchAgentsRefuseATemplateNamedForAnotherLabel(t *testing.T) {
 			f := feature(t, root, manifest.Feature{ID: "trim", Platforms: []string{"darwin"}, Provides: manifest.Provides{
 				LaunchAgent: []manifest.LaunchAgent{{Plist: "com.example.trim.plist"}},
 			}}, map[string]string{"com.example.trim.plist": template})
-			_, err := Build(map[string]*manifest.Feature{"trim": f}, []string{"trim"}, nil, nil, Env{Home: filepath.Join(root, "home"), GOOS: "darwin"})
+			_, err := Build(map[string]*manifest.Feature{"trim": f}, Selection{Enabled: []string{"trim"}}, nil, nil, Env{Home: filepath.Join(root, "home"), GOOS: "darwin"})
 			require.ErrorIs(t, err, ErrPlan)
 		})
 	}
@@ -347,7 +347,7 @@ func TestTwoFeaturesCannotInstallOneLaunchAgent(t *testing.T) {
 			LaunchAgent: []manifest.LaunchAgent{{Plist: "com.example.trim.plist"}},
 		}}, map[string]string{"com.example.trim.plist": agentTemplate})
 	}
-	_, err := Build(features, []string{"one", "two"}, nil, nil, Env{Home: filepath.Join(root, "home"), GOOS: "darwin"})
+	_, err := Build(features, Selection{Enabled: []string{"one", "two"}}, nil, nil, Env{Home: filepath.Join(root, "home"), GOOS: "darwin"})
 	require.ErrorIs(t, err, ErrPlan)
 	assert.Contains(t, err.Error(), "both install")
 }
@@ -361,7 +361,7 @@ func TestAgentRulesJoinInFeatureOrderAndLinkWhereAToolReadsThem(t *testing.T) {
 		AgentRules:    "rules.md",
 		LinkGenerated: map[string]string{".tool/AGENTS.md": "AGENTS.md"},
 	}}, map[string]string{"rules.md": "## This tool only"})
-	p, err := Build(map[string]*manifest.Feature{"shared": shared, "tool": tool}, []string{"shared", "tool"}, nil, nil,
+	p, err := Build(map[string]*manifest.Feature{"shared": shared, "tool": tool}, Selection{Enabled: []string{"shared", "tool"}}, nil, nil,
 		Env{Home: home, GeneratedDir: gen, GOOS: "darwin"})
 	require.NoError(t, err)
 
@@ -383,7 +383,7 @@ func TestLinkGeneratedRefusals(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			root := t.TempDir()
 			f := feature(t, root, manifest.Feature{ID: "tool", Provides: manifest.Provides{LinkGenerated: map[string]string{tt.rel: tt.output}}}, nil)
-			_, err := Build(map[string]*manifest.Feature{"tool": f}, []string{"tool"}, nil, nil,
+			_, err := Build(map[string]*manifest.Feature{"tool": f}, Selection{Enabled: []string{"tool"}}, nil, nil,
 				Env{Home: filepath.Join(root, "home"), GeneratedDir: filepath.Join(root, "gen"), GOOS: "darwin"})
 			require.ErrorIs(t, err, ErrPlan)
 			assert.Contains(t, err.Error(), tt.want)
@@ -405,7 +405,7 @@ func TestHooksArePlannedWithTheirSettings(t *testing.T) {
 	env := Env{Home: home, GeneratedDir: filepath.Join(root, "gen"), GOOS: "linux"}
 	features := map[string]*manifest.Feature{"tool": f}
 
-	p, err := Build(features, []string{"tool"}, map[string]any{"tool.dir": "~/data"}, nil, env)
+	p, err := Build(features, Selection{Enabled: []string{"tool"}}, map[string]any{"tool.dir": "~/data"}, nil, env)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"tool"}, p.Enabled)
 	assert.Equal(t, []Hook{{Feature: "tool", Apply: filepath.Join(f.Dir, "hooks/apply"), Teardown: filepath.Join(f.Dir, "hooks/teardown"),
@@ -413,7 +413,7 @@ func TestHooksArePlannedWithTheirSettings(t *testing.T) {
 		Env: []string{"TOOL_DIR=" + filepath.Join(home, "data")}}}, p.Hooks)
 
 	require.NoError(t, os.Chmod(filepath.Join(f.Dir, "hooks/check"), 0o644))
-	_, err = Build(features, []string{"tool"}, nil, nil, env)
+	_, err = Build(features, Selection{Enabled: []string{"tool"}}, nil, nil, env)
 	require.ErrorIs(t, err, ErrPlan)
 	assert.Contains(t, err.Error(), "check.script hooks/check is not an executable file")
 }
@@ -433,7 +433,7 @@ func TestTheRepositoryProfilesPlanOnEveryPlatform(t *testing.T) {
 				result, err := resolve.Resolve(features, profiles, machine, goos)
 				require.NoError(t, err)
 				root := t.TempDir()
-				_, err = Build(features, result.Runnable(features), result.Values(), result.PrefLayers,
+				_, err = Build(features, Selection{Enabled: result.Order, Held: result.Held(features)}, result.Values(), result.PrefLayers,
 					Env{Home: filepath.Join(root, "home"), GeneratedDir: filepath.Join(root, "gen"), GOOS: goos})
 				require.NoError(t, err)
 			})
@@ -455,7 +455,7 @@ func TestTheBaseProfileNamesHelmsRegistryConfigOnEveryPlatform(t *testing.T) {
 			require.NoError(t, err)
 			root := t.TempDir()
 			home := filepath.Join(root, "home")
-			p, err := Build(features, result.Runnable(features), result.Values(), result.PrefLayers,
+			p, err := Build(features, Selection{Enabled: result.Order, Held: result.Held(features)}, result.Values(), result.PrefLayers,
 				Env{Home: home, GeneratedDir: filepath.Join(root, "gen"), GOOS: goos})
 			require.NoError(t, err)
 			env := generated(t, p, "env.sh")

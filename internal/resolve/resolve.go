@@ -55,8 +55,8 @@ type Result struct {
 	// Settings holds every setting declared by an enabled feature that has a
 	// value, keyed by setting name.
 	Settings map[string]Value
-	// Missing lists required settings without a value, per feature. Apply
-	// skips those features and reports them.
+	// Missing lists required settings without a value, per feature. Such a
+	// feature is held; see Held.
 	Missing map[string][]string
 	// PrefLayers are the [prefs] overrides, lowest precedence first: the
 	// profiles in order, then the machine manifest. Tables that set nothing
@@ -307,25 +307,27 @@ func (r *Result) Values() map[string]any {
 	return values
 }
 
-// Runnable returns the enabled features apply can install: Order without any
-// feature missing a required setting, or requiring one that is.
-func (r *Result) Runnable(features map[string]*manifest.Feature) []string {
-	blocked := map[string]bool{}
-	for id := range r.Missing {
-		blocked[id] = true
-	}
-	var runnable []string
-	for _, id := range r.Order { // requirements come first, so blocking propagates forward
+// Held returns the enabled features apply leaves as they are, each with what
+// it waits for: a feature missing a required setting, and a feature that
+// requires a held one. Apply installs nothing more for a held feature and
+// removes nothing it has installed, which turning the feature off still does.
+func (r *Result) Held(features map[string]*manifest.Feature) map[string]string {
+	held := map[string]string{}
+	for _, id := range r.Order { // requirements come first, so holding propagates forward
+		missing, lacks := r.Missing[id]
+		if lacks {
+			held[id] = "until these settings have values: " + strings.Join(missing, ", ")
+			continue
+		}
 		for _, req := range features[id].Requires {
-			if blocked[req] {
-				blocked[id] = true
+			_, waits := held[req]
+			if waits {
+				held[id] = "until " + req + ", which it requires, can run"
+				break
 			}
 		}
-		if !blocked[id] {
-			runnable = append(runnable, id)
-		}
 	}
-	return runnable
+	return held
 }
 
 func enabledIDs(decisions map[string]Decision) []string {

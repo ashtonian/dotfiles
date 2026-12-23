@@ -91,7 +91,8 @@ func (m *machine) plan() *plan.Plan {
 	mach.Features.Disable = m.disable
 	res, err := resolve.Resolve(features, nil, mach, m.goos)
 	require.NoError(m.t, err)
-	p, err := plan.Build(features, res.Runnable(features), res.Values(), res.PrefLayers, plan.Env{Home: m.home, GeneratedDir: m.generated, GOOS: m.goos})
+	selection := plan.Selection{Enabled: res.Order, Held: res.Held(features), Installed: m.state.Features}
+	p, err := plan.Build(features, selection, res.Values(), res.PrefLayers, plan.Env{Home: m.home, GeneratedDir: m.generated, GOOS: m.goos})
 	require.NoError(m.t, err)
 	return p
 }
