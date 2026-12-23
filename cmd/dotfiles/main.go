@@ -403,6 +403,7 @@ type convergeFlags struct {
 	gitTimeout       *time.Duration
 	launchctlTimeout *time.Duration
 	appTimeout       *time.Duration
+	hookGrace        *time.Duration
 	launchAgents     *bool
 }
 
@@ -411,7 +412,9 @@ func addConvergeFlags(flags *flag.FlagSet) convergeFlags {
 		gitTimeout:       addGitTimeout(flags),
 		launchctlTimeout: flags.Duration("launchctl-timeout", 30*time.Second, "how long one launchctl call may take"),
 		appTimeout:       flags.Duration("app-timeout", 15*time.Second, "how long one call to an app's settings command may take"),
-		launchAgents:     flags.Bool("launch-agents", true, "install, load and remove LaunchAgents; false leaves them as they are"),
+		hookGrace: flags.Duration("hook-grace", apply.DefaultHookGrace,
+			"how long a hook or check that ran out of time gets to end before what is left of it is killed"),
+		launchAgents: flags.Bool("launch-agents", true, "install, load and remove LaunchAgents; false leaves them as they are"),
 	}
 	return added
 }
@@ -427,20 +430,28 @@ type convergence struct {
 	launchctlTimeout time.Duration
 	launchAgents     bool
 	stores           map[string]apply.PrefStore
-	// sudo runs the hooks that need administrator rights, reading stdin.
-	sudo bool
+	hookGrace        time.Duration
+	// sudo runs the hooks that need administrator rights, reading stdin and,
+	// when the run has one, as the foreground job of terminal.
+	sudo     bool
+	terminal *apply.Terminal
 }
 
 // convergence builds the run the shared flags describe on the home at p.
-func (f convergeFlags) convergence(p paths) convergence {
+func (f convergeFlags) convergence(p paths) (convergence, error) {
+	if *f.hookGrace <= 0 {
+		err := fmt.Errorf("--hook-grace is %s; it has to be more than zero", *f.hookGrace)
+		return convergence{}, err
+	}
 	run := convergence{
 		gitTimeout:       *f.gitTimeout,
 		launchctl:        envOr("DOTFILES_LAUNCHCTL", "/bin/launchctl"),
 		launchctlTimeout: *f.launchctlTimeout,
 		launchAgents:     *f.launchAgents,
 		stores:           prefStores(p.home, os.Getenv("DOTFILES_MUXY_APP"), *f.appTimeout),
+		hookGrace:        *f.hookGrace,
 	}
-	return run
+	return run, nil
 }
 
 // apply converges the machine under the apply lock, or with --dry-run reports
@@ -460,8 +471,26 @@ func (c *cli) apply(ctx context.Context, args []string) int {
 		return exitUsage
 	}
 	p := loc.paths()
-	run := shared.convergence(p)
-	run.sudo = *sudo
+	run, flagErr := shared.convergence(p)
+	if flagErr != nil {
+		c.errOut.println("dotfiles apply:", flagErr)
+		return exitUsage
+	}
+	if *sudo {
+		run.sudo = true
+		terminal, termErr := apply.OpenTerminal()
+		switch {
+		case termErr == nil:
+			run.terminal = terminal
+			defer func() {
+				// Nothing is written through it, so a failed close loses nothing.
+				_ = terminal.Close()
+			}()
+		case !errors.Is(termErr, apply.ErrNoTerminal):
+			code := c.fail(termErr)
+			return code
+		}
+	}
 	if *dryRun {
 		run.dryRun = true
 		left, err := c.converge(ctx, p, run)
@@ -503,7 +532,11 @@ func (c *cli) doctor(ctx context.Context, args []string) int {
 		return exitUsage
 	}
 	p := loc.paths()
-	run := shared.convergence(p)
+	run, flagErr := shared.convergence(p)
+	if flagErr != nil {
+		c.errOut.println("dotfiles doctor:", flagErr)
+		return exitUsage
+	}
 	run.dryRun = true
 	run.doctor = true
 	left, err := c.converge(ctx, p, run)
@@ -622,7 +655,9 @@ func (c *cli) applyEnv(p paths, roots []plan.Root, run convergence) apply.Env {
 		},
 		LeaveLaunchAgents: !run.launchAgents,
 		Sudo:              run.sudo,
+		Terminal:          run.terminal,
 		HookOutput:        c.errOut.w,
+		HookGrace:         run.hookGrace,
 	}
 	for _, root := range roots {
 		env.Roots = append(env.Roots, apply.Root{Dir: root.Dir, Tracked: root.Files.Tracked})

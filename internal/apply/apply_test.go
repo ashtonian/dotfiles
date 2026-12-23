@@ -37,6 +37,9 @@ type machine struct {
 	// sudo runs as `apply --sudo`, with stdin as the hooks' terminal.
 	sudo  bool
 	stdin io.Reader
+	// grace is how long a script that ran out of time gets to end; the
+	// default when zero.
+	grace time.Duration
 }
 
 func newMachine(t *testing.T) *machine {
@@ -135,6 +138,7 @@ func (m *machine) env() Env {
 		env.Launchd = m.launchd
 	}
 	env.Sudo, env.HookStdin = m.sudo, m.stdin
+	env.HookGrace = m.grace
 	return env
 }
 

@@ -20,9 +20,15 @@ import (
 // one JSON object a check prints is far smaller.
 const checkOutputLimit = 64 << 10
 
-// hookWaitDelay bounds how long apply waits for a hook's output to close
-// after the hook exits or is killed, when a child it started holds it open.
-const hookWaitDelay = 5 * time.Second
+// DefaultHookGrace is Env.HookGrace when that is zero.
+const DefaultHookGrace = 5 * time.Second
+
+// ErrNoTerminal means the process has no terminal to lend to a hook.
+var ErrNoTerminal = errors.New("no controlling terminal")
+
+// errInterrupted means the owner interrupted a hook that held the terminal,
+// which ends the run as interrupting apply itself does.
+var errInterrupted = errors.New("interrupted at the terminal")
 
 // checkStates are the states a check reports; see manifest.Check.
 func checkStates() []string {
@@ -49,7 +55,7 @@ func (c checkResult) String() string {
 // confirm it; a sudo hook outside `apply --sudo` is reported instead. Pending,
 // before or after the hook, waits for the event its detail names, such as a
 // restart. A hook or check that fails is a problem for the owner, never the
-// end of the run.
+// end of the run; one the owner interrupts ends it.
 func (r *runner) hook(ctx context.Context, h plan.Hook) error {
 	if r.held(h.Feature) {
 		// Its hooks wait with it; the teardown it recorded is the one that
@@ -131,9 +137,9 @@ func (r *runner) teardownHooks(ctx context.Context) error {
 		default:
 			err := r.runTeardown(ctx, id, rec)
 			if err != nil {
-				ctxErr := ctx.Err()
-				if ctxErr != nil {
-					return ctxErr
+				stopErr := stopped(ctx, id, err)
+				if stopErr != nil {
+					return stopErr
 				}
 				r.next.Teardowns[id] = rec
 				r.problem(id, fmt.Sprintf("turned off, and %v; the next apply runs it again", err))
@@ -145,15 +151,27 @@ func (r *runner) teardownHooks(ctx context.Context) error {
 	return nil
 }
 
-// hookFailed reports err as a problem of feature, unless the run itself was
-// cancelled, which ends it.
+// hookFailed reports err as a problem of feature, unless it means the run
+// itself was stopped, which ends it.
 func (r *runner) hookFailed(ctx context.Context, feature string, err error) error {
-	ctxErr := ctx.Err()
-	if ctxErr != nil {
-		return ctxErr
+	stopErr := stopped(ctx, feature, err)
+	if stopErr != nil {
+		return stopErr
 	}
 	r.problem(feature, err.Error())
 	return nil
+}
+
+// stopped returns the error that ends the run when err, the failure of one
+// of feature's scripts, came from stopping the run: the run was cancelled, or
+// the owner interrupted a hook that held the terminal.
+func stopped(ctx context.Context, feature string, err error) error {
+	if errors.Is(err, errInterrupted) {
+		err = fmt.Errorf("%s: %w", feature, err)
+		return err
+	}
+	ctxErr := ctx.Err()
+	return ctxErr
 }
 
 // check runs h's check script and decodes the state it reports.
@@ -215,7 +233,9 @@ func (r *runner) runTeardown(ctx context.Context, feature string, rec TeardownRe
 // runScript runs path in the home directory with the hook environment:
 // apply's own, the feature's settings, HOME, DOTFILES_DIR (the repository)
 // and DOTFILES_FEATURE. Its output goes to HookOutput, or standard output to
-// stdout when given. An interactive script, a sudo hook, reads HookStdin.
+// stdout when given. An interactive script, a sudo hook, reads HookStdin and
+// borrows the terminal. The script runs in a process group of its own, which
+// is ended with it when it runs out of time or the run is cancelled.
 func (r *runner) runScript(ctx context.Context, feature, key, path string, env []string, timeout time.Duration, interactive bool, stdout io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -232,25 +252,47 @@ func (r *runner) runScript(ctx context.Context, feature, key, path string, env [
 	if stdout != nil {
 		cmd.Stdout = stdout
 	}
+	var terminal *Terminal
 	if interactive {
 		cmd.Stdin = r.env.HookStdin
+		terminal = r.env.Terminal
 	}
-	cmd.WaitDelay = hookWaitDelay
-	err := cmd.Run()
-	var exit *exec.ExitError
-	switch {
-	case err == nil:
-		return nil
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		err = fmt.Errorf("%s did not finish within %s", key, timeout)
-		return err
-	case errors.As(err, &exit):
-		err = fmt.Errorf("%s exited with status %d", key, exit.ExitCode())
-		return err
-	default:
+	grace := r.env.HookGrace
+	if grace == 0 {
+		grace = DefaultHookGrace
+	}
+	// Bounds the wait after the script is told to stop, and the wait for its
+	// output to close when something it started holds that open.
+	cmd.WaitDelay = grace
+	job, err := newGroup(cmd, terminal)
+	if err != nil {
 		err = fmt.Errorf("%s: %w", key, err)
 		return err
 	}
+	runErr := cmd.Run()
+	endErr := job.end(ctx)
+	if endErr != nil {
+		endErr = fmt.Errorf("%s: %w", key, endErr)
+	}
+	var exit *exec.ExitError
+	switch {
+	case runErr == nil:
+		return endErr
+	case job.interrupted(runErr):
+		err = fmt.Errorf("%s: %w", key, errInterrupted)
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		err = fmt.Errorf("%s did not finish within %s", key, timeout)
+	case errors.Is(runErr, exec.ErrWaitDelay):
+		err = fmt.Errorf("%s exited, and something it started kept its output open for %s more", key, grace)
+	case errors.As(runErr, &exit) && exit.Exited():
+		err = fmt.Errorf("%s exited with status %d", key, exit.ExitCode())
+	case errors.As(runErr, &exit):
+		err = fmt.Errorf("%s did not exit on its own: %s", key, exit.ProcessState)
+	default:
+		err = fmt.Errorf("%s: %w", key, runErr)
+	}
+	err = errors.Join(err, endErr)
+	return err
 }
 
 // cappedBuffer keeps the first limit bytes written to it and notes whether

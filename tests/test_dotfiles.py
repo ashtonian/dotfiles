@@ -2138,6 +2138,14 @@ class EngineCommands(EngineBinary):
             'features/tool.five/home/.config/five/config': 'five\n',
             'features/tool.five/home/.config/five/sub/more': 'more\n',
             'features/tool.five/home/.local/share/five/data': 'data\n',
+            # tool.six has a hook that needs its owner at the terminal; each test writes it.
+            'features/tool.six/feature.toml': 'id = "tool.six"\ndescription = "six"\ncategory = "tools"\n\n'
+                                              '[hooks]\napply = "apply.sh"\nsudo = true\ntimeout = "2s"\n\n'
+                                              '[check]\nscript = "check.sh"\n',
+            'features/tool.six/apply.sh': '#!/bin/sh\n',
+            'features/tool.six/check.sh': '#!/bin/sh\nif [ -f "$HOME/.six-ok" ]; then echo \'{"state": "ok", "detail": ""}\'\n'
+                                          'else echo \'{"state": "drift", "detail": "not set up"}\'; fi\n',
+            'profiles/asks.toml': enabling('tool.six'),
             '.gitignore': '*.log\n',
             'profiles/base.toml': enabling('tool.one'),
             'profiles/extra.toml': enabling('tool.two'),
@@ -2147,7 +2155,8 @@ class EngineCommands(EngineBinary):
         for name, text in files.items():
             (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
             (self.repo / name).write_text(text)
-        (self.repo / 'features/tool.three/teardown.sh').chmod(0o755)
+        for script in ('features/tool.three/teardown.sh', 'features/tool.six/apply.sh', 'features/tool.six/check.sh'):
+            (self.repo / script).chmod(0o755)
         # Tracked is enough for the engine; nothing here needs a commit.
         subprocess.run(['git', 'init', '-q', str(self.repo)], env=self.env, check=True, capture_output=True)
         subprocess.run(['git', '-C', str(self.repo), 'add', '.'], env=self.env, check=True, capture_output=True)
@@ -2325,6 +2334,83 @@ class EngineCommands(EngineBinary):
                 continue
             found[str(rel)] = path.read_text()
         return found
+
+    def at_a_terminal(self, command, replies, timeout=60):
+        """Run COMMAND as the foreground job of a terminal of its own, then show that the terminal is the
+        caller's again: its echo mode, and a line read from it. REPLIES pairs each text to wait for with the
+        keys to type once it shows. Returns what the terminal showed."""
+        script = (shlex.join(command) + '; echo "status:$?"; '
+                  'echo "modes:$(stty -a < /dev/tty | tr " " "\\n" | grep -x -e echo -e -echo)"; '
+                  'IFS= read -r after < /dev/tty; echo "after:$after"')
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execve('/bin/sh', ['/bin/sh', '-c', script], self.env)
+        output, mark, pending, ended = b'', 0, list(replies) + [('modes:', b'mine\n')], False
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and not ended:
+            if pending:
+                at = output.find(pending[0][0].encode(), mark)
+                if at >= 0:
+                    mark = at + len(pending[0][0])
+                    os.write(fd, pending.pop(0)[1])
+            if select.select([fd], [], [], 0.05)[0]:
+                try:
+                    chunk = os.read(fd, 4096)
+                except OSError:
+                    chunk = b''
+                ended = not chunk
+                output += chunk
+        if not ended:
+            os.kill(pid, signal.SIGKILL)
+        os.close(fd)
+        os.waitpid(pid, 0)
+        text = output.decode().replace('\r', '')
+        self.assertTrue(ended, f'the terminal never came back: {text!r}')
+        self.assertIn('modes:echo\n', text, 'the terminal echoes again')
+        self.assertIn('after:mine\n', text, 'and its next reader is the caller')
+        return text
+
+    def sudo_hook(self, body):
+        (self.repo / 'features/tool.six/apply.sh').write_text('#!/bin/sh\n' + body)
+        self.ok('init', '--profiles', 'base,asks')
+
+    def test_a_hook_that_needs_its_owner_reads_the_terminal_and_gives_it_back(self):
+        self.sudo_hook('stty -echo < /dev/tty\nprintf "Password: " > /dev/tty\nIFS= read -r line < /dev/tty\n'
+                       'stty echo < /dev/tty\necho "$line" > "$HOME/.six-line"\ntouch "$HOME/.six-ok"\n')
+        p = self.dotfiles('apply')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('problem     tool.six: drift: not set up; run `dotfiles apply --sudo`', p.stdout)
+
+        text = self.at_a_terminal(self.command('apply', '--sudo'), [('Password: ', b'secret\n')])
+        self.assertIn('status:0\n', text)
+        self.assertEqual((self.home / '.six-line').read_text(), 'secret\n')
+        self.assertNotIn('secret', text, 'the hook, not the run, decided what the terminal echoes')
+
+    def test_a_hook_at_the_terminal_that_runs_out_of_time_is_ended_with_what_it_started(self):
+        # It leaves echo off, as a password prompt that was killed does.
+        self.sudo_hook('trap \'echo trapped > "$HOME/.six-trapped"; exit 0\' TERM\nstty -echo < /dev/tty\n'
+                       'sleep 300 &\necho $! > "$HOME/.six-child"\nprintf "Password: " > /dev/tty\nwait\n')
+        text = self.at_a_terminal(self.command('apply', '--sudo', '--hook-grace', '500ms'), [])
+        self.assertIn('problem     tool.six: hooks.apply did not finish within 2s\n', text)
+        self.assertIn('status:1\n', text)
+        self.assertEqual((self.home / '.six-trapped').read_text(), 'trapped\n', 'the hook got SIGTERM first')
+        child = int((self.home / '.six-child').read_text())
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and subprocess.run(['kill', '-0', str(child)], capture_output=True).returncode == 0:
+            time.sleep(0.05)
+        self.assertNotEqual(subprocess.run(['kill', '-0', str(child)], capture_output=True).returncode, 0,
+                            'what the hook started ended with it')
+
+    def test_interrupting_a_hook_at_the_terminal_ends_the_run(self):
+        self.sudo_hook('printf "Password: " > /dev/tty\nIFS= read -r line < /dev/tty\ntouch "$HOME/.six-ok"\n')
+        text = self.at_a_terminal(self.command('apply', '--sudo'), [('Password: ', b'\x03')])
+        self.assertIn('dotfiles: tool.six: hooks.apply: interrupted at the terminal\n', text)
+        self.assertIn('status:70\n', text)
+        self.assertFalse((self.home / '.six-ok').exists())
+        self.assertEqual((self.state / 'attention').read_text().splitlines()[0],
+                         'apply did not finish: tool.six: hooks.apply: interrupted at the terminal')
+        self.assertFalse(self.dotfiles('apply', '--lock-wait', '1s').stderr.count('another dotfiles run holds'),
+                         'the interrupted run released the lock')
 
     def test_a_declared_directory_installs_what_git_tracks_and_nothing_else(self):
         five = self.repo / 'features/tool.five/home'

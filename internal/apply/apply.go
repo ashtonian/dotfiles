@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/ashtonian/dotfiles/internal/atomicfile"
 	"github.com/ashtonian/dotfiles/internal/launchd"
@@ -67,13 +68,20 @@ type Env struct {
 	// not start in the middle of the install.
 	LeaveLaunchAgents bool
 	// Sudo runs the hooks that need administrator rights (hooks.sudo), which
-	// an unattended run reports instead. They get HookStdin, the owner's
-	// terminal, for sudo's password prompt.
+	// an unattended run reports instead. They read HookStdin, and each runs
+	// as the foreground job of Terminal, the terminal the owner started the
+	// run from, so that sudo can prompt there. Terminal is nil for none.
 	Sudo      bool
 	HookStdin io.Reader
+	Terminal  *Terminal
 	// HookOutput receives what hooks print, and checks' standard error.
 	// Discarded when nil.
 	HookOutput io.Writer
+	// HookGrace is how long a hook or check that ran out of time, or whose
+	// run was cancelled, gets to end after SIGTERM before apply kills what
+	// is left of it. It also bounds the wait for a script's output to close
+	// after the script exits. DefaultHookGrace when zero.
+	HookGrace time.Duration
 }
 
 // Launchd loads and unloads jobs in the user's launchd GUI domain.
