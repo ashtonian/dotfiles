@@ -1034,10 +1034,10 @@ started outside this login`) mean something keeps stopping the agent: look for
 
 `com.ashtonian.muxy-reconcile` runs `muxy-reconcile`, which keeps the
 `[[servers]]` tables of Muxy's `settings.toml` in step with the lists in
-`~/.config/muxy/servers.d/` (each context's overlay links one). While the
-setting `muxy.reconcile` is `report`, the default, a run only logs what it would
-change (`diff:` lines, then `report: would change ...`) and writes nothing; a Mac
-moves to `apply` in its own `machine.toml`, the Mac mini first
+`~/.config/muxy/servers.d/` (each context's overlay links one). A run makes
+the change it computes. While the setting `muxy.reconcile` is `report` in a
+Mac's `machine.toml`, a run there only logs what it would change (`diff:`
+lines, then `report: would change ...`) and writes nothing
 ([Rollout](MUXY.md#rollout)). A run that finds nothing to change writes nothing
 and does not start Muxy. Its exit status: 0 in step, changed or reported, 1 Muxy
 refused the file or a command failed, 2 a bad list, `muxy.reconcile` or
