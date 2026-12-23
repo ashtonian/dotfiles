@@ -31,18 +31,21 @@ type Muxy struct {
 // <home>/Applications, then /Applications.
 func MuxyCommands(home, app string) []string {
 	if app != "" {
-		return []string{filepath.Join(app, toolInApp)}
+		muxyCommands := []string{filepath.Join(app, toolInApp)}
+		return muxyCommands
 	}
-	return []string{
+	muxyCommands := []string{
 		filepath.Join(home, "Applications", "Muxy.app", toolInApp),
 		filepath.Join("/Applications", "Muxy.app", toolInApp),
 	}
+	return muxyCommands
 }
 
 // NewMuxy returns a store that runs the first of commands that exists, each
 // call limited to timeout.
 func NewMuxy(commands []string, timeout time.Duration) *Muxy {
-	return &Muxy{commands: commands, timeout: timeout}
+	muxy := &Muxy{commands: commands, timeout: timeout}
+	return muxy
 }
 
 // Get returns key's current value. `muxy config list` lists every setting
@@ -53,8 +56,10 @@ func (m *Muxy) Get(ctx context.Context, key string) (any, bool, error) {
 		return nil, false, err
 	}
 	var all map[string]json.RawMessage
-	if err := json.Unmarshal(out, &all); err != nil {
-		return nil, false, fmt.Errorf("reading muxy config list: %w", err)
+	err = json.Unmarshal(out, &all)
+	if err != nil {
+		err = fmt.Errorf("reading muxy config list: %w", err)
+		return nil, false, err
 	}
 	raw, ok := all[key]
 	if !ok {
@@ -62,7 +67,8 @@ func (m *Muxy) Get(ctx context.Context, key string) (any, bool, error) {
 	}
 	v, err := DecodeJSON(raw)
 	if err != nil {
-		return nil, false, fmt.Errorf("reading muxy setting %s: %w", key, err)
+		err = fmt.Errorf("reading muxy setting %s: %w", key, err)
+		return nil, false, err
 	}
 	return v, true, nil
 }
@@ -75,15 +81,18 @@ func (m *Muxy) Get(ctx context.Context, key string) (any, bool, error) {
 func (m *Muxy) Set(ctx context.Context, key string, value any) error {
 	rendered, err := EncodeTOML(value)
 	if err != nil {
-		return fmt.Errorf("muxy setting %s: %w", key, err)
+		err = fmt.Errorf("muxy setting %s: %w", key, err)
+		return err
 	}
-	return m.change(ctx, key, "config", "set", "--json", "--", key, rendered)
+	err = m.change(ctx, key, "config", "set", "--json", "--", key, rendered)
+	return err
 }
 
 // Unset returns key to Muxy's default. As with Set, an error wrapping
 // ErrNotApplied means the file changed and the running app did not take it.
 func (m *Muxy) Unset(ctx context.Context, key string) error {
-	return m.change(ctx, key, "config", "unset", "--json", "--", key)
+	err := m.change(ctx, key, "config", "unset", "--json", "--", key)
+	return err
 }
 
 // change runs a `muxy config` command that saves key, then has a running app
@@ -96,23 +105,28 @@ func (m *Muxy) change(ctx context.Context, key string, args ...string) error {
 		return err
 	}
 	_, err = m.run(ctx, args...)
-	if err == nil || ctx.Err() != nil {
+	settled := err == nil || ctx.Err() != nil
+	if settled {
 		return err
 	}
 	after, has, getErr := m.Get(ctx, key)
 	if getErr == nil && (had != has || !Equal(before, after)) {
-		return fmt.Errorf("%w: %w", ErrNotApplied, err)
+		err = fmt.Errorf("%w: %w", ErrNotApplied, err)
+		return err
 	}
 	return err
 }
 
 func (m *Muxy) command() (string, error) {
 	for _, c := range m.commands {
-		if info, err := os.Stat(c); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+		info, err := os.Stat(c)
+		executable := err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0
+		if executable {
 			return c, nil
 		}
 	}
-	return "", fmt.Errorf("%w: Muxy is not installed; looked for %s", ErrUnavailable, strings.Join(m.commands, " and "))
+	err := fmt.Errorf("%w: Muxy is not installed; looked for %s", ErrUnavailable, strings.Join(m.commands, " and "))
+	return "", err
 }
 
 func (m *Muxy) run(ctx context.Context, args ...string) ([]byte, error) {
@@ -126,16 +140,21 @@ func (m *Muxy) run(ctx context.Context, args ...string) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	cmd.WaitDelay = time.Second
-	if err := cmd.Run(); err != nil {
+	err = cmd.Run()
+	if err != nil {
 		operation := "muxy " + strings.Join(args[:2], " ")
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, fmt.Errorf("%s: no answer within %s", operation, m.timeout)
+		ctxErr := ctx.Err()
+		if errors.Is(ctxErr, context.DeadlineExceeded) {
+			err = fmt.Errorf("%s: no answer within %s", operation, m.timeout)
+			return nil, err
 		}
 		detail := strings.TrimPrefix(strings.TrimSpace(stderr.String()), "muxy: ")
 		if detail == "" {
 			detail = err.Error()
 		}
-		return nil, fmt.Errorf("%s: %s", operation, detail)
+		err = fmt.Errorf("%s: %s", operation, detail)
+		return nil, err
 	}
-	return stdout.Bytes(), nil
+	output := stdout.Bytes()
+	return output, nil
 }
