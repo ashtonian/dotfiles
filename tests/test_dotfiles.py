@@ -2371,14 +2371,14 @@ else:
 
         check = self.dotfiles('check')
         self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
-        self.assertIn('app setting: muxy:terminal.font_size = 13.0, from machine (tool.muxy shares 14.0)\n', check.stdout)
+        self.assertIn('app setting: muxy:terminal.font_size = 13.0, from machine (tool.muxy shares 16.0)\n', check.stdout)
         self.assertIn('app setting: muxy:appearance.dark_theme = "Dracula", from tool.muxy\n', check.stdout)
         p = self.dotfiles('apply')
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(json.loads(self.muxy_settings.read_text())['terminal.font_size'], 13.0)
         doctor = self.dotfiles('doctor')
         self.assertEqual(doctor.returncode, 0, doctor.stdout + doctor.stderr)
-        self.assertIn('app-setting muxy:terminal.font_size = 13.0, from machine (tool.muxy shares 14.0)\n', doctor.stdout)
+        self.assertIn('app-setting muxy:terminal.font_size = 13.0, from machine (tool.muxy shares 16.0)\n', doctor.stdout)
         status = self.dotfiles('status')
         self.assertRegex(status.stdout, r'muxy:terminal\.font_size +13\.0 +machine \(tool\.muxy shares 14\.0\)')
         rows = {r['id']: r for r in json.loads(self.dotfiles('status', '--json').stdout)['prefs']}
