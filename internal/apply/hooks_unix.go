@@ -182,7 +182,8 @@ func signalGroup(pid int, signals ...syscall.Signal) error {
 			return os.ErrProcessDone
 		}
 		if err != nil {
-			err = fmt.Errorf("sending %s to process group %d: %w", sig, pid, err)
+			name := unix.SignalName(sig)
+			err = fmt.Errorf("sending %s to process group %d: %w", name, pid, err)
 			return err
 		}
 	}
