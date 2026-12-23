@@ -89,7 +89,10 @@ func MountedVolumes(ctx context.Context) ([]Volume, error) {
 		}
 		volumes = append(volumes, Volume{Path: path, Kind: Removable, Proves: true})
 	}
-	sort.Slice(volumes, func(i, j int) bool { return volumes[i].Path < volumes[j].Path })
+	sort.Slice(volumes, func(i, j int) bool {
+		less := volumes[i].Path < volumes[j].Path
+		return less
+	})
 	return volumes, nil
 }
 
