@@ -96,8 +96,12 @@ A feature is enabled when the last decision in this order says so:
 (required by X)". Disabling a feature that an enabled feature requires is an
 error that names both. `conflicts` makes two features mutually exclusive.
 Settings resolve the same way: feature default, then profiles in order, then
-the machine manifest. A missing required setting fails `apply` for that feature
-only and shows on the status page. App settings a feature owns resolve in the
+the machine manifest. A required setting with no value holds its feature, and
+every feature that requires that one: `apply` leaves what they installed as it
+is, installs nothing more for them, runs none of their hooks, and reports each
+as a problem (`left as it is until …`), and `dotfiles status` shows
+`held …` in its `ENABLED` column (`held` in the JSON). Only turning a feature
+off removes what it installed. App settings a feature owns resolve in the
 same order too: the feature's prefs file, then each profile's `[prefs]` table,
 then the machine manifest's (see [App settings](#app-settings)).
 
@@ -165,8 +169,8 @@ zshrc  = "zshrc.zsh"          # interactive zsh fragment, real sessions only
 pwsh   = "profile.ps1"        # interactive PowerShell fragment (Windows)
 env    = ""                   # POSIX fragment sourced by env.sh (every shell and agent)
 bin    = []                   # scripts linked into the user bin directory
-link   = []                   # files linked one by one (managed copies where links are not allowed)
-copy   = []                   # files always installed as managed copies
+link   = []                   # files linked one by one (managed copies where links are not allowed); a directory is the files git tracks under it
+copy   = []                   # files always installed as managed copies; a directory as for link
 schedules = []                # job definitions, rendered per OS scheduler
 
 [provides.brew_link]          # a formula's Brewfile `link:` option
@@ -206,7 +210,18 @@ timeout = "10s"               # at most 2m
 The engine (`cmd/dotfiles`, rollout step 4) parses manifests strictly: an
 unknown key is an error, so a feature never silently does less than it says.
 `winget`, `pwsh` and `schedules` arrive with rollout steps 6 and 7; until then
-the engine rejects them.
+the engine rejects them. A `mas` name goes into the generated Brewfile, which
+is Ruby, so a name with a quote, a backslash, a line break or Ruby
+interpolation (`#{`, `#$`, `#@`) is rejected too.
+
+A `link` or `copy` entry names a file or a directory under the feature's
+`home/`. A directory stands for the files git tracks under it (the index, so a
+staged file counts, and a tracked file deleted in the checkout does not).
+Untracked and gitignored files are never installed, which keeps a scratch
+file or an editor's backup out of `$HOME` and makes a checkout install what
+an export of its commit would. An entry with no tracked file under it fails
+the plan. A root with no `.git`, such as the export sync checks an incoming
+commit in, offers every file it holds.
 
 Generic checks cover every `provides` type, so most features need no check
 script: packages are installed, links point at the repo, managed copies match
@@ -259,6 +274,30 @@ repository) and `DOTFILES_FEATURE`. Their output goes to apply's standard error.
 They run after links, copies and app settings, which a hook may use, and before
 LaunchAgents load; teardowns run last, once a removed feature's jobs have
 stopped.
+
+Each script runs in a process group of its own. When it runs out of time,
+apply sends `SIGTERM` to the whole group, waits `--hook-grace` (5 s) and kills
+what is left, so nothing a hung hook started outlives it. What a script that
+exits on its own leaves running is left alone; if that process still holds
+the script's output, apply stops waiting for it after `--hook-grace` and
+reports it.
+
+`dotfiles apply --sudo` started in a terminal lends the terminal to each sudo
+hook as its foreground job, so `sudo` reads the password there and Ctrl-C
+reaches the hook, and takes it back when the hook ends, with the modes a
+password prompt may have changed (echo). Ctrl-C at such a hook ends the run
+(`interrupted at the terminal`, exit 70). Its limits:
+
+- A process of another user in the hook's group, such as one `sudo` started,
+  cannot be signalled by apply, which never runs as root. A hook that runs out
+  of time with one is reported (`ending what it left running: … operation not
+  permitted`) and the process is left.
+- A process that leaves the group (`setsid`, a daemon) is out of reach.
+- Ctrl-Z stops only the hook, which apply ends when its timeout runs out.
+- To take the terminal back, the run ignores `SIGTTOU` from its start, and
+  its hooks inherit that.
+- A run in the background, or with no terminal (sync), lends nothing: its sudo
+  hooks read apply's standard input.
 
 ### LaunchAgents
 
@@ -454,6 +493,10 @@ startup parses a manifest.
 | `generated/ssh_config` | `~/.ssh/dotfiles.conf` include | Profile and feature ssh fragments |
 | `generated/AGENTS.md` | `~/.codex/AGENTS.md`, a `link_generated` link | Enabled `agent_rules` fragments in feature order, each after an HTML comment naming its feature (README: Agent rules) |
 | `generated/backup-apps.json` | settings backup (see [Mackup](#mackup)) | Enabled `backup.mackup.*` apps with their paths, credentials removed |
+
+An output no enabled feature produces any more is removed while it is still as
+apply wrote it. One edited since, or one apply cannot read, is left in place
+and reported.
 
 ## Entry points
 

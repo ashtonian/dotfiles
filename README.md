@@ -87,6 +87,7 @@ recognize `/usr/local` Homebrew installations.
 | ------------ | -------------- |
 | Git, GnuPG, usable signing key | Repository sync and signed commits |
 | Homebrew, Go (version in `go.mod`), Python 3 | Packages, building the `dotfiles` engine, and AWS profile helpers |
+| Go modules `github.com/BurntSushi/toml`, `golang.org/x/sys` and `golang.org/x/term` (versions in `go.mod`) | The engine: manifest parsing, and the process groups and terminal modes of feature hooks. A build downloads the ones its module cache lacks; sync's run caches start empty, so each rebuild there needs the network |
 | Gitleaks | Scanning dotfiles before automatic publication |
 | jq (`/usr/bin/jq` on macOS 15 and later, or the `brew.base` formula) | Sync and the weekly update telling which casks need root, and the update's retries |
 | GitHub CLI (gh), authenticated for each destination | Checking GitHub commit verification after a push |
@@ -300,6 +301,30 @@ reported and left alone. `dotfiles adopt <path>` copies a managed copy's local
 edits into its tracked file, which sync then publishes like any tracked edit. A
 second run with nothing changed does nothing.
 
+A `link` or `copy` entry that names a directory installs the files git tracks
+under it, staged ones included, and nothing else. A scratch file, an editor's
+backup or a gitignored file in the checkout never reaches `$HOME`, and a
+checkout and an export of the same commit install the same files. `git add` a
+new file to have it installed: until then `dotfiles doctor` lists it as
+`waiting` and `dotfiles check` prints a note. An entry git tracks no file
+under is a manifest error (exit 2). `--git-timeout` (default `30s`) bounds
+each git call that reads a checkout's files.
+
+An enabled feature that cannot run yet is held: one of its required settings
+has no value, or a feature it requires is held for that reason. `apply` leaves
+what the feature installed in place, installs nothing more for it, runs none
+of its hooks, and reports it as a problem until the setting has a value. Only
+turning the feature off removes what it installed.
+
+Each command takes the four location flags (`--home`, `--repo`,
+`--overlay-dir`, `--machine`) and only the other flags it acts on, before its
+arguments; `dotfiles <command> -h` lists them, and a flag the command does not
+take is a usage error that changes nothing. `apply`, `adopt` and `forget`
+take `apply.lock` before they read the manifests and the state and hold it
+until they have saved what they did, waiting up to `--lock-wait` (default
+`1m`) for another run. The
+[flag table](docs/OPERATIONS.md#configuration) has every flag.
+
 App settings that share a file with one machine's own state, such as Muxy's
 theme and Claude Code's `theme` in `~/.claude/settings.json`, are owned key by
 key: a feature's prefs file lists them, and `apply` sets each one through the
@@ -413,10 +438,10 @@ profiles = ["base", "dev", "desktop", "studio", "personal"]
 | Exit status | Meaning |
 | ----------- | ------- |
 | 0 | Done; for `doctor`, nothing to fix |
-| 1 | Problems left for you (a file in the way, an edited copy, an app setting changed in the app, an app that is not installed, a missing setting), or for `doctor`, pending changes |
-| 2 | The manifests are invalid or contradict each other (unknown key or feature, a requirement disabled on purpose, a conflict), or a listed overlay is not cloned |
-| 64 | Usage |
-| 70 | An I/O failure |
+| 1 | Problems left for you (a file in the way, an edited copy, an app setting changed in the app, an app that is not installed, a feature held for a setting with no value, a hook that failed or ran out of time), or for `doctor`, pending changes |
+| 2 | The manifests are invalid or contradict each other (unknown key or feature, a requirement disabled on purpose, a conflict, a `link` or `copy` entry git tracks no file under), the machine has no manifest, or a listed overlay is not cloned |
+| 64 | Usage: an unknown command or flag, a flag the command does not take, or a target `adopt` or `forget` does not manage |
+| 70 | An I/O failure, another run that held `apply.lock` past `--lock-wait`, or a run that was interrupted, Ctrl-C at a hook that holds the terminal included. An `apply` that stops this way says so in the first line of the [attention file](docs/OPERATIONS.md#shell-notice) |
 
 ## Shell Configuration
 
@@ -1343,7 +1368,10 @@ applies the repository's own features to temporary homes. `DotfilesAgents` check
 the system configs and delegation hooks against a temporary system root.
 `TestedMerge` runs CI's merge check against canned GitHub API answers and needs
 `jq`. Engine unit tests:
-`go test -race ./...`. Kernel-lock checks require macOS `lockf`; the agent
+`go test -race ./...`. Engine lint: `golangci-lint run ./...` with golangci-lint
+2.16.0 and the repository's [`.golangci.yml`](.golangci.yml), whose ruleguard
+rules are in `internal/gorules`; `GOOS=linux golangci-lint run ./...` lints the
+files only Linux compiles. Kernel-lock checks require macOS `lockf`; the agent
 dashboard checks require Node.js; OpenCode worker checks require Bun and the
 plugin dependencies OpenCode installs in `~/.config/opencode` (or a directory
 holding `node_modules/@opencode-ai/plugin` named by
@@ -1365,8 +1393,8 @@ npx --yes markdownlint-cli2@0.23.3 \
 The [Markdown configuration](.markdownlint.json) permits wide command tables and
 keyboard markup, and keeps table spacing consistent.
 
-CI ([`ci.yml`](.github/workflows/ci.yml)) runs the engine tests on macOS and
-Linux, this suite on macOS and the Finder checks on macOS 27, for pushes to
+CI ([`ci.yml`](.github/workflows/ci.yml)) runs the engine's lint and tests on
+macOS and Linux, this suite on macOS and the Finder checks on macOS 27, for pushes to
 `master` and pull requests from this repository's own branches; gofmt runs once,
 on Linux. A push to `master` skips all of them when it lands exactly a merge
 that CI already tested: the pushed commit is a merge whose first parent is the
