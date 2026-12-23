@@ -28,10 +28,13 @@ const (
 // volumesDir is where macOS mounts every volume but the startup disk's.
 const volumesDir = "/Volumes/"
 
-// networkFilesystems are the file systems of network shares, which macOS
+// networkFilesystems returns the file systems of network shares, which macOS
 // protects with the network-volume grant. Other mounts that are not local,
 // such as FUSE ones, may not be protected, so they show no grant.
-var networkFilesystems = []string{"smbfs", "afpfs", "nfs", "webdav"}
+func networkFilesystems() []string {
+	filesystems := []string{"smbfs", "afpfs", "nfs", "webdav"}
+	return filesystems
+}
 
 // diskutilTimeout bounds one volume's lookup; Disk Arbitration answers in
 // well under a second.
@@ -59,6 +62,7 @@ func MountedVolumes(ctx context.Context) ([]Volume, error) {
 
 	var volumes []Volume
 	var kind disk
+	shares := networkFilesystems()
 	for _, mount := range mounts[:n] {
 		path := cString(mount.Mntonname[:])
 		if !strings.HasPrefix(path, volumesDir) {
@@ -67,7 +71,7 @@ func MountedVolumes(ctx context.Context) ([]Volume, error) {
 		local := mount.Flags&mntLocal != 0
 		if !local {
 			fstype := cString(mount.Fstypename[:])
-			share := slices.Contains(networkFilesystems, fstype)
+			share := slices.Contains(shares, fstype)
 			volume := Volume{Path: path, Kind: Network, Proves: share}
 			if !share {
 				volume.Note = "a " + fstype + " mount"
@@ -89,7 +93,10 @@ func MountedVolumes(ctx context.Context) ([]Volume, error) {
 		}
 		volumes = append(volumes, Volume{Path: path, Kind: Removable, Proves: true})
 	}
-	sort.Slice(volumes, func(i, j int) bool { return volumes[i].Path < volumes[j].Path })
+	sort.Slice(volumes, func(i, j int) bool {
+		less := volumes[i].Path < volumes[j].Path
+		return less
+	})
 	return volumes, nil
 }
 
@@ -224,10 +231,11 @@ func terminalForeground() (int, bool) {
 	if err != nil {
 		return 0, false
 	}
-	defer syscall.Close(tty)
 	var group int32
 	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(tty), uintptr(syscall.TIOCGPGRP),
 		uintptr(unsafe.Pointer(&group)))
+	// Opened only to ask, so a failed close loses nothing.
+	_ = syscall.Close(tty)
 	if errno != 0 {
 		return 0, false
 	}

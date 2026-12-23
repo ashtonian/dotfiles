@@ -24,6 +24,7 @@ package driveexec
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -70,10 +71,13 @@ const GrantJob = "com.ashtonian.drive-access-grant"
 // LaunchdPID is launchd's process id, the parent of every job's main program.
 const LaunchdPID = 1
 
-// forwarded are the signals the launcher passes on to its command. launchd
-// stops a job with SIGTERM to the launcher alone.
-var forwarded = []os.Signal{syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT, syscall.SIGQUIT,
-	syscall.SIGUSR1, syscall.SIGUSR2}
+// forwarded returns the signals the launcher passes on to its command.
+// launchd stops a job with SIGTERM to the launcher alone.
+func forwarded() []os.Signal {
+	signals := []os.Signal{syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT, syscall.SIGQUIT,
+		syscall.SIGUSR1, syscall.SIGUSR2}
+	return signals
+}
 
 // Volume is a mounted volume that a job reads only with a grant.
 type Volume struct {
@@ -127,31 +131,33 @@ type checkResult struct {
 
 // Run starts args[0] with the rest of args, passes stop signals on to it, and
 // returns its exit status, or 128+n when signal n ended it. While a volume
-// this build holds no grant for is mounted, it starts nothing.
-func (l Launcher) Run(args []string) int {
+// this build holds no grant for is mounted, it starts nothing. The command is
+// killed if ctx ends before it does.
+func (l Launcher) Run(ctx context.Context, args []string) int {
 	blocking, provable, err := l.ungranted()
 	if err != nil {
-		fmt.Fprintf(l.Stderr, "drive-exec: not starting %s: %v\n", args[0], err)
+		l.report("not starting %s: %v", args[0], err)
 		return ExitIOError
 	}
 	if len(blocking) > 0 {
 		reason := notGranted(l.Exe, blocking, provable)
-		fmt.Fprintf(l.Stderr, "drive-exec: not starting %s: %s\n", args[0], reason)
+		l.report("not starting %s: %s", args[0], reason)
 		return ExitNotGranted
 	}
 
-	cmd := exec.Command(args[0], args[1:]...)
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Stdin = l.Stdin
 	cmd.Stdout = l.Stdout
 	cmd.Stderr = l.Stderr
 	// Registered before the start, so a stop that arrives in between still
 	// reaches the command instead of ending the launcher without it.
-	signals := make(chan os.Signal, len(forwarded))
-	signal.Notify(signals, forwarded...)
+	passed := forwarded()
+	signals := make(chan os.Signal, len(passed))
+	signal.Notify(signals, passed...)
 	err = cmd.Start()
 	if err != nil {
 		signal.Stop(signals)
-		fmt.Fprintf(l.Stderr, "drive-exec: starting %s: %v\n", args[0], err)
+		l.report("starting %s: %v", args[0], err)
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
 			return ExitNotFound
 		}
@@ -176,7 +182,7 @@ func (l Launcher) Run(args []string) int {
 
 	var exitErr *exec.ExitError
 	if waitErr != nil && !errors.As(waitErr, &exitErr) {
-		fmt.Fprintf(l.Stderr, "drive-exec: waiting for %s: %v\n", args[0], waitErr)
+		l.report("waiting for %s: %v", args[0], waitErr)
 		return ExitIOError
 	}
 	status := exitStatus(cmd.ProcessState)
@@ -191,26 +197,26 @@ func (l Launcher) Run(args []string) int {
 // the screen, and the read waits for the answer.
 func (l Launcher) Probe(dirs []string) int {
 	if l.Job != GrantJob || l.Parent != LaunchdPID {
-		fmt.Fprintf(l.Stderr, "drive-exec: --probe runs only as the main program of the launchd job %s, which "+
+		l.report("--probe runs only as the main program of the launchd job %s, which "+
 			"`dotfiles-drive-access grant` starts; run any other way, macOS judges the program that started it, "+
-			"not drive-exec\n", GrantJob)
+			"not drive-exec", GrantJob)
 		return ExitUsage
 	}
 	// The build this process is, taken before a read that may wait minutes
 	// for an answer while a rebuild replaces the file.
 	build, err := l.build()
 	if err != nil {
-		fmt.Fprintf(l.Stderr, "drive-exec: %v\n", err)
+		l.report("%v", err)
 		return ExitIOError
 	}
 	volumes, err := l.Volumes()
 	if err != nil {
-		fmt.Fprintf(l.Stderr, "drive-exec: %v\n", err)
+		l.report("%v", err)
 		return ExitIOError
 	}
 	recorded, err := l.grantedKinds(build)
 	if err != nil {
-		fmt.Fprintf(l.Stderr, "drive-exec: %v\n", err)
+		l.report("%v", err)
 		return ExitIOError
 	}
 
@@ -222,13 +228,13 @@ func (l Launcher) Probe(dirs []string) int {
 		volume, found := volumeOf(dir, volumes)
 		if !found {
 			mounted := describe(volumes)
-			fmt.Fprintf(l.Stderr, "drive-exec: %s is on no mounted drive (%s)\n", dir, mounted)
+			l.report("%s is on no mounted drive (%s)", dir, mounted)
 			status = ExitUsage
 			break
 		}
 		if !volume.Proves {
-			fmt.Fprintf(l.Stderr, "drive-exec: %s is on %s, which macOS may not protect, so reading it shows "+
-				"no grant; read a drive the jobs use\n", dir, volume)
+			l.report("%s is on %s, which macOS may not protect, so reading it shows "+
+				"no grant; read a drive the jobs use", dir, volume)
 			status = ExitUsage
 			break
 		}
@@ -236,24 +242,24 @@ func (l Launcher) Probe(dirs []string) int {
 		// macOS refuses a read it decides against with EPERM. EACCES is the
 		// directory's own permissions, which no grant changes.
 		if errors.Is(err, syscall.EPERM) {
-			fmt.Fprintf(l.Stderr, "drive-exec: reading %s: %v; this build has no %s-volume grant\n", dir, err, volume.Kind)
+			l.report("reading %s: %v; this build has no %s-volume grant", dir, err, volume.Kind)
 			refused = volume.Kind
 			status = ExitNotGranted
 			break
 		}
 		if errors.Is(err, syscall.EACCES) {
-			fmt.Fprintf(l.Stderr, "drive-exec: reading %s: %v; its permissions keep this user out, which no grant "+
-				"changes: name a directory on the drive that this user can read\n", dir, err)
+			l.report("reading %s: %v; its permissions keep this user out, which no grant "+
+				"changes: name a directory on the drive that this user can read", dir, err)
 			status = ExitNoInput
 			break
 		}
 		if errors.Is(err, fs.ErrNotExist) {
-			fmt.Fprintf(l.Stderr, "drive-exec: reading %s: %v\n", dir, err)
+			l.report("reading %s: %v", dir, err)
 			status = ExitNoInput
 			break
 		}
 		if err != nil {
-			fmt.Fprintf(l.Stderr, "drive-exec: reading %s: %v\n", dir, err)
+			l.report("reading %s: %v", dir, err)
 			status = ExitIOError
 			break
 		}
@@ -270,7 +276,10 @@ func (l Launcher) Probe(dirs []string) int {
 	}
 	kinds := slices.Concat(recorded, readKinds)
 	if withdrawn {
-		kinds = slices.DeleteFunc(kinds, func(kind string) bool { return kind == refused })
+		kinds = slices.DeleteFunc(kinds, func(kind string) bool {
+			isRefused := kind == refused
+			return isRefused
+		})
 	}
 	slices.Sort(kinds)
 	kinds = slices.Compact(kinds)
@@ -278,16 +287,24 @@ func (l Launcher) Probe(dirs []string) int {
 	record := strings.Join(lines, "\n") + "\n"
 	err = writeAtomically(l.Record, []byte(record))
 	if err != nil {
-		fmt.Fprintf(l.Stderr, "drive-exec: recording the grant: %v\n", err)
+		l.report("recording the grant: %v", err)
 		return ExitIOError
 	}
+	var results []string
 	if withdrawn {
-		fmt.Fprintf(l.Stdout, "drive-exec: build %s no longer holds the grant for %s volumes\n", build[:12], refused)
+		results = append(results, fmt.Sprintf("build %s no longer holds the grant for %s volumes", build[:12], refused))
 	}
 	if len(read) > 0 {
 		readList := strings.Join(read, ", ")
 		kindList := strings.Join(kinds, " and ")
-		fmt.Fprintf(l.Stdout, "drive-exec: read %s; build %s holds the grant for %s volumes\n", readList, build[:12], kindList)
+		results = append(results, fmt.Sprintf("read %s; build %s holds the grant for %s volumes", readList, build[:12], kindList))
+	}
+	for _, result := range results {
+		_, err = fmt.Fprintln(l.Stdout, "drive-exec:", result)
+		if err != nil {
+			l.report("writing the result: %v", err)
+			return ExitIOError
+		}
 	}
 	return status
 }
@@ -299,7 +316,7 @@ func (l Launcher) Check() int {
 	result := l.checkResult()
 	err := json.NewEncoder(l.Stdout).Encode(result)
 	if err != nil {
-		fmt.Fprintf(l.Stderr, "drive-exec: writing the check result: %v\n", err)
+		l.report("writing the check result: %v", err)
 		return ExitIOError
 	}
 	return 0
@@ -310,15 +327,27 @@ func (l Launcher) Check() int {
 func (l Launcher) ListDrives() int {
 	volumes, err := l.Volumes()
 	if err != nil {
-		fmt.Fprintf(l.Stderr, "drive-exec: %v\n", err)
+		l.report("%v", err)
 		return ExitIOError
 	}
 	for _, volume := range volumes {
-		if volume.Proves {
-			fmt.Fprintln(l.Stdout, volume.Path)
+		if !volume.Proves {
+			continue
+		}
+		_, err = fmt.Fprintln(l.Stdout, volume.Path)
+		if err != nil {
+			l.report("listing the drives: %v", err)
+			return ExitIOError
 		}
 	}
 	return 0
+}
+
+// report writes a line about the launcher itself to its standard error. One
+// that cannot be written there has nowhere else to go.
+func (l Launcher) report(format string, args ...any) {
+	message := fmt.Sprintf(format, args...)
+	_, _ = fmt.Fprintln(l.Stderr, "drive-exec:", message)
 }
 
 func (l Launcher) checkResult() checkResult {
@@ -478,7 +507,8 @@ func resolved(path string) string {
 		}
 		parent := filepath.Dir(existing)
 		if parent == existing {
-			return filepath.Clean(path)
+			clean := filepath.Clean(path)
+			return clean
 		}
 		rest = filepath.Join(filepath.Base(existing), rest)
 		existing = parent
@@ -491,11 +521,12 @@ func ReadDir(dir string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	_, err = f.Readdirnames(1)
-	if errors.Is(err, io.EOF) {
-		return nil
+	_, readErr := f.Readdirnames(1)
+	if errors.Is(readErr, io.EOF) {
+		readErr = nil
 	}
+	closeErr := f.Close()
+	err = errors.Join(readErr, closeErr)
 	return err
 }
 
@@ -519,16 +550,17 @@ func writeAtomically(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
-	_, err = tmp.Write(data)
-	if err != nil {
-		tmp.Close()
-		return err
+	_, writeErr := tmp.Write(data)
+	// On disk before the rename, so a crash cannot leave an empty record.
+	syncErr := tmp.Sync()
+	closeErr := tmp.Close()
+	err = errors.Join(writeErr, syncErr, closeErr)
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
 	}
-	err = tmp.Close()
 	if err != nil {
-		return err
+		removeErr := os.Remove(tmp.Name())
+		err = errors.Join(err, removeErr)
 	}
-	err = os.Rename(tmp.Name(), path)
 	return err
 }

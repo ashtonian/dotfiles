@@ -59,13 +59,6 @@ linters:
         ruleguard:
           rules: "${base-path}/internal/gorules/rules.go"
           failOn: all
-  exclusions:
-    # drive-exec is rebuilt whenever its sources change, and each Mac's drive
-    # grants then have to be given again at its screen (docs/OPERATIONS.md,
-    # "Drive access"). Its sources follow these rules in a change of their own.
-    paths:
-      - ^cmd/drive-exec/
-      - ^internal/driveexec/
 formatters:
   enable: [gofmt, goimports]
 issues:
