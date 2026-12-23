@@ -9478,6 +9478,118 @@ fi''')
         self.declare({'name': 'Desk', 'ssh': 'desk'}, {'name': 'Laptop', 'ssh': 'laptop'},
                      {'name': 'tower', 'ssh': 'tower'})
 
+    # A Muxy command line tool that reads settings.toml as TOML and answers
+    # `config reload` as the file MUXY_TEST_RELOAD says: fails, applies, or
+    # anything else for no app running.
+    STAND_IN_MUXY = """import json, os, pathlib, sys, tomllib
+args = sys.argv[1:]
+with open(os.environ['MUXY_TEST_CALLS'], 'a') as calls:
+    calls.write(' '.join(args) + '\\n')
+if args[:2] == ['config', 'list']:
+    settings = tomllib.loads((pathlib.Path(os.environ['MUXY_DIR']) / 'settings.toml').read_text())
+    print(json.dumps({'servers': settings.get('servers', [])}))
+elif args[:2] == ['config', 'reload']:
+    answer = pathlib.Path(os.environ['MUXY_TEST_RELOAD']).read_text().strip()
+    if answer == 'fails':
+        sys.exit('muxy: the app did not answer')
+    print(json.dumps({'applied': answer == 'applies'}))
+"""
+
+    def stand_in_muxy(self, reload):
+        """Run against the stand-in Muxy, whose reload answers as RELOAD says until
+        the returned file says otherwise; self.reloads() counts the reloads asked for."""
+        tool = self.path / 'Muxy.app/Contents/MacOS/muxy'
+        tool.parent.mkdir(parents=True)
+        tool.write_text(f'#!{sys.executable}\n{self.STAND_IN_MUXY}')
+        tool.chmod(0o755)
+        answer = self.path / 'muxy-reload'
+        answer.write_text(reload)
+        self.env.update(DOTFILES_MUXY_APP=str(self.path / 'Muxy.app'), MUXY_TEST_RELOAD=str(answer),
+                        MUXY_TEST_CALLS=str(self.path / 'muxy-calls'))
+        return answer
+
+    def reloads(self):
+        calls = self.path / 'muxy-calls'
+        return calls.read_text().splitlines().count('config reload --json') if calls.exists() else 0
+
+    def test_a_reload_that_failed_is_asked_for_again_until_the_app_applies_the_change(self):
+        """The file is in step from the second run on: only the state file knows the app is behind."""
+        reload = self.stand_in_muxy('fails')
+        self.write_settings()
+        self.declare({'name': 'tower', 'ssh': 'tower'})
+        p = self.run_tool()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn(f'wrote {self.settings}, but the running Muxy did not apply it (the app did not answer); '
+                      'the next run asks again, and it applies when Muxy next starts', p.stderr)
+        self.assertEqual([server['name'] for server in self.servers()], ['tower'])
+        self.assertEqual(json.loads(self.state.read_text())['reload_owed'], [str(self.settings)])
+
+        p = self.run_tool()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn(f'{self.settings} is in step, but the running Muxy has still not applied it '
+                      '(the app did not answer)', p.stderr)
+        self.assertEqual(self.reloads(), 2)
+
+        reload.write_text('applies')
+        p = self.run_tool()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('in step: ', p.stdout)
+        self.assertIn('; the running app applied the earlier change', p.stdout)
+        self.assertEqual(self.reloads(), 3)
+        self.assertEqual(json.loads(self.state.read_text())['reload_owed'], [])
+
+        p = self.run_tool()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn('earlier change', p.stdout)
+        self.assertEqual(self.reloads(), 3, 'nothing is owed any more')
+
+    def test_an_owed_reload_ends_when_muxy_is_not_running(self):
+        """An app that starts later reads the file itself."""
+        reload = self.stand_in_muxy('fails')
+        self.write_settings()
+        self.declare({'name': 'tower', 'ssh': 'tower'})
+        self.assertEqual(self.run_tool().returncode, 1)
+        reload.write_text('not running')
+        p = self.run_tool()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('; Muxy is not running; it reads the earlier change at start', p.stdout)
+        self.assertEqual(self.run_tool().returncode, 0)
+        self.assertEqual(self.reloads(), 2)
+
+    def test_report_asks_for_no_reload_and_keeps_it_owed(self):
+        self.stand_in_muxy('fails')
+        self.write_settings()
+        self.declare({'name': 'tower', 'ssh': 'tower'})
+        self.assertEqual(self.run_tool().returncode, 1)
+        state = self.state.read_bytes()
+        p = self.run_tool('--mode', 'report')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('; the running Muxy has not applied an earlier change, and is not asked to, '
+                      'as muxy.reconcile is report', p.stdout)
+        self.assertEqual(self.reloads(), 1)
+        self.assertEqual(self.state.read_bytes(), state)
+
+    def test_a_change_the_app_applies_owes_nothing(self):
+        self.stand_in_muxy('applies')
+        self.write_settings()
+        self.declare({'name': 'tower', 'ssh': 'tower'})
+        p = self.run_tool()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('the running app applied it', p.stdout)
+        self.assertEqual(json.loads(self.state.read_text())['reload_owed'], [])
+        self.assertEqual(self.run_tool().returncode, 0)
+        self.assertEqual(self.reloads(), 1)
+
+    def test_an_ifconfig_that_does_not_answer_fails_the_run(self):
+        self.write_settings()
+        self.cli('ifconfig', 'sleep 30')
+        del self.env['MUXY_RECONCILE_SELF_ADDRESSES']
+        self.env.update(MUXY_RECONCILE_IFCONFIG=str(self.bin / 'ifconfig'), MUXY_RECONCILE_TIMEOUT='1')
+        p = self.run_tool()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual(p.stderr, 'muxy-reconcile: ifconfig: no answer within 1s\n')
+        self.assertTrue(self.log.read_text().endswith(' error: ifconfig: no answer within 1s\n'))
+
     @needs_muxy
     def test_adopts_the_same_machine_by_host_key_skips_this_mac_and_adds_the_rest(self):
         desk_id = '5e1ec7ed5e1ec7ed5e1ec7ed5e1ec7ed'
@@ -9857,6 +9969,14 @@ fi''')
                 p = self.run_tool()
                 self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
                 self.assertIn('not muxy-reconcile records; delete it to start over', p.stderr)
+                self.assertNotIn('Traceback', p.stderr)
+                self.assertEqual(self.settings.read_bytes(), before)
+        for owed in (str(self.settings), [1], {str(self.settings): True}):
+            with self.subTest(reload_owed=owed):
+                self.state.write_text(json.dumps({'version': 1, 'profiles': {}, 'reload_owed': owed}))
+                p = self.run_tool()
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                self.assertIn('its reload_owed is not a list of settings files; delete it to start over', p.stderr)
                 self.assertNotIn('Traceback', p.stderr)
                 self.assertEqual(self.settings.read_bytes(), before)
 
