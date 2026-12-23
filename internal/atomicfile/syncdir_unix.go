@@ -11,11 +11,14 @@ import (
 func syncDir(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
-		return fmt.Errorf("sync %s: %w", dir, err)
+		err = fmt.Errorf("sync %s: %w", dir, err)
+		return err
 	}
 	defer d.Close()
-	if err := d.Sync(); err != nil {
-		return fmt.Errorf("sync %s: %w", dir, err)
+	err = d.Sync()
+	if err != nil {
+		err = fmt.Errorf("sync %s: %w", dir, err)
+		return err
 	}
 	return nil
 }
