@@ -42,7 +42,8 @@ func Adopt(ctx context.Context, p *plan.Plan, prev *State, targets []string, sto
 	sources := map[string]*source{}
 	var order []string
 	load := func(path string) (*source, error) {
-		if s, ok := sources[path]; ok {
+		s, ok := sources[path]
+		if ok {
 			return s, nil
 		}
 		info, err := os.Stat(path)
@@ -53,7 +54,7 @@ func Adopt(ctx context.Context, p *plan.Plan, prev *State, targets []string, sto
 		if err != nil {
 			return nil, err
 		}
-		s := &source{before: data, after: data, mode: info.Mode().Perm()}
+		s = &source{before: data, after: data, mode: info.Mode().Perm()}
 		sources[path] = s
 		order = append(order, path)
 		return s, nil
@@ -62,17 +63,21 @@ func Adopt(ctx context.Context, p *plan.Plan, prev *State, targets []string, sto
 	next := prev.clone()
 	var actions []Action // one per target whose tracked file changes
 	for _, target := range targets {
-		if pr, ok := settings[target]; ok {
+		pr, ok := settings[target]
+		if ok {
 			store, ok := stores[pr.Store]
 			if !ok {
-				return nil, nil, fmt.Errorf("adopt %s: no store for %s", target, pr.Store)
+				err := fmt.Errorf("adopt %s: no store for %s", target, pr.Store)
+				return nil, nil, err
 			}
 			live, present, err := store.Get(ctx, pr.Key)
 			if err != nil {
-				return nil, nil, fmt.Errorf("adopt %s: %w", target, err)
+				err = fmt.Errorf("adopt %s: %w", target, err)
+				return nil, nil, err
 			}
 			if !present {
-				return nil, nil, fmt.Errorf("adopt %s: it has no value here, so there is nothing to keep", target)
+				err = fmt.Errorf("adopt %s: it has no value here, so there is nothing to keep", target)
+				return nil, nil, err
 			}
 			// The value is kept where it comes from: the feature's prefs
 			// file, or the [prefs] table of the profile or machine manifest
@@ -83,11 +88,13 @@ func Adopt(ctx context.Context, p *plan.Plan, prev *State, targets []string, sto
 			}
 			src, err := load(pr.File)
 			if err != nil {
-				return nil, nil, fmt.Errorf("adopt %s: %w", target, err)
+				err = fmt.Errorf("adopt %s: %w", target, err)
+				return nil, nil, err
 			}
 			updated, err := prefs.SetLine(pr.File, src.after, table, key, live)
 			if err != nil {
-				return nil, nil, fmt.Errorf("adopt %s: %w", target, err)
+				err = fmt.Errorf("adopt %s: %w", target, err)
+				return nil, nil, err
 			}
 			if !bytes.Equal(updated, src.after) {
 				actions = append(actions, Action{Kind: "adopt", Path: target, Detail: pr.File})
@@ -95,10 +102,12 @@ func Adopt(ctx context.Context, p *plan.Plan, prev *State, targets []string, sto
 			src.after = updated
 			value, err := prefs.EncodeJSON(live)
 			if err != nil {
-				return nil, nil, fmt.Errorf("adopt %s: %w", target, err)
+				err = fmt.Errorf("adopt %s: %w", target, err)
+				return nil, nil, err
 			}
 			rec := PrefRecord{Want: value, Value: value, Previous: value, HadPrevious: true}
-			if old, had := prev.Prefs[target]; had {
+			old, had := prev.Prefs[target]
+			if had {
 				rec.Previous, rec.HadPrevious = old.Previous, old.HadPrevious
 			}
 			next.Prefs[target] = rec
@@ -107,22 +116,28 @@ func Adopt(ctx context.Context, p *plan.Plan, prev *State, targets []string, sto
 
 		c, ok := copies[filepath.Clean(target)]
 		if !ok {
-			return nil, nil, fmt.Errorf("%w: %s", ErrNotManaged, target)
+			err := fmt.Errorf("%w: %s", ErrNotManaged, target)
+			return nil, nil, err
 		}
 		info, err := os.Lstat(c.Target)
 		if err != nil {
-			return nil, nil, fmt.Errorf("adopt %s: %w", c.Target, err)
+			err = fmt.Errorf("adopt %s: %w", c.Target, err)
+			return nil, nil, err
 		}
-		if !info.Mode().IsRegular() {
-			return nil, nil, fmt.Errorf("adopt %s: %w: it is not a regular file", c.Target, ErrNotManaged)
+		mode := info.Mode()
+		if !mode.IsRegular() {
+			err = fmt.Errorf("adopt %s: %w: it is not a regular file", c.Target, ErrNotManaged)
+			return nil, nil, err
 		}
 		content, err := os.ReadFile(c.Target)
 		if err != nil {
-			return nil, nil, fmt.Errorf("adopt %s: %w", c.Target, err)
+			err = fmt.Errorf("adopt %s: %w", c.Target, err)
+			return nil, nil, err
 		}
 		src, err := load(c.Source)
 		if err != nil {
-			return nil, nil, fmt.Errorf("adopt %s: %w", c.Target, err)
+			err = fmt.Errorf("adopt %s: %w", c.Target, err)
+			return nil, nil, err
 		}
 		if !bytes.Equal(content, src.after) {
 			actions = append(actions, Action{Kind: "adopt", Path: c.Target, Detail: c.Source})
@@ -136,9 +151,12 @@ func Adopt(ctx context.Context, p *plan.Plan, prev *State, targets []string, sto
 		if bytes.Equal(s.before, s.after) {
 			continue
 		}
-		if err := atomicfile.Write(path, s.after, s.mode); err != nil {
-			return &Report{}, nil, err
+		err := atomicfile.Write(path, s.after, s.mode)
+		if err != nil {
+			report := &Report{}
+			return report, nil, err
 		}
 	}
-	return &Report{Actions: actions}, next, nil
+	report := &Report{Actions: actions}
+	return report, next, nil
 }
