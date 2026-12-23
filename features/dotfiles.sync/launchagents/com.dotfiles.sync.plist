@@ -19,8 +19,8 @@ FREQUENCY:
     Every 4 hours (14400 seconds)
 
 LOGS:
-    - stdout: /tmp/dotfiles-sync.out
-    - stderr: /tmp/dotfiles-sync.err
+    - stdout: ~/Library/Logs/dotfiles/sync.out
+    - stderr: ~/Library/Logs/dotfiles/sync.err
     - Full log: ~/.dotfiles/logs/sync.log
 
 INSTALLATION:
@@ -73,10 +73,10 @@ MANUAL COMMANDS:
 
     <!-- Log files -->
     <key>StandardOutPath</key>
-    <string>/tmp/dotfiles-sync.out</string>
+    <string>$HOME/Library/Logs/dotfiles/sync.out</string>
 
     <key>StandardErrorPath</key>
-    <string>/tmp/dotfiles-sync.err</string>
+    <string>$HOME/Library/Logs/dotfiles/sync.err</string>
 
     <!-- Environment variables -->
     <key>EnvironmentVariables</key>

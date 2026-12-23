@@ -394,6 +394,17 @@ exit 0""")
         self.assertIn('WARN: Left nordvpn for a terminal', log)
         self.assertIn('Homebrew update complete', log)
 
+    def test_only_the_owner_reads_the_update_log(self):
+        self.addCleanup(os.umask, os.umask(0o022))
+        log = self.path / 'logs/update.log'
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                if existing:
+                    log.chmod(0o644)
+                p, _, _ = self.update_brew_unattended('exit 0')
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(stat.S_IMODE(log.stat().st_mode), 0o600)
+
     def test_update_with_passwordless_sudo_lets_homebrew_use_it(self):
         self.cli('sudo', 'exit 0')
         p, calls, log = self.update_brew_unattended('exit 0')
@@ -3354,8 +3365,19 @@ else:
             self.assertIn(f'<string>{self.home}/.dotfiles/', installed, '$HOME is this home')
             self.assertNotIn('$HOME', installed)
             self.assertEqual((self.launchd / label).read_text(), installed, label + ' is loaded from it')
-        self.assertTrue((self.home / 'Library/Logs/disk-hygiene').is_dir(), 'launchd does not create log directories')
+        for logs in ('disk-hygiene', 'dotfiles'):
+            self.assertTrue((self.home / 'Library/Logs' / logs).is_dir(), 'launchd does not create log directories')
         self.assertFalse(self.agent('com.ashtonian.codex-remote-control').exists(), 'agents.codex is a dev feature')
+
+    def test_every_launch_agent_logs_under_the_home_directory(self):
+        """/tmp is shared: another account could read a log there, or put a link in its place."""
+        templates = sorted(FEATURES.glob('*/launchagents/*.plist'))
+        self.assertGreater(len(templates), 10)
+        for template in templates:
+            job = plistlib.loads(template.read_bytes())
+            for key in ('StandardOutPath', 'StandardErrorPath'):
+                with self.subTest(template=template.name, key=key):
+                    self.assertTrue(job.get(key, '').startswith('$HOME/'), job.get(key))
 
     @unittest.skipUnless(sys.platform == 'darwin', 'drive-exec is macOS only')
     def test_a_fresh_mac_builds_drive_exec_and_starts_the_drive_jobs_under_it(self):

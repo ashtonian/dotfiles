@@ -73,8 +73,14 @@ QUIET=false
 BREW_ENV=()
 UNATTENDED=false
 
-# Ensure log directory exists
+# open_log: the log repeats what the commands print, so only its owner reads
+# it, as with sync.log. Only the log: what the run installs keeps its own modes.
+open_log() {
+    (umask 077 && : >> "$LOG_FILE") && chmod 600 "$LOG_FILE"
+}
+
 mkdir -p "$LOG_DIR"
+open_log
 
 #===============================================================================
 # LOGGING
@@ -426,6 +432,7 @@ main() {
     fi
     take_sync_lock || return 1
     rotate_log "$LOG_FILE"
+    open_log
     if ! run_caches_open "$LOG_DIR"; then
         log_error "Cannot make this run's tool caches under ${TMPDIR:-/tmp}; nothing was updated"
         return 1
