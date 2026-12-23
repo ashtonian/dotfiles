@@ -65,8 +65,8 @@ func Adopt(ctx context.Context, p *plan.Plan, prev *State, targets []string, sto
 	for _, target := range targets {
 		pr, ok := settings[target]
 		if ok {
-			store, ok := stores[pr.Store]
-			if !ok {
+			store, hasStore := stores[pr.Store]
+			if !hasStore {
 				err := fmt.Errorf("adopt %s: no store for %s", target, pr.Store)
 				return nil, nil, err
 			}

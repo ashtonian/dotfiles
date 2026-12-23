@@ -264,8 +264,9 @@ func CheckSetting(store, key string, value any) error {
 // `dotfiles adopt` and [prefs] overrides write it.
 func ParseID(id string) (store, key string, err error) {
 	store, key, ok := strings.Cut(id, ":")
-	if !ok || !slices.Contains(Stores(), store) {
-		err = fmt.Errorf("%q does not name an app setting; write <store>:<key> with a store from %v, as \"muxy:terminal.font_size\"", id, Stores())
+	stores := Stores()
+	if !ok || !slices.Contains(stores, store) {
+		err = fmt.Errorf("%q does not name an app setting; write <store>:<key> with a store from %v, as \"muxy:terminal.font_size\"", id, stores)
 		return "", "", err
 	}
 	if key == "" {

@@ -594,7 +594,8 @@ func cmdAdopt(ctx context.Context, p paths, stores map[string]apply.PrefStore, t
 	resolved := make([]string, len(targets))
 	for i, t := range targets {
 		store, _, ok := strings.Cut(t, ":")
-		if ok && slices.Contains(prefs.Stores(), store) {
+		storeNames := prefs.Stores()
+		if ok && slices.Contains(storeNames, store) {
 			resolved[i] = t // an app setting, <store>:<key>
 			continue
 		}

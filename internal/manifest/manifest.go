@@ -566,8 +566,9 @@ func validateFeature(f *Feature, dirName string) error {
 		return err
 	}
 	for _, p := range f.Platforms {
-		if !slices.Contains(Platforms(), p) {
-			err := fmt.Errorf("unknown platform %q (want one of %s)", p, strings.Join(Platforms(), ", "))
+		platforms := Platforms()
+		if !slices.Contains(platforms, p) {
+			err := fmt.Errorf("unknown platform %q (want one of %s)", p, strings.Join(platforms, ", "))
 			return err
 		}
 	}
@@ -624,8 +625,9 @@ func validateFeature(f *Feature, dirName string) error {
 		}
 	}
 	for _, store := range slices.Sorted(maps.Keys(f.Provides.Prefs)) {
-		if !slices.Contains(prefs.Stores(), store) {
-			err := fmt.Errorf("prefs names unknown store %q (want one of %s)", store, strings.Join(prefs.Stores(), ", "))
+		stores := prefs.Stores()
+		if !slices.Contains(stores, store) {
+			err := fmt.Errorf("prefs names unknown store %q (want one of %s)", store, strings.Join(stores, ", "))
 			return err
 		}
 		err := checkRelative(f.Provides.Prefs[store])
@@ -700,8 +702,9 @@ func validateFeature(f *Feature, dirName string) error {
 			err = fmt.Errorf("setting name %q must be dotted lowercase words", name)
 			return err
 		}
-		if !slices.Contains(SettingTypes(), s.Type) {
-			err = fmt.Errorf("setting %q has unknown type %q (want one of %s)", name, s.Type, strings.Join(SettingTypes(), ", "))
+		types := SettingTypes()
+		if !slices.Contains(types, s.Type) {
+			err = fmt.Errorf("setting %q has unknown type %q (want one of %s)", name, s.Type, strings.Join(types, ", "))
 			return err
 		}
 		if len(s.Values) > 0 && s.Type != "string" {

@@ -130,8 +130,8 @@ type rootPath struct {
 }
 
 type runner struct {
-	ctx       context.Context
 	env       Env
+	plan      *plan.Plan
 	spellings []spelling
 	prev      *State
 	next      *State
@@ -170,7 +170,7 @@ func Run(ctx context.Context, p *plan.Plan, prev *State, env Env, dryRun bool) (
 		err := errors.New("apply: app settings need Env.Checkpoint")
 		return nil, nil, err
 	}
-	r := &runner{ctx: ctx, env: env, prev: prev, next: newState(), dryRun: dryRun,
+	r := &runner{env: env, plan: p, prev: prev, next: newState(), dryRun: dryRun,
 		sources: map[rootPath]bool{}, unfolded: map[string]bool{}, unrecorded: map[string]string{}}
 	for label, target := range p.OffAgents {
 		_, recorded := prev.Agents[label]
@@ -199,66 +199,33 @@ func Run(ctx context.Context, p *plan.Plan, prev *State, env Env, dryRun bool) (
 		}
 	}
 
-	agents, teardownAgents := func() error {
-		err := eachItem(r, p.LaunchAgents, r.launchAgent)
-		return err
-	}, r.teardownAgents
+	agents, teardownAgents := each(p.LaunchAgents, r.launchAgent), r.teardownAgents
 	if env.LeaveLaunchAgents {
 		maps.Copy(r.next.Agents, prev.Agents)
-		agents, teardownAgents = func() error { return nil }, func() error { return nil }
+		agents, teardownAgents = skip, skip
 	}
-	steps := []func() error{
-		func() error {
-			err := eachItem(r, p.Generated, r.generated)
-			return err
-		},
-		func() error {
-			err := eachItem(r, p.Links, r.link)
-			return err
-		},
-		func() error {
-			err := eachItem(r, p.Copies, r.copy)
-			return err
-		},
-		func() error {
-			err := eachItem(r, p.Stubs, r.stub)
-			return err
-		},
+	steps := []step{
+		each(p.Generated, r.generated),
+		each(p.Links, r.link),
+		each(p.Copies, r.copy),
+		each(p.Stubs, r.stub),
 		// After the copies, so a setting can name a file a copy installs,
 		// such as a theme.
-		func() error {
-			err := eachItem(r, p.Prefs, r.pref)
-			return err
-		},
-		func() error {
-			err := eachItem(r, p.Retire, r.retire)
-			return err
-		},
+		each(p.Prefs, r.pref),
+		each(p.Retire, r.retire),
 		r.rescueStowTree,
 		// After what the features install, which a hook may use, and before
 		// their LaunchAgents start.
-		func() error {
-			err := eachItem(r, p.Hooks, r.hook)
-			return err
-		},
+		each(p.Hooks, r.hook),
 		agents,
-		func() error {
-			err := r.teardown(p)
-			return err
-		},
-		func() error {
-			err := r.teardownPrefs(p)
-			return err
-		},
+		r.teardown,
+		r.teardownPrefs,
 		teardownAgents,
 		// Once a removed feature's jobs have stopped.
-		func() error {
-			err := r.teardownHooks(p)
-			return err
-		},
+		r.teardownHooks,
 	}
-	for _, step := range steps {
-		err := step()
+	for _, run := range steps {
+		err := run(ctx)
 		if err != nil {
 			report := &r.report
 			partial := r.partial()
@@ -267,6 +234,31 @@ func Run(ctx context.Context, p *plan.Plan, prev *State, env Env, dryRun bool) (
 	}
 	report := &r.report
 	return report, r.next, nil
+}
+
+// step is one stage of a run.
+type step func(context.Context) error
+
+// skip is the step that does nothing.
+func skip(context.Context) error { return nil }
+
+// each returns the step that runs do on every item, stopping at the first
+// error or once ctx ends.
+func each[T any](items []T, do func(context.Context, T) error) step {
+	run := func(ctx context.Context) error {
+		for _, item := range items {
+			err := ctx.Err()
+			if err != nil {
+				return err
+			}
+			err = do(ctx, item)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return run
 }
 
 // partial is the state of a run that has not finished: what it recorded so
@@ -284,20 +276,6 @@ func (r *runner) checkpoint() error {
 	if err != nil {
 		err = fmt.Errorf("apply: saving the state before changing an app setting: %w", err)
 		return err
-	}
-	return nil
-}
-
-func eachItem[T any](r *runner, items []T, do func(T) error) error {
-	for _, item := range items {
-		err := r.ctx.Err()
-		if err != nil {
-			return err
-		}
-		err = do(item)
-		if err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -522,22 +500,10 @@ func move(from, to string) error {
 	}
 	mode := info.Mode()
 	if mode&fs.ModeSymlink != 0 {
-		dest, err := os.Readlink(from)
-		if err != nil {
-			return err
-		}
-		err = os.Symlink(dest, to)
-		if err != nil {
-			return err
-		}
-		err = os.Remove(from)
-		return err
+		err = copyLink(from, to)
+	} else {
+		err = copyFile(from, to, mode.Perm())
 	}
-	data, err := os.ReadFile(from)
-	if err != nil {
-		return err
-	}
-	err = atomicfile.Write(to, data, info.Mode().Perm())
 	if err != nil {
 		return err
 	}
@@ -545,9 +511,29 @@ func move(from, to string) error {
 	return err
 }
 
+// copyLink makes to a link to what the link at from points to.
+func copyLink(from, to string) error {
+	dest, err := os.Readlink(from)
+	if err != nil {
+		return err
+	}
+	err = os.Symlink(dest, to)
+	return err
+}
+
+// copyFile writes the file at from to to with perm.
+func copyFile(from, to string, perm fs.FileMode) error {
+	data, err := os.ReadFile(from)
+	if err != nil {
+		return err
+	}
+	err = atomicfile.Write(to, data, perm)
+	return err
+}
+
 // retire removes an old install path that is still a link into the repository,
 // or, when stow folded a directory above it, unfolds that directory first.
-func (r *runner) retire(target string) error {
+func (r *runner) retire(_ context.Context, target string) error {
 	pretend, err := r.prepare(target)
 	if err != nil || pretend {
 		return err
@@ -576,7 +562,7 @@ func (r *runner) retire(target string) error {
 // rescueStowTree moves home each file left in the retired stow tree that
 // $HOME links to, directly or through a folded parent directory, and reports
 // the rest: nothing installs them any more, and they are the owner's data.
-func (r *runner) rescueStowTree() error {
+func (r *runner) rescueStowTree(ctx context.Context) error {
 	root := r.env.StowTree
 	if root == "" {
 		return nil
@@ -600,7 +586,7 @@ func (r *runner) rescueStowTree() error {
 		return err
 	}
 	for _, file := range files {
-		ctxErr := r.ctx.Err()
+		ctxErr := ctx.Err()
 		if ctxErr != nil {
 			return ctxErr
 		}
@@ -697,7 +683,7 @@ func (r *runner) mkdirParent(path string) error {
 	return nil
 }
 
-func (r *runner) generated(f plan.File) error {
+func (r *runner) generated(_ context.Context, f plan.File) error {
 	sum := hash(f.Content)
 	existing, err := os.ReadFile(f.Path)
 	if err == nil && bytes.Equal(existing, f.Content) {
@@ -722,7 +708,7 @@ func (r *runner) generated(f plan.File) error {
 	return nil
 }
 
-func (r *runner) link(l plan.Link) error {
+func (r *runner) link(_ context.Context, l plan.Link) error {
 	keepPrevious := func() {
 		src, ok := r.prev.Links[l.Target]
 		if ok {
@@ -799,7 +785,7 @@ func (r *runner) link(l plan.Link) error {
 	return nil
 }
 
-func (r *runner) copy(c plan.Copy) error {
+func (r *runner) copy(_ context.Context, c plan.Copy) error {
 	content, err := os.ReadFile(c.Source)
 	if err != nil {
 		err = fmt.Errorf("read %s: %w", c.Source, err)
@@ -889,7 +875,7 @@ func (r *runner) copy(c plan.Copy) error {
 	return nil
 }
 
-func (r *runner) stub(s plan.Stub) error {
+func (r *runner) stub(_ context.Context, s plan.Stub) error {
 	line := s.Line + "\n"
 	pretend, err := r.prepare(s.Path)
 	if err != nil {
@@ -998,7 +984,8 @@ func startsWithKeyword(line string, keywords []string) bool {
 
 // teardown removes what an earlier run installed for features no longer in
 // the plan, when it is still exactly what apply left there.
-func (r *runner) teardown(p *plan.Plan) error {
+func (r *runner) teardown(ctx context.Context) error {
+	p := r.plan
 	want := map[string]bool{}
 	for _, l := range p.Links {
 		want[l.Target] = true
@@ -1014,7 +1001,7 @@ func (r *runner) teardown(p *plan.Plan) error {
 		if want[target] {
 			continue
 		}
-		err := r.ctx.Err()
+		err := ctx.Err()
 		if err != nil {
 			return err
 		}

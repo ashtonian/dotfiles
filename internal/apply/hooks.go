@@ -49,7 +49,7 @@ func (c checkResult) String() string {
 // before or after the hook, waits for the event its detail names, such as a
 // restart. A hook or check that fails is a problem for the owner, never the
 // end of the run.
-func (r *runner) hook(h plan.Hook) error {
+func (r *runner) hook(ctx context.Context, h plan.Hook) error {
 	if h.Teardown != "" {
 		script, err := os.ReadFile(h.Teardown)
 		if err != nil {
@@ -62,9 +62,9 @@ func (r *runner) hook(h plan.Hook) error {
 	if h.Check == "" {
 		return nil
 	}
-	before, err := r.check(h)
+	before, err := r.check(ctx, h)
 	if err != nil {
-		err = r.hookFailed(h.Feature, err)
+		err = r.hookFailed(ctx, h.Feature, err)
 		return err
 	}
 	switch before.State {
@@ -82,14 +82,14 @@ func (r *runner) hook(h plan.Hook) error {
 	case r.dryRun:
 		r.act("hook", h.Feature, before.String())
 	default:
-		runScriptErr := r.runScript(h.Feature, "hooks.apply", h.Apply, h.Env, h.Timeout, h.Sudo, nil)
+		runScriptErr := r.runScript(ctx, h.Feature, "hooks.apply", h.Apply, h.Env, h.Timeout, h.Sudo, nil)
 		if runScriptErr != nil {
-			err = r.hookFailed(h.Feature, runScriptErr)
+			err = r.hookFailed(ctx, h.Feature, runScriptErr)
 			return err
 		}
-		after, err := r.check(h)
+		after, err := r.check(ctx, h)
 		if err != nil {
-			err = r.hookFailed(h.Feature, err)
+			err = r.hookFailed(ctx, h.Feature, err)
 			return err
 		}
 		switch after.State {
@@ -108,7 +108,8 @@ func (r *runner) hook(h plan.Hook) error {
 // teardownHooks runs the recorded teardown of each feature that is no longer
 // enabled. A teardown that fails, or that needs `apply --sudo`, keeps its
 // record, so a later run tries again.
-func (r *runner) teardownHooks(p *plan.Plan) error {
+func (r *runner) teardownHooks(ctx context.Context) error {
+	p := r.plan
 	for _, id := range sortedKeys(r.prev.Teardowns) {
 		if slices.Contains(p.Enabled, id) {
 			continue // hook recorded its current teardown, if it still has one
@@ -121,9 +122,9 @@ func (r *runner) teardownHooks(p *plan.Plan) error {
 		case r.dryRun:
 			r.act("teardown", id, "hooks.teardown")
 		default:
-			err := r.runTeardown(id, rec)
+			err := r.runTeardown(ctx, id, rec)
 			if err != nil {
-				ctxErr := r.ctx.Err()
+				ctxErr := ctx.Err()
 				if ctxErr != nil {
 					return ctxErr
 				}
@@ -139,8 +140,8 @@ func (r *runner) teardownHooks(p *plan.Plan) error {
 
 // hookFailed reports err as a problem of feature, unless the run itself was
 // cancelled, which ends it.
-func (r *runner) hookFailed(feature string, err error) error {
-	ctxErr := r.ctx.Err()
+func (r *runner) hookFailed(ctx context.Context, feature string, err error) error {
+	ctxErr := ctx.Err()
 	if ctxErr != nil {
 		return ctxErr
 	}
@@ -149,9 +150,9 @@ func (r *runner) hookFailed(feature string, err error) error {
 }
 
 // check runs h's check script and decodes the state it reports.
-func (r *runner) check(h plan.Hook) (checkResult, error) {
+func (r *runner) check(ctx context.Context, h plan.Hook) (checkResult, error) {
 	out := &cappedBuffer{limit: checkOutputLimit}
-	err := r.runScript(h.Feature, "check.script", h.Check, h.Env, h.CheckTimeout, false, out)
+	err := r.runScript(ctx, h.Feature, "check.script", h.Check, h.Env, h.CheckTimeout, false, out)
 	if err != nil {
 		return checkResult{}, err
 	}
@@ -181,7 +182,7 @@ func (r *runner) check(h plan.Hook) (checkResult, error) {
 
 // runTeardown runs rec's script from a private temporary copy: the feature's
 // own file may be gone.
-func (r *runner) runTeardown(feature string, rec TeardownRecord) error {
+func (r *runner) runTeardown(ctx context.Context, feature string, rec TeardownRecord) error {
 	f, err := os.CreateTemp("", "dotfiles-teardown-*")
 	if err != nil {
 		err = fmt.Errorf("hooks.teardown: creating its temporary copy: %w", err)
@@ -200,7 +201,7 @@ func (r *runner) runTeardown(feature string, rec TeardownRecord) error {
 		err = fmt.Errorf("hooks.teardown: writing its temporary copy: %w", err)
 		return err
 	}
-	err = r.runScript(feature, "hooks.teardown", path, rec.Env, time.Duration(rec.TimeoutSeconds)*time.Second, rec.Sudo, nil)
+	err = r.runScript(ctx, feature, "hooks.teardown", path, rec.Env, time.Duration(rec.TimeoutSeconds)*time.Second, rec.Sudo, nil)
 	return err
 }
 
@@ -208,8 +209,8 @@ func (r *runner) runTeardown(feature string, rec TeardownRecord) error {
 // apply's own, the feature's settings, HOME, DOTFILES_DIR (the repository)
 // and DOTFILES_FEATURE. Its output goes to HookOutput, or standard output to
 // stdout when given. An interactive script, a sudo hook, reads HookStdin.
-func (r *runner) runScript(feature, key, path string, env []string, timeout time.Duration, interactive bool, stdout io.Writer) error {
-	ctx, cancel := context.WithTimeout(r.ctx, timeout)
+func (r *runner) runScript(ctx context.Context, feature, key, path string, env []string, timeout time.Duration, interactive bool, stdout io.Writer) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path)
 	cmd.Dir = r.env.Home

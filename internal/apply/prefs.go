@@ -31,7 +31,7 @@ type PrefStore interface {
 // what apply set was changed here, and is left for the owner; a plan that
 // wants another value (the repository, a profile or the machine manifest
 // moved on) is set. A store that fails is a problem for this setting only.
-func (r *runner) pref(p plan.Pref) error {
+func (r *runner) pref(ctx context.Context, p plan.Pref) error {
 	id := p.ID()
 	store, ok := r.env.Prefs[p.Store]
 	if !ok {
@@ -52,9 +52,9 @@ func (r *runner) pref(p plan.Pref) error {
 		}
 	}
 
-	live, present, err := store.Get(r.ctx, p.Key)
+	live, present, err := store.Get(ctx, p.Key)
 	if err != nil {
-		ctxErr := r.ctx.Err()
+		ctxErr := ctx.Err()
 		if ctxErr != nil {
 			return ctxErr
 		}
@@ -118,9 +118,9 @@ func (r *runner) pref(p plan.Pref) error {
 	if err != nil {
 		return err
 	}
-	err = store.Set(r.ctx, p.Key, p.Value)
+	err = store.Set(ctx, p.Key, p.Value)
 	if err != nil {
-		ctxErr := r.ctx.Err()
+		ctxErr := ctx.Err()
 		if ctxErr != nil {
 			return ctxErr
 		}
@@ -133,9 +133,9 @@ func (r *runner) pref(p plan.Pref) error {
 		}
 		r.problem(id, err.Error()+"; restart the app to load it")
 	}
-	stored, has, err := store.Get(r.ctx, p.Key)
+	stored, has, err := store.Get(ctx, p.Key)
 	if err != nil {
-		ctxErr := r.ctx.Err()
+		ctxErr := ctx.Err()
 		if ctxErr != nil {
 			return ctxErr
 		}
@@ -167,7 +167,8 @@ func (r *runner) pref(p plan.Pref) error {
 // or its bundle swapped mid-update) nothing can be put back, and the record,
 // the only copy of the earlier value, waits for a later run; `dotfiles
 // forget` drops it once the app is gone for good.
-func (r *runner) teardownPrefs(p *plan.Plan) error {
+func (r *runner) teardownPrefs(ctx context.Context) error {
+	p := r.plan
 	want := make(map[string]bool, len(p.Prefs))
 	for _, pr := range p.Prefs {
 		want[pr.ID()] = true
@@ -176,7 +177,7 @@ func (r *runner) teardownPrefs(p *plan.Plan) error {
 		if want[id] {
 			continue
 		}
-		err := r.ctx.Err()
+		err := ctx.Err()
 		if err != nil {
 			return err
 		}
@@ -191,14 +192,14 @@ func (r *runner) teardownPrefs(p *plan.Plan) error {
 			r.problem(id, "set by an earlier dotfiles through a store this build does not have, so it was left as it is")
 			continue
 		}
-		live, present, err := store.Get(r.ctx, key)
+		live, present, err := store.Get(ctx, key)
 		if errors.Is(err, prefs.ErrUnavailable) {
 			r.wait(id, fmt.Sprintf("%s, so its value from before dotfiles, %s, waits to be put back; if the app is gone for good, `dotfiles forget %s` drops it", err, earlier, id))
 			r.next.Prefs[id] = rec
 			continue
 		}
 		if err != nil {
-			ctxErr := r.ctx.Err()
+			ctxErr := ctx.Err()
 			if ctxErr != nil {
 				return ctxErr
 			}
@@ -215,9 +216,9 @@ func (r *runner) teardownPrefs(p *plan.Plan) error {
 			continue
 		}
 		if !r.dryRun {
-			err = restore(r.ctx, store, key, rec)
+			err = restore(ctx, store, key, rec)
 			if err != nil && !errors.Is(err, prefs.ErrNotApplied) {
-				ctxErr := r.ctx.Err()
+				ctxErr := ctx.Err()
 				if ctxErr != nil {
 					return ctxErr
 				}
