@@ -317,6 +317,8 @@ func TestAnEditedAgentIsLeftAlone(t *testing.T) {
 
 	m.disable = []string{"jobs"}
 	report = m.run(false)
+	require.Len(t, report.Problems, 1)
+	assert.Contains(t, report.Problems[0].Detail, "no longer managed, but edited since dotfiles wrote it")
 	assert.Equal(t, edited, m.installed("com.example.trim"), "nor removed once its feature is off")
 	assert.Contains(t, m.launchd.loaded, "com.example.trim")
 }

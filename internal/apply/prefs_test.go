@@ -224,8 +224,8 @@ func TestForgetDropsTheRecordsOfAnAppThatIsGone(t *testing.T) {
 	m.run(false)
 
 	_, _, err := Forget(m.plan(), m.state, []string{"muxy:appearance.dark_theme"})
-	assert.ErrorIs(t, err, ErrNotForgettable, "an enabled feature still owns it")
-	assert.ErrorContains(t, err, "app, enabled here, owns it")
+	require.ErrorIs(t, err, ErrNotForgettable, "an enabled feature still owns it")
+	require.ErrorContains(t, err, "app, enabled here, owns it")
 
 	muxy.getErr = fmt.Errorf("%w: Muxy is not installed", prefs.ErrUnavailable)
 	m.disable = []string{"app"}
@@ -324,7 +324,7 @@ func TestAdoptRefusesASettingWithNoValueHere(t *testing.T) {
 	m.run(false)
 	delete(muxy.values, "terminal.font_families")
 	_, _, err := Adopt(context.Background(), m.plan(), m.state, []string{"muxy:terminal.font_families"}, m.stores)
-	assert.ErrorContains(t, err, "has no value here")
+	require.ErrorContains(t, err, "has no value here")
 	_, _, err = Adopt(context.Background(), m.plan(), m.state, []string{"muxy:appearance.layout"}, m.stores)
 	assert.ErrorIs(t, err, ErrNotManaged, "a key no feature owns")
 }

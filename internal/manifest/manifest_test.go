@@ -146,7 +146,7 @@ func TestLoadFeaturesRejectsASettingDeclaredTwice(t *testing.T) {
 
 func TestLoadMachine(t *testing.T) {
 	_, err := LoadMachine(filepath.Join(t.TempDir(), "machine.toml"))
-	assert.ErrorIs(t, err, ErrNoMachine, "a missing manifest is never an empty machine")
+	require.ErrorIs(t, err, ErrNoMachine, "a missing manifest is never an empty machine")
 
 	path := filepath.Join(t.TempDir(), "machine.toml")
 	require.NoError(t, os.WriteFile(path, []byte(`profiles = ["base", "dev"]

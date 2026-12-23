@@ -54,7 +54,7 @@ func TestGitHubCredentialsComeFromGh(t *testing.T) {
 		[]byte(recorder("osxkeychain", "$1")), 0o755))
 
 	git := func(stdin string, args ...string) string {
-		cmd := exec.Command(gitBin, args...)
+		cmd := exec.CommandContext(t.Context(), gitBin, args...)
 		cmd.Env = []string{
 			"HOME=" + filepath.Join(root, "home"),
 			"PATH=" + bin + ":/usr/bin:/bin",

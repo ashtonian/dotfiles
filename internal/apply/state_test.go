@@ -34,7 +34,7 @@ func TestStateFromANewerBuildIsRefused(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, newer, 0o600))
 
 	_, err := LoadState(path)
-	assert.ErrorContains(t, err, "a newer dotfiles wrote it")
+	require.ErrorContains(t, err, "a newer dotfiles wrote it")
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, newer, data, "left for the build that wrote it")

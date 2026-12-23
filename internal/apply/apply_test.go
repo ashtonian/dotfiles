@@ -403,7 +403,7 @@ link = [".config/shell"]
 	report := m.run(false)
 	assert.Equal(t, 1, kinds(report)["retire"])
 	_, err := os.Lstat(m.at(".gitconfig.local.example"))
-	assert.ErrorIs(t, err, os.ErrNotExist)
+	require.ErrorIs(t, err, os.ErrNotExist)
 	_, err = os.Lstat(m.at(".mine"))
 	assert.NoError(t, err, "a link that does not point into the repository is the owner's")
 }
@@ -544,7 +544,7 @@ func TestAdoptRefusesAnythingButAManagedCopy(t *testing.T) {
 	require.NoError(t, os.WriteFile(copied, []byte("edited here\n"), 0o644))
 	for _, other := range []string{m.at(".config/shell/a.sh"), m.at(".config/app/unmanaged.json")} {
 		_, _, err := Adopt(context.Background(), m.plan(), m.state, []string{copied, other}, nil)
-		assert.ErrorIs(t, err, ErrNotManaged, other)
+		require.ErrorIs(t, err, ErrNotManaged, other)
 	}
 	content, err := os.ReadFile(filepath.Join(m.repo, "features/prefs/home/.config/app/settings.json"))
 	require.NoError(t, err)
@@ -615,7 +615,7 @@ link = [".local/bin/tool", ".local/bin/tool-helper"]
 	report = m.run(false)
 	assert.Contains(t, report.Waiting, held)
 	_, err = os.Lstat(target)
-	assert.ErrorIs(t, err, os.ErrNotExist, "an empty place is not filled while the owner is there")
+	require.ErrorIs(t, err, os.ErrNotExist, "an empty place is not filled while the owner is there")
 
 	require.NoError(t, os.RemoveAll(owner))
 	report = m.run(false)
