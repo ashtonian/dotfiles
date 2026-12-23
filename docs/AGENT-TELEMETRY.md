@@ -83,15 +83,15 @@ so macOS asks for the Local Network grant once per release on each Mac.
 | `OTEL_AGENT_CONNECT_TIMEOUT` | environment, whole seconds, at least 1 | `15` | How long a release download may take to connect. |
 | `OTEL_AGENT_DOWNLOAD_TIMEOUT` | environment, whole seconds, at least 1 | `600` | How long one attempt at a release download may take; no further attempt starts once this long has passed since the first. Bounds `serve`, which the LaunchAgent runs, so a stalled connection cannot hold the job. |
 | `OTEL_AGENT_HEALTH_TIMEOUT` | environment, whole seconds, 0 or more | `30` | How long `converge` waits for a collector it restarted to answer its health check; `0` checks once. |
-| Collector | `bin/otel-agent` | `otelcol-contrib` 0.165.0, `darwin_arm64` or `darwin_amd64` by `uname -m`, SHA-256 pinned per platform | The contrib distribution, for the `file_storage` extension. Its version may differ from the gateway's; OTLP is compatible across them. |
+| Collector | `bin/otel-agent` | `otelcol-contrib` 0.167.0, `darwin_arm64` or `darwin_amd64` by `uname -m`, SHA-256 pinned per platform | The contrib distribution, for the `file_storage` extension. Its version may differ from the gateway's; OTLP is compatible across them. |
 | Receivers | `config.yaml` | `127.0.0.1:4318` (HTTP), `127.0.0.1:4317` (gRPC) | Loopback only. |
 | Health / self-metrics | `config.yaml` | `127.0.0.1:13134` / `127.0.0.1:8889` | Read by `otel-agent status`. |
 | Memory limiter | `config.yaml` | 200 MiB, 50 MiB spike | Refuses data before the Go heap grows past it; clients retry. |
-| Batch | `config.yaml` `batch` | 5 s or 8,192 items | One queue entry per batch. |
+| Batching | `config.yaml` `sending_queue` `batch`, per exporter | one export every 5 s, or sooner at 8,192 items | A request is written to the disk queue before its sender is answered, and requests are combined as they leave the queue. Nothing accepted waits in memory alone. |
 | Log events queue | `config.yaml` `otlp_http/logs` `sending_queue` | 768 MiB of serialized data (`sizer: bytes`) | About 9 days at the measured rate (~93,000 events a day at ~860 bytes each, ~80 MB a day). |
 | Metric points queue | `config.yaml` `otlp_http/metrics` `sending_queue` | 2 GiB of serialized data (`sizer: bytes`) | About 8 days at the measured rate (~520,000 points a day: Claude Code sums at ~480 bytes, Codex histograms at ~840 bytes, ~270 MB a day). |
 | Hardware metrics queue | `config.yaml` `otlp_http/host` `sending_queue` | 320 MiB of serialized data (`sizer: bytes`) | About 9.5 days at the measured rate (~420,000 points a day at ~84 bytes, ~35 MB a day). The exporter is in no pipeline, so never started and given no queue file, unless `macos.host-metrics` adds its fragment. |
-| Full queue | `config.yaml` | new data dropped, oldest kept | Counted in `otelcol_exporter_enqueue_failed_*`. A batch larger than the room left is dropped whole. |
+| Full queue | `config.yaml` | new data refused, oldest kept | The sender is answered `503` (`sending queue is full`), so an agent's exporter can retry; a request larger than the room left is refused whole. Counted in `otelcol_exporter_enqueue_failed_*` and `otelcol_receiver_refused_*`. |
 | Queue files | `config.yaml` `file_storage/queue` | one bbolt file per exporter in `$OTEL_AGENT_STATE/queue`, `max_size` 3 GiB each | A file holds about 1.3 times its queue's bytes: about 1 GiB (logs), 2.7 GiB (metrics) and 420 MiB (hardware) when every queue is full, 4.1 GiB in all. `max_size` is the backstop above the largest queue. |
 | Queue durability | `config.yaml` `file_storage/queue` | `fsync: true`, `recreate: true` | Every write is synced, so a power loss keeps what was accepted. A file that fails to open as corrupt is renamed to `<file>.<time>.backup` and replaced; `serve` keeps only the newest backup. |
 | Queue compaction | `config.yaml` `file_storage/queue` `compaction` | at start, and online once a file that grew past 100 MiB holds under 10 MiB | Returns a drained backlog's space to the disk. |
@@ -244,11 +244,11 @@ and reloads the collector on the new release.
   configured`: run `otel-agent enroll HOST`. launchd does not restart a Mac
   that is not enrolled, so the refusal is logged once.
 - *The disk queue is full.* `status` shows an exporter's queue at its capacity,
-  `exporter_enqueue_failed_*` grows, and the log shows `Exporting failed.
-  Rejecting data.` with `sending queue is full`. New data is dropped and the
-  oldest kept. Restore the gateway path (LAN, VPN, the gateway's
-  `OtelGatewayDown` alert); the queue drains by itself and compaction gives the
-  space back. To discard the backlog instead:
+  `exporter_enqueue_failed_*` and `receiver_refused_*` grow, and the log shows
+  `Exporting failed. Rejecting data.` with `sending queue is full`. New data is
+  refused, each sender answered `503`, and the oldest kept. Restore the gateway
+  path (LAN, VPN, the gateway's `OtelGatewayDown` alert); the queue drains by
+  itself and compaction gives the space back. To discard the backlog instead:
   `launchctl bootout gui/$(id -u)/com.ashtonian.otel-agent`, delete
   `~/.local/state/otel-agent/queue/exporter_*`, then `dotfiles apply`, which
   loads it again.
@@ -260,8 +260,8 @@ and reloads the collector on the new release.
   Data queues on disk until then.
 - *A `401` after a token rotation.* The log shows `Permanent error` with
   `Unauthenticated` or `401`, `exporter_send_failed_*` grows and the queue
-  empties: the exporter does not retry a 401, so every queued batch it sends is
-  dropped. Re-run `otel-agent enroll HOST`. A Mac whose token is rotated while
+  empties: the exporter does not retry a 401, so everything queued is dropped as
+  it is sent. Re-run `otel-agent enroll HOST`. A Mac whose token is rotated while
   it is off the LAN drops its backlog on reconnect unless the gateway still
   accepts its old token; re-enroll it before it reconnects when you can.
 - *Architecture mismatch.* `install` or `serve` exits 69 with `no

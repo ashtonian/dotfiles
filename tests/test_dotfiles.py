@@ -7376,6 +7376,23 @@ class OtelAgent(Fixture):
         self.assertGreaterEqual(max_size, 1.4 * max(queues))
         self.assertRegex(text, r'(?m)^\s+on_rebound: true$')
 
+    def test_collector_config_batches_where_requests_leave_each_queue(self):
+        # Without batching an exporter sends every request a client made on
+        # its own. A `batch` processor ahead of the queue is the component the
+        # collector is removing, and holds accepted data in memory.
+        text = self.CONFIG.read_text()
+        fragment = HostMetrics.FRAGMENT.read_text()
+        pipelines = re.findall(r'^\s+processors: \[(.*)\]$', text + fragment, re.M)
+        self.assertEqual(len(pipelines), 3, 'logs, metrics and hardware metrics')
+        for processors in pipelines:
+            self.assertNotIn('batch', processors.split(', '))
+        self.assertNotRegex(text, r'(?m)^  batch:')
+        batch = re.search(r'^(\s+)batch: &batch\n((?:\1  .*\n)+)', text, re.M)
+        settings = dict(re.findall(r'(\w+): (\S+)', batch[2]))
+        self.assertEqual(settings, {'enabled': 'true', 'sizer': 'items', 'min_size': '8192',
+                                    'flush_timeout': '5s'})
+        self.assertEqual(len(re.findall(r'^\s+batch: \*batch$', text, re.M)), 2)
+
 @unittest.skipUnless(sys.platform == 'darwin', 'host-metrics reads macOS registries through plutil')
 class HostMetrics(Fixture):
     """bin/host-metrics against stand-ins for the exporters and the macOS tools

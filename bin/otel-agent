@@ -42,10 +42,10 @@ set -euo pipefail
 
 # One pinned release of the contrib distribution (for file_storage) and the
 # SHA-256 published with each platform's archive.
-readonly OTELCOL_VERSION=0.165.0
+readonly OTELCOL_VERSION=0.167.0
 typeset -rA OTELCOL_SHA256=(
-	darwin_arm64 f9a0ed310e9beeb0fabca9d9c24bd0d3467f6339e3207710dbd66a6adf1298f6
-	darwin_amd64 7d14e5c14bcb930d55f2bd5d3fbb3734be5fd2889698488e65e488efda5473c9
+	darwin_arm64 0b4da1f3a069c99d4c065ddead9247c8a10a85c10879b439231ff4057db1b798
+	darwin_amd64 9178fbdcd8ea5a1cad80bb5bfa9d5c979304967e5a76444bb540e439a562e788
 )
 
 self=${0:A} # captured here: inside a function $0 is the function name
