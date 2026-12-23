@@ -4,16 +4,18 @@ import json
 from pathlib import Path
 
 # API rates, $/MTok: input, 5-minute and 1-hour cache writes, cache read, output.
-# https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-16.
+# https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-22.
 # Haiku's are for prompts up to 100K tokens; a longer prompt costs LONG_HAIKU times as much.
 RATES = {
     "claude-fable-5-2": {"in": 8.0, "cw": 10.0, "cw1h": 16.0, "cr": 0.20, "out": 40.0},
+    "claude-opus-5-6": {"in": 4.0, "cw": 5.0, "cw1h": 8.0, "cr": 0.20, "out": 20.0},
     "claude-opus-5-5": {"in": 4.0, "cw": 5.0, "cw1h": 8.0, "cr": 0.20, "out": 20.0},
+    "claude-sonnet-5-6": {"in": 2.0, "cw": 2.5, "cw1h": 4.0, "cr": 0.10, "out": 10.0},
     "claude-sonnet-5-5": {"in": 2.0, "cw": 2.5, "cw1h": 4.0, "cr": 0.10, "out": 10.0},
     "claude-haiku-5-5": {"in": 0.10, "cw": 0.125, "cw1h": 0.20, "cr": 0.01, "out": 0.50},
 }
 LONG_HAIKU = 5
-OPUS = RATES["claude-opus-5-5"]
+OPUS = RATES["claude-opus-5-6"]
 CACHE_SECONDS = {"cw": 300, "cw1h": 3600}
 
 
