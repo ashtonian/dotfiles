@@ -141,7 +141,8 @@ func TestRunPassesStopSignalsOnAndWaitsForTheCommand(t *testing.T) {
 	}()
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(ready)
-		return err == nil
+		exists := err == nil
+		return exists
 	}, 10*time.Second, 10*time.Millisecond)
 
 	err := syscall.Kill(os.Getpid(), syscall.SIGTERM)
@@ -215,7 +216,8 @@ func TestAProbeRecordsTheBuildItStartedAs(t *testing.T) {
 		// The answer arrives after a rebuild replaced the file.
 		err := os.WriteFile(l.Exe, []byte("build two"), 0o755)
 		require.NoError(t, err)
-		return []Volume{removable(drive)}, nil
+		volumes := []Volume{removable(drive)}
+		return volumes, nil
 	}
 	require.Equal(t, 0, l.Probe([]string{drive}))
 	recorded, err := os.ReadFile(l.Record)
@@ -342,7 +344,8 @@ func TestProbeMatchesALinkToADriveToTheDrive(t *testing.T) {
 }
 
 func TestProbeReportsWhatKeptItFromReading(t *testing.T) {
-	if os.Geteuid() == 0 {
+	euid := os.Geteuid()
+	if euid == 0 {
 		t.Skip("root reads any directory")
 	}
 	drive := realDir(t)
@@ -410,7 +413,10 @@ func TestCheckReportsWhetherTheBuildsJobsStart(t *testing.T) {
 
 func TestCheckReportsAnErrorWhenItCannotListTheVolumes(t *testing.T) {
 	l, stdout, _ := launcher(t, "build")
-	l.Volumes = func() ([]Volume, error) { return nil, errors.New("listing mounted volumes: broken") }
+	l.Volumes = func() ([]Volume, error) {
+		err := errors.New("listing mounted volumes: broken")
+		return nil, err
+	}
 	require.Equal(t, 0, l.Check())
 	var result checkResult
 	err := json.Unmarshal(stdout.Bytes(), &result)
