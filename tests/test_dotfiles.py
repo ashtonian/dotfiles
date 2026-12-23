@@ -60,7 +60,18 @@ bootstrap) job=$dir/$(basename "$3" .plist)
        [ ! -f "$job" ] || { echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; }; cp "$3" "$job" ;;
 bootout) job=$dir/${2##*/}; [ -f "$job" ] || { echo "Boot-out failed: 3: No such process" >&2; exit 3; }; rm "$job" ;;
 kickstart) [ -f "$dir/${3##*/}" ] || exit 113 ;;
-list) [ -f "$dir/$2" ] || exit 113; [ ! -e "$dir/$2.running" ] || echo '{ "PID" = 42; }' ;;
+list) if [ -n "${2-}" ]; then
+         [ -f "$dir/$2" ] || exit 113; [ ! -e "$dir/$2.running" ] || echo '{ "PID" = 42; }'
+       else
+         # Every loaded job: its PID, the exit status of its last run (LABEL.status) and its label.
+         printf 'PID\tStatus\tLabel\n'
+         for job in "$dir"/*; do
+           case $job in *.running|*.status|"$dir/*") continue ;; esac
+           pid=-; [ ! -e "$job.running" ] || pid=42
+           status=0; [ ! -f "$job.status" ] || status=$(cat "$job.status")
+           printf '%s\t%s\t%s\n' "$pid" "$status" "${job##*/}"
+         done
+       fi ;;
 esac'''
 
 
@@ -90,6 +101,8 @@ class Fixture(unittest.TestCase):
             self.env.pop(name, None)
         # Nor a run's caches, when the suite runs inside a sync or update.
         self.env.pop('DOTFILES_RUN_CACHES', None)
+        # Nor this computer's state: a script finds its own under the test's HOME.
+        self.env.pop('XDG_STATE_HOME', None)
         # No test reaches the real sudo; one that needs root to be available stubs it again.
         self.cli('sudo', 'exit 1')
         # Nor the real launchd: a GUI domain kept as one file per loaded label,
@@ -1522,8 +1535,9 @@ class PrivateNames(SignedRepo):
         self.assertEqual(self.git('log', '-1', '--format=%s'), 'initial\n')
 
 
-class SyncDefaultBranch(ReceivingRepo):
-    """A checkout apply reads syncs only on its remote's default branch."""
+class WholeSync(ReceivingRepo):
+    """`sync.sh sync` as the LaunchAgent starts it, in a dotfiles checkout of its
+    own with a stand-in engine, network and package managers."""
 
     def setUp(self):
         super().setUp()
@@ -1545,10 +1559,13 @@ class SyncDefaultBranch(ReceivingRepo):
             self.cli(tool, 'exit 0')
         self.apply = f'apply --repo {self.repo.resolve()}'
 
-    def run_sync(self):
-        """A whole run, as the LaunchAgent starts it."""
-        return subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'sync'], cwd=self.path, env=self.env,
+    def run_sync(self, **env):
+        return subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'sync'], cwd=self.path, env=dict(self.env, **env),
                               capture_output=True, text=True, timeout=120, start_new_session=True)
+
+
+class SyncDefaultBranch(WholeSync):
+    """A checkout apply reads syncs only on its remote's default branch."""
 
     def on_a_pushed_branch(self):
         self.git('switch', '-q', '-c', 'feature')
@@ -1935,6 +1952,163 @@ func main() {
 """
 
 
+class SyncOutcome(WholeSync):
+    """What a full sync leaves for a new terminal and the host's metrics: when
+    it last completed, and when it last failed, with the errors."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = Path(self.env['HOME'])
+        self.state = self.home / '.local/state/dotfiles'
+        self.agents = self.home / 'Library/LaunchAgents'
+        self.agents.mkdir(parents=True)
+
+    def record(self, name):
+        file = self.state / name
+        return file.read_text().splitlines() if file.exists() else None
+
+    def apply_exits(self, status):
+        self.cli('dotfiles', f'case "$1" in apply) exit {status} ;; esac')
+
+    def unreachable_origin(self):
+        self.git('remote', 'set-url', 'origin', str(self.path / 'moved.git'))
+
+    def agent(self, label, log, applied):
+        """An installed LaunchAgent logging to LOG; APPLIED records it as dotfiles apply's."""
+        plist = (f'<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>'
+                 f'<key>Label</key><string>{label}</string>'
+                 f'<key>StandardOutPath</key><string>{log}</string>'
+                 f'<key>StandardErrorPath</key><string>{log}</string></dict></plist>\n')
+        installed = self.agents / f'{label}.plist'
+        installed.write_text(plist)
+        if applied:
+            applied_json = self.state / 'applied.json'
+            state = json.loads(applied_json.read_text()) if applied_json.exists() else {'version': 1}
+            state.setdefault('agents', {})[label] = {'path': str(installed), 'sha256': '', 'loaded': ''}
+            self.state.mkdir(parents=True, exist_ok=True)
+            applied_json.write_text(json.dumps(state))
+
+    def notice(self):
+        """What a new terminal says."""
+        return subprocess.run(['/bin/zsh', '-fc', f'source {ROOT}/features/dotfiles.sync/zshrc.zsh'],
+                              env=dict(self.env, DOTFILES_DIR=str(self.repo)), capture_output=True, text=True,
+                              timeout=20).stderr
+
+    def test_a_run_that_completes_records_when(self):
+        before = int(time.time())
+        p = self.run_sync()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        completed = self.record('sync-completed')
+        self.assertEqual(len(completed), 1)
+        self.assertGreaterEqual(int(completed[0]), before)
+        self.assertIsNone(self.record('sync-failed'))
+        self.assertEqual(self.notice(), '')
+
+    def test_what_apply_leaves_for_the_owner_does_not_fail_the_run(self):
+        self.apply_exits(1)
+        p = self.run_sync()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('WARN: dotfiles apply left problems only you can resolve', p.stdout)
+        self.assertIn('Sync complete', p.stdout)
+        self.assertIsNotNone(self.record('sync-completed'))
+        self.assertIsNone(self.record('sync-failed'))
+
+    def test_an_apply_that_fails_fails_the_run(self):
+        self.apply_exits(70)
+        p = self.run_sync()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        failed = self.record('sync-failed')
+        self.assertEqual(failed[1:], ['dotfiles apply failed (exit 70)', 'Sync completed with failures'])
+        self.assertIsNone(self.record('sync-completed'))
+
+    def test_a_fetch_that_fails_is_recorded_until_a_run_completes(self):
+        origin = self.git('remote', 'get-url', 'origin').strip()
+        self.unreachable_origin()
+        p = self.run_sync()
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        failed = self.record('sync-failed')
+        self.assertRegex(failed[0], r'^\d+$')
+        self.assertGreaterEqual(len(failed), 2, 'the time, then what failed')
+        self.assertTrue(all(line and not line.startswith('[') for line in failed[1:]), failed)
+        self.assertIn(failed[1], p.stdout)
+        self.assertIsNone(self.record('sync-completed'))
+        notice = self.notice()
+        self.assertIn(f'its first error: {failed[1]}', notice)
+        self.assertIn(f'see the rest in: {self.repo}/logs/sync.log', notice)
+
+        # The next run completes: the failure stays on record, and is no longer the news.
+        self.git('remote', 'set-url', 'origin', origin)
+        (self.state / 'sync-failed').write_text('\n'.join([str(int(failed[0]) - 60), *failed[1:]]) + '\n')
+        p = self.run_sync()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertGreater(int(self.record('sync-completed')[0]), int(self.record('sync-failed')[0]))
+        self.assertEqual(self.notice(), '')
+
+    def test_a_run_without_a_network_is_neither(self):
+        self.cli('curl', 'exit 7')
+        self.agent('com.example.ours', self.path / 'ours.log', applied=True)
+        (self.path / 'ours.log').write_text('line\n' * 400)
+        p = self.run_sync(SYNC_AGENT_LOG_MAX_BYTES='1000')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('No network connectivity', p.stdout)
+        self.assertIsNone(self.record('sync-completed'))
+        self.assertIsNone(self.record('sync-failed'))
+        self.assertEqual(self.engine_calls(), [])
+        self.assertLessEqual((self.path / 'ours.log').stat().st_size, 500, 'the logs are capped all the same')
+
+    def test_caps_the_logs_of_the_agents_apply_installed_in_place_from_a_line_boundary(self):
+        ours, theirs = self.path / 'ours.log', self.path / 'theirs.log'
+        lines = ''.join(f'line {n:04d}\n' for n in range(400))
+        for log in (ours, theirs):
+            log.write_text(lines)
+        self.agent('com.example.ours', ours, applied=True)
+        self.agent('com.example.theirs', theirs, applied=False)
+        inode = ours.stat().st_ino
+        p = self.run_sync(SYNC_AGENT_LOG_MAX_BYTES='1000')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        capped = ours.read_text()
+        self.assertEqual(ours.stat().st_ino, inode, 'launchd would go on writing to a moved file')
+        self.assertLessEqual(len(capped), 500)
+        self.assertTrue(capped.startswith('line ') and capped.endswith('line 0399\n'), capped[:20])
+        self.assertEqual(theirs.read_text(), lines)
+        self.assertIn(f'INFO: capped {ours} (3 KiB to 0 KiB)', p.stdout)
+
+    def test_an_apply_state_that_cannot_be_read_fails_the_run(self):
+        """Without the installed agents no log is capped, which nothing else would report."""
+        log = self.path / 'ours.log'
+        log.write_text('line\n' * 400)
+        self.agent('com.example.ours', log, applied=True)
+        (self.state / 'applied.json').write_text('{"agents": ')
+        p = self.run_sync(SYNC_AGENT_LOG_MAX_BYTES='1000')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn(f'ERROR: Cannot read the installed LaunchAgents from {self.state}/applied.json', p.stdout)
+        self.assertEqual(log.stat().st_size, 2000)
+        self.assertIn('Sync complete', p.stdout, 'the rest of the run goes on')
+        self.assertIn(f'Cannot read the installed LaunchAgents from {self.state}/applied.json', self.record('sync-failed')[1])
+
+    def test_the_log_size_must_be_whole_bytes(self):
+        for value in ('0', '-1', '1.5', '1m', ' '):
+            with self.subTest(value=value):
+                p = self.run_sync(SYNC_AGENT_LOG_MAX_BYTES=value)
+                self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                self.assertIn('SYNC_AGENT_LOG_MAX_BYTES must be a whole number of bytes, at least 1', p.stdout)
+                self.assertEqual(self.engine_calls(), [])
+
+    def test_a_failed_run_keeps_a_bounded_record_of_its_errors(self):
+        log = self.repo / 'logs/sync.log'
+        earlier = '[2026-01-01 00:00:00] ERROR: from the run before\n'
+        ours = ''.join(f'[2026-01-01 04:00:{n:02d}] ERROR: failure {n} ' + 'x' * 600 + '\n'
+                       f'[2026-01-01 04:00:{n:02d}] INFO: not an error\n' for n in range(30))
+        log.write_text(earlier + ours)
+        p = self.bash('record_run 1 "$1"', str(len(earlier)))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        failed = self.record('sync-failed')
+        self.assertEqual(len(failed), 21, 'the time and the first 20 errors')
+        self.assertEqual([line.split(' x')[0] for line in failed[1:]], [f'failure {n}' for n in range(20)])
+        self.assertTrue(all(len(line) == 500 for line in failed[1:]))
+        self.assertEqual(sorted(file.name for file in self.state.iterdir()), ['sync-failed'], 'no draft is left')
+
+
 class Checkouts(SignedRepo):
     """Repositories with an origin that another machine publishes to."""
 
@@ -2246,6 +2420,21 @@ esac''')
         again = self.sync()
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertNotIn('Applying again', again.stdout, 'a run that installs nothing applies once')
+
+    def test_a_sync_whose_apply_leaves_work_for_the_owner_completes(self):
+        """The owner reads the attention file; an alert on failed syncs is for syncs that failed."""
+        self.env['XDG_CONFIG_HOME'] = str(self.path / 'elsewhere')
+        p = self.sync()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('problem     XDG_CONFIG_HOME: it is', p.stdout)
+        self.assertIn('WARN: dotfiles apply left problems only you can resolve', p.stdout)
+        state = Path(self.env['HOME']) / '.local/state/dotfiles'
+        attention = (state / 'attention').read_text().splitlines()
+        self.assertEqual(len(attention), 1, attention)
+        self.assertTrue(attention[0].startswith('XDG_CONFIG_HOME: it is'), attention)
+        self.assertRegex((state / 'sync-completed').read_text(), r'^\d+\n$')
+        self.assertFalse((state / 'sync-failed').exists())
+        self.assertTrue((self.launchd / 'com.example.service').exists(), 'the rest of the run went on')
 
 
 class EngineBinary(Fixture):
@@ -6242,6 +6431,75 @@ class HostMetrics(Fixture):
         self.assertIn('smartctl_device_percentage_used{device="disk0"} 7', lines)
         self.assertIn('smartctl did not finish reading disk4 within 1s', p.stderr)
 
+    def dotfiles_state(self, agents=(), attention=(), completed=None, failed=None):
+        """What dotfiles apply and sync.sh left under the state directory."""
+        state = self.home / '.local/state/dotfiles'
+        state.mkdir(parents=True, exist_ok=True)
+        applied = {'version': 1, 'agents': {label: {'path': f'/Library/{label}.plist'} for label in agents}}
+        (state / 'applied.json').write_text(json.dumps(applied))
+        if attention:
+            (state / 'attention').write_text(''.join(item + '\n' for item in attention))
+        if completed is not None:
+            (state / 'sync-completed').write_text(f'{completed}\n')
+        if failed is not None:
+            (state / 'sync-failed').write_text(f'{failed}\nfetching origin failed\n')
+        return state
+
+    def dotfiles_samples(self):
+        return [line for line in self.textfile_lines('dotfiles.prom') if not line.startswith('#')]
+
+    def test_collect_reports_how_the_unattended_work_last_ended(self):
+        self.dotfiles_state(agents=('com.dotfiles.sync', 'com.example.refused', 'com.example.unloaded'),
+                            attention=('agents.claude.bash: missing; run `dotfiles apply --sudo`', 'a second item'),
+                            completed=1767225600, failed=1767240000)
+        self.loaded('com.dotfiles.sync', running=True)
+        self.loaded('com.example.refused')
+        # A job refused at its start, as one whose program macOS will not run is.
+        (self.launchd / 'com.example.refused.status').write_text('77\n')
+        # Loaded, and no agent of apply's: a label only its owner bounds.
+        self.loaded('com.other.vendor')
+        (self.launchd / 'com.other.vendor.status').write_text('1\n')
+        p = self.run_metrics('collect')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.dotfiles_samples(), [
+            'dotfiles_sync_last_completed_timestamp_seconds 1767225600',
+            'dotfiles_sync_last_failed_timestamp_seconds 1767240000',
+            'dotfiles_attention_items 2',
+            'dotfiles_launch_agent_last_exit_status{label="com.dotfiles.sync"} 0',
+            'dotfiles_launch_agent_last_exit_status{label="com.example.refused"} 77',
+        ])
+        lines = self.textfile_lines('dotfiles.prom')
+        for name in ('dotfiles_sync_last_completed_timestamp_seconds', 'dotfiles_sync_last_failed_timestamp_seconds',
+                     'dotfiles_attention_items', 'dotfiles_launch_agent_last_exit_status'):
+            self.assertEqual(sum(line.startswith(f'# TYPE {name} gauge') for line in lines), 1, name)
+            self.assertEqual(sum(line.startswith(f'# HELP {name} ') for line in lines), 1, name)
+
+    def test_a_machine_before_its_first_apply_and_sync_reports_zeros(self):
+        p = self.run_metrics('collect')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.dotfiles_samples(), ['dotfiles_sync_last_completed_timestamp_seconds 0',
+                                                   'dotfiles_sync_last_failed_timestamp_seconds 0',
+                                                   'dotfiles_attention_items 0'])
+
+    def test_an_apply_state_that_cannot_be_read_fails_collect_and_keeps_the_rest(self):
+        state = self.dotfiles_state(agents=('com.dotfiles.sync',), completed=1767225600)
+        (state / 'applied.json').write_text('{"agents": ')
+        self.loaded('com.dotfiles.sync')
+        p = self.run_metrics('collect')
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn(f'reading the installed LaunchAgents from {state}/applied.json failed', p.stderr)
+        self.assertEqual(self.dotfiles_samples(), ['dotfiles_sync_last_completed_timestamp_seconds 1767225600',
+                                                   'dotfiles_sync_last_failed_timestamp_seconds 0',
+                                                   'dotfiles_attention_items 0'])
+        self.assertTrue((self.textfile / 'thermal.prom').exists(), 'the other collectors still wrote')
+
+    def test_a_label_that_could_not_be_a_label_value_is_left_out(self):
+        self.dotfiles_state(agents=('com.example.fine', 'com.example."quoted"\nlabel'))
+        self.loaded('com.example.fine')
+        p = self.run_metrics('collect')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.dotfiles_samples()[3:], ['dotfiles_launch_agent_last_exit_status{label="com.example.fine"} 0'])
+
     def test_smart_waits_for_its_interval(self):
         apple, status = self.drive('apple-ssd-ap0512z')
         self.disks(('disk0', 1, apple, status))
@@ -7265,7 +7523,7 @@ class NightShift(Fixture):
 
 
 class DiskHygiene(Fixture):
-    """bin/disk-hygiene deletes what nobody has used for its window and caps agent logs."""
+    """bin/disk-hygiene deletes what nobody has used for its window."""
 
     OLD = time.time() - 30 * 86400
     SESSION = '0e351e5b-ab30-4b92-ba41-ef1112fdc582'
@@ -7276,9 +7534,7 @@ class DiskHygiene(Fixture):
         self.home = self.path / 'home'
         self.tmp = self.path / 'tmp'
         self.volumes = self.path / 'Volumes'
-        self.agents = self.home / 'Library/LaunchAgents'
-        self.apply_state = self.path / 'state/dotfiles/applied.json'
-        for d in (self.home / '.cache', self.tmp, self.volumes, self.agents):
+        for d in (self.home / '.cache', self.tmp, self.volumes):
             d.mkdir(parents=True)
         self.env.update(HOME=str(self.home), DISK_HYGIENE_TMP=str(self.tmp),
                         DISK_HYGIENE_VOLUMES=str(self.volumes), XDG_STATE_HOME=str(self.path / 'state'),
@@ -7516,37 +7772,6 @@ class DiskHygiene(Fixture):
         for entry in ('/etc/x', 'Library/../../up', 'Library/Caches/ok=a/b'):
             self.assertIn(f'DISK_HYGIENE_RELOCATE entry {entry}: want', p.stdout)
         self.assertFalse((drive / 'cache').exists())
-
-    def agent(self, label, log, applied):
-        """An installed LaunchAgent logging to LOG; APPLIED records it as dotfiles apply's."""
-        plist = (f'<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>'
-                 f'<key>Label</key><string>{label}</string>'
-                 f'<key>StandardOutPath</key><string>{log}</string>'
-                 f'<key>StandardErrorPath</key><string>{log}</string></dict></plist>\n')
-        installed = self.agents / f'{label}.plist'
-        installed.write_text(plist)
-        if applied:
-            state = json.loads(self.apply_state.read_text()) if self.apply_state.exists() else {'version': 1}
-            state.setdefault('agents', {})[label] = {'path': str(installed), 'sha256': '', 'loaded': ''}
-            self.apply_state.parent.mkdir(parents=True, exist_ok=True)
-            self.apply_state.write_text(json.dumps(state))
-
-    def test_caps_the_logs_of_the_agents_apply_installed_in_place_from_a_line_boundary(self):
-        ours, theirs = self.path / 'ours.log', self.path / 'theirs.log'
-        lines = ''.join(f'line {n:04d}\n' for n in range(400))
-        for log in (ours, theirs):
-            log.write_text(lines)
-        self.agent('com.example.ours', ours, applied=True)
-        self.agent('com.example.theirs', theirs, applied=False)
-        inode = ours.stat().st_ino
-        self.env['DISK_HYGIENE_LOG_MAX_BYTES'] = '1000'
-        p = self.run_hygiene()
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        capped = ours.read_text()
-        self.assertEqual(ours.stat().st_ino, inode, 'launchd would go on writing to a moved file')
-        self.assertLessEqual(len(capped), 500)
-        self.assertTrue(capped.startswith('line ') and capped.endswith('line 0399\n'), capped[:20])
-        self.assertEqual(theirs.read_text(), lines)
 
     def test_dry_run_changes_nothing(self):
         stale = self.tree(self.scratch(self.tmp, '-Users-me', self.SESSION), age=self.OLD)

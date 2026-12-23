@@ -18,6 +18,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib_sh/private-names.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/lib_sh/machine-setting.sh"
 # shellcheck source=lib_sh/run-caches.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib_sh/run-caches.sh"
+# shellcheck source=lib_sh/agent-logs.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib_sh/agent-logs.sh"
 
 DOTFILES_DIR=$(cd "${DOTFILES_DIR:-$HOME/.dotfiles}" && pwd -P)
 SYNC_DIR="${SYNC_DIR:-$HOME/.sync}"
@@ -35,6 +37,16 @@ SYNC_CONNECTIVITY_TIMEOUT="${SYNC_CONNECTIVITY_TIMEOUT:-15}"
 MACHINE_FILE="$HOME/.config/dotfiles/machine.toml"
 DOTFILES_BIN="${DOTFILES_BIN:-$HOME/.local/bin/dotfiles}"
 GENERATED_DIR="$HOME/.config/dotfiles/generated"
+# The engine's state: what apply installed, and beside it what a full sync
+# leaves for the terminal notice and the host's metrics (record_run).
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles"
+APPLY_STATE="$STATE_DIR/applied.json"
+# Past this size a LaunchAgent's stdout or stderr log is cut to its newest half
+# (cap_agent_logs).
+SYNC_AGENT_LOG_MAX_BYTES="${SYNC_AGENT_LOG_MAX_BYTES:-1048576}"
+# How many of a failed run's errors record_run keeps, and how much of each.
+SYNC_RECORDED_ERRORS=20
+SYNC_RECORDED_ERROR_BYTES=500
 # Claude Code comes from Anthropic's native installer, never Homebrew: the cask
 # trails the releases, and the native install in ~/.local/bin updates itself.
 CLAUDE_CODE_INSTALLER_URL="${CLAUDE_CODE_INSTALLER_URL:-https://claude.ai/install.sh}"
@@ -69,10 +81,16 @@ acquire_lock() {
     return "$status"
 }
 
+# check_connectivity's status when nothing answers. A run that stops there did
+# no work: main exits 0 for it and records neither a completed sync nor a
+# failed one, so a machine off the network shows as one whose last completed
+# sync grows old.
+SYNC_NO_NETWORK=69
+
 check_connectivity() {
     if ! curl -sfI -o /dev/null --connect-timeout 5 -m "$SYNC_CONNECTIVITY_TIMEOUT" "$SYNC_CONNECTIVITY_URL" 2>/dev/null; then
         log "WARN: No network connectivity ($SYNC_CONNECTIVITY_URL did not answer within ${SYNC_CONNECTIVITY_TIMEOUT}s), skipping sync"
-        return 1
+        return "$SYNC_NO_NETWORK"
     fi
 }
 
@@ -110,7 +128,7 @@ PACKAGES_INSTALLED=false
 # from trying sudo for anything the list missed.
 sync_brewfile() {
     if ! command -v brew >/dev/null; then
-        log "WARN: Homebrew is not installed"
+        log "ERROR: Homebrew is not installed"
         return 1
     fi
     local file result=0 unattended=false
@@ -613,7 +631,7 @@ sync_git_repo() (
     local repo_dir="$1" auto_resolve="${2:-false}" gate="${3:-}" deployed="${4:-false}"
     local branch changes untracked sha commits repo attempt incoming tip status=0
     cd "$repo_dir" || return
-    git rev-parse --git-dir >/dev/null 2>&1 || { log "WARN: Not a Git repository: $repo_dir"; return 1; }
+    git rev-parse --git-dir >/dev/null 2>&1 || { log "ERROR: Not a Git repository: $repo_dir"; return 1; }
     if [[ "$deployed" == true ]]; then
         on_default_branch || return
     fi
@@ -848,7 +866,9 @@ converge_features() {
 }
 
 # apply_features: converge this machine on its features. The engine's own
-# lock serializes it with a manual `dotfiles apply`.
+# lock serializes it with a manual `dotfiles apply`. What apply could not do
+# without the owner (exit 1) is not a failed sync: apply wrote each item to the
+# attention file, which every new terminal shows and bin/host-metrics counts.
 apply_features() {
     if [[ ! -f "$MACHINE_FILE" ]]; then
         log "ERROR: No machine manifest at $MACHINE_FILE; run: $DOTFILES_BIN init --profiles <names>"
@@ -859,9 +879,12 @@ apply_features() {
     run_logged "$DOTFILES_BIN" apply --repo "$DOTFILES_DIR" || status=$?
     case $status in
         0) return 0 ;;
-        1) log "WARN: dotfiles apply left problems to resolve; see above, or run: $DOTFILES_BIN doctor" ;;
-        *) log "ERROR: dotfiles apply failed (exit $status)" ;;
+        1)
+            log "WARN: dotfiles apply left problems only you can resolve; see above, or run: $DOTFILES_BIN doctor"
+            return 0
+            ;;
     esac
+    log "ERROR: dotfiles apply failed (exit $status)"
     return 1
 }
 
@@ -934,7 +957,7 @@ run_mode() {
     case "${1:-sync}" in
         check) log "INFO: Sync lock is available" ;;
         sync|all)
-            check_connectivity || return 0
+            check_connectivity || return "$SYNC_NO_NETWORK"
             # Apply right after the merges: a pull that moves tracked files
             # leaves links to their old paths until it runs, and apply reads
             # the overlays too. The telemetry collector converges on the files
@@ -959,31 +982,86 @@ run_mode() {
             sync_auxiliary_repos || status=1
             if [[ $status -eq 0 ]]; then log "INFO: Sync complete"; else log "ERROR: Sync completed with failures"; fi
             ;;
-        dotfiles) check_connectivity || return 0; sync_dotfiles || status=$? ;;
-        overlays) check_connectivity || return 0; sync_overlays || status=$?; report_held_overlays || status=1 ;;
-        repos) check_connectivity || return 0; sync_auxiliary_repos || status=$? ;;
+        dotfiles) check_connectivity || return "$SYNC_NO_NETWORK"; sync_dotfiles || status=$? ;;
+        overlays) check_connectivity || return "$SYNC_NO_NETWORK"; sync_overlays || status=$?; report_held_overlays || status=1 ;;
+        repos) check_connectivity || return "$SYNC_NO_NETWORK"; sync_auxiliary_repos || status=$? ;;
         build) build_engine || status=$? ;;
         apply) apply_features || status=$? ;;
         github-mcp) sync_github_mcp || status=$? ;;
         otel-agent) sync_otel_agent || status=$? ;;
         brewfile) sync_brewfile || status=$? ;;
         mise) sync_mise_tools || status=$? ;;
-        claude-code) check_connectivity || return 0; sync_claude_code || status=$? ;;
+        claude-code) check_connectivity || return "$SYNC_NO_NETWORK"; sync_claude_code || status=$? ;;
         *) printf 'Usage: %s {sync|dotfiles|overlays|repos|build|apply|otel-agent|github-mcp|brewfile|mise|claude-code|all|check}\n' "$0"; return 1 ;;
     esac
     return "$status"
 }
 
-main() {
-    mkdir -p "$LOG_DIR"
-    local status=0 name
-    for name in SYNC_RUN_TIMEOUT SYNC_AGENT_CLI_TIMEOUT SYNC_BUILD_TIMEOUT CLAUDE_CODE_INSTALL_TIMEOUT; do
-        require_seconds "$name" || return 1
-    done
-    acquire_lock || status=$?
-    [[ $status -ne 75 ]] || return 0
-    [[ $status -eq 0 ]] || return "$status"
-    rotate_log "$LOG_FILE"
+# cap_agent_logs: cut the stdout and stderr log of each LaunchAgent apply
+# installed to its newest half once it is over SYNC_AGENT_LOG_MAX_BYTES
+# (lib_sh/agent-logs.sh). launchd appends to them for as long as a job is
+# loaded and nothing else trims them. The cap needs neither the network nor
+# another job, so a full run does it before anything that can fail.
+cap_agent_logs() {
+    local logs file line status=0
+    if ! logs=$(agent_logs "$APPLY_STATE"); then
+        log "ERROR: Cannot read the installed LaunchAgents from $APPLY_STATE (jq), so their logs are not capped; \`$DOTFILES_BIN apply\` writes the file again"
+        return 1
+    fi
+    while IFS= read -r file; do
+        [[ -n "$file" ]] || continue
+        if line=$(cap_log "$file" "$SYNC_AGENT_LOG_MAX_BYTES"); then
+            [[ -z "$line" ]] || log "INFO: $line"
+        else
+            log "ERROR: Cannot cap the LaunchAgent log $file"
+            status=1
+        fi
+    done <<< "$logs"
+    return "$status"
+}
+
+# log_bytes: the size of the log, which tells a run's own lines from the ones
+# before it.
+log_bytes() {
+    local bytes=0
+    if [[ -f "$LOG_FILE" ]]; then
+        bytes=$(wc -c < "$LOG_FILE") || return
+    fi
+    printf '%d\n' "$bytes"
+}
+
+# record_run STATUS LOG_START: leave a full sync's end where a new terminal
+# (features/dotfiles.sync/zshrc.zsh) and the host's metrics (bin/host-metrics)
+# read it. A run that completed writes its time, in seconds since the epoch, to
+# sync-completed. One that failed writes its time to sync-failed, then the
+# errors it logged after the log's byte LOG_START. Each file is replaced whole
+# and holds at most 1 + SYNC_RECORDED_ERRORS lines, so neither grows.
+record_run() {
+    local status=$1 log_start=$2 file="$STATE_DIR/sync-completed" tmp
+    [[ $status -eq 0 ]] || file="$STATE_DIR/sync-failed"
+    if ! mkdir -p "$STATE_DIR" || ! tmp=$(mktemp "$file.XXXXXX"); then
+        log "ERROR: Cannot record this run in $file"
+        return 1
+    fi
+    {
+        date +%s
+        if [[ $status -ne 0 ]]; then
+            # awk reads to the end: stopping at the last line it keeps would
+            # end tail with a signal.
+            tail -c "+$((log_start + 1))" "$LOG_FILE" | awk -v keep="$SYNC_RECORDED_ERRORS" -v width="$SYNC_RECORDED_ERROR_BYTES" '
+                sub(/^\[[^]]*\] ERROR: /, "") && kept < keep { print substr($0, 1, width); kept++ }'
+        fi
+    } > "$tmp"
+    if ! mv -f "$tmp" "$file"; then
+        rm -f "$tmp"
+        log "ERROR: Cannot record this run in $file"
+        return 1
+    fi
+}
+
+# run_under_lock MODE: the work of a run that holds the sync lock.
+run_under_lock() {
+    local status=0
     # Go, mise and uv cache in a directory of this run's own, never on an
     # external drive launchd's jobs cannot read (lib_sh/run-caches.sh).
     if ! run_caches_open "$LOG_DIR"; then
@@ -996,6 +1074,40 @@ main() {
     supervise_with_deadline "$SYNC_RUN_TIMEOUT" without_sync_lock closing_run_caches run_mode "$@" || status=$?
     if [[ $status -eq 124 ]]; then
         log "ERROR: the run did not finish within ${SYNC_RUN_TIMEOUT}s and was stopped with everything it started; the next sync starts over"
+    fi
+    return "$status"
+}
+
+main() {
+    mkdir -p "$LOG_DIR"
+    local status=0 ran=0 name full=false log_start
+    for name in SYNC_RUN_TIMEOUT SYNC_AGENT_CLI_TIMEOUT SYNC_BUILD_TIMEOUT CLAUDE_CODE_INSTALL_TIMEOUT; do
+        require_seconds "$name" || return 1
+    done
+    if [[ ! $SYNC_AGENT_LOG_MAX_BYTES =~ ^[1-9][0-9]*$ ]]; then
+        log "ERROR: SYNC_AGENT_LOG_MAX_BYTES must be a whole number of bytes, at least 1, not '$SYNC_AGENT_LOG_MAX_BYTES'"
+        return 1
+    fi
+    acquire_lock || status=$?
+    [[ $status -ne 75 ]] || return 0
+    [[ $status -eq 0 ]] || return "$status"
+    rotate_log "$LOG_FILE"
+    case "${1:-sync}" in
+        sync|all) full=true ;;
+    esac
+    if [[ $full == true ]]; then
+        log_start=$(log_bytes) || return 1
+        cap_agent_logs || status=1
+    fi
+    run_under_lock "$@" || ran=$?
+    if [[ $ran -eq $SYNC_NO_NETWORK ]]; then
+        # Nothing ran, so there is no sync to record unless the cap failed.
+        [[ $status -ne 0 ]] || return 0
+    elif [[ $ran -ne 0 ]]; then
+        status=$ran
+    fi
+    if [[ $full == true ]]; then
+        record_run "$status" "$log_start" || status=1
     fi
     return "$status"
 }
