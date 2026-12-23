@@ -2380,10 +2380,10 @@ else:
         self.assertEqual(doctor.returncode, 0, doctor.stdout + doctor.stderr)
         self.assertIn('app-setting muxy:terminal.font_size = 13.0, from machine (tool.muxy shares 16.0)\n', doctor.stdout)
         status = self.dotfiles('status')
-        self.assertRegex(status.stdout, r'muxy:terminal\.font_size +13\.0 +machine \(tool\.muxy shares 14\.0\)')
+        self.assertRegex(status.stdout, r'muxy:terminal\.font_size +13\.0 +machine \(tool\.muxy shares 16\.0\)')
         rows = {r['id']: r for r in json.loads(self.dotfiles('status', '--json').stdout)['prefs']}
         self.assertEqual(rows['muxy:terminal.font_size'], {'id': 'muxy:terminal.font_size', 'value': 13.0,
-                                                           'set_by': 'machine', 'feature': 'tool.muxy', 'shared': 14.0})
+                                                           'set_by': 'machine', 'feature': 'tool.muxy', 'shared': 16.0})
         self.assertEqual(rows['muxy:appearance.dark_theme']['set_by'], 'tool.muxy')
 
         machine.write_text(manifest + '\n[prefs]\n"muxy:terminal.font_size" = 12.0\n')
@@ -2395,7 +2395,7 @@ else:
         machine.write_text(manifest)
         p = self.dotfiles('apply')
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertEqual(json.loads(self.muxy_settings.read_text())['terminal.font_size'], 14.0, 'back to the shared value')
+        self.assertEqual(json.loads(self.muxy_settings.read_text())['terminal.font_size'], 16.0, 'back to the shared value')
 
         machine.write_text(manifest + '\n[prefs]\n"muxy:terminal.font_siz" = 13.0\n')
         p = self.dotfiles('check')
