@@ -23,4 +23,4 @@ when_exists = ["/opt/homebrew/bin/gitstead", "~/.local/bin/gate-lock", "~/.local
 type = "bool"
 default = true
 env = "DOTFILES_GITSTEAD_ROUTE_AGENTS"
-doc = "claudemore, claudemax, gptmore and gptmax started in a gitstead workspace's folder or replica run through gitstead ws run, in a replica of their own under its lease. False starts them where they are"
+doc = "claudemore, claudemax, gptmore and gptmax started in a gitstead workspace's folder or replica run through gitstead ws run, in a replica of their own under its lease, and so does claude --resume ID, in the replica the session was started in. False starts them where they are"

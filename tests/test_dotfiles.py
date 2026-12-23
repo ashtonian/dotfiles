@@ -2371,19 +2371,19 @@ else:
 
         check = self.dotfiles('check')
         self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
-        self.assertIn('app setting: muxy:terminal.font_size = 13.0, from machine (tool.muxy shares 14.0)\n', check.stdout)
+        self.assertIn('app setting: muxy:terminal.font_size = 13.0, from machine (tool.muxy shares 16.0)\n', check.stdout)
         self.assertIn('app setting: muxy:appearance.dark_theme = "Dracula", from tool.muxy\n', check.stdout)
         p = self.dotfiles('apply')
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(json.loads(self.muxy_settings.read_text())['terminal.font_size'], 13.0)
         doctor = self.dotfiles('doctor')
         self.assertEqual(doctor.returncode, 0, doctor.stdout + doctor.stderr)
-        self.assertIn('app-setting muxy:terminal.font_size = 13.0, from machine (tool.muxy shares 14.0)\n', doctor.stdout)
+        self.assertIn('app-setting muxy:terminal.font_size = 13.0, from machine (tool.muxy shares 16.0)\n', doctor.stdout)
         status = self.dotfiles('status')
-        self.assertRegex(status.stdout, r'muxy:terminal\.font_size +13\.0 +machine \(tool\.muxy shares 14\.0\)')
+        self.assertRegex(status.stdout, r'muxy:terminal\.font_size +13\.0 +machine \(tool\.muxy shares 16\.0\)')
         rows = {r['id']: r for r in json.loads(self.dotfiles('status', '--json').stdout)['prefs']}
         self.assertEqual(rows['muxy:terminal.font_size'], {'id': 'muxy:terminal.font_size', 'value': 13.0,
-                                                           'set_by': 'machine', 'feature': 'tool.muxy', 'shared': 14.0})
+                                                           'set_by': 'machine', 'feature': 'tool.muxy', 'shared': 16.0})
         self.assertEqual(rows['muxy:appearance.dark_theme']['set_by'], 'tool.muxy')
 
         machine.write_text(manifest + '\n[prefs]\n"muxy:terminal.font_size" = 12.0\n')
@@ -2395,7 +2395,7 @@ else:
         machine.write_text(manifest)
         p = self.dotfiles('apply')
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertEqual(json.loads(self.muxy_settings.read_text())['terminal.font_size'], 14.0, 'back to the shared value')
+        self.assertEqual(json.loads(self.muxy_settings.read_text())['terminal.font_size'], 16.0, 'back to the shared value')
 
         machine.write_text(manifest + '\n[prefs]\n"muxy:terminal.font_siz" = 13.0\n')
         p = self.dotfiles('check')
@@ -4137,7 +4137,7 @@ class GitsteadRouting(Fixture):
         self.cli('codex', f'printf "%s\\n" "$@" > {self.out}/codex')
         # Each call's arguments, one a line, then a line of its own to end it.
         self.cli('gitstead', f'printf "%s\\n" "$@" @@ >> {self.out}/gitstead\n'
-                             '[ "$1 $2" = "ws where" ] && exit "${WHERE_EXIT:-0}"\nexit 0')
+                             '[ "$1 $2" = "ws where" ] && { echo "${WHERE_OUT-}"; exit "${WHERE_EXIT:-0}"; }\nexit 0')
         self.env.update(HOME=str(self.path))
         for name in ('GITSTEAD_RUN', 'GITSTEAD_WORKSPACE', 'GITSTEAD_AGENT', 'DOTFILES_GITSTEAD_ROUTE_AGENTS',
                      'CODEX_HOME'):
@@ -4171,6 +4171,41 @@ class GitsteadRouting(Fixture):
         self.assertIsNone(self.started('claude'), 'ws run starts the launcher in the replica, not here')
         calls = self.launch('claudemax')
         self.assertEqual(calls[-1], ['ws', 'run', '--no-shell', '--command', 'claudemax'])
+
+    SESSION = '00000000-1111-2222-3333-444444444444'
+
+    def transcript(self, started, *cwds):
+        project = self.path / '.claude/projects' / re.sub('[^A-Za-z0-9]', '-', started)
+        project.mkdir(parents=True)
+        lines = [json.dumps({'type': 'user', 'cwd': cwd}, separators=(',', ':')) for cwd in cwds]
+        (project / f'{self.SESSION}.jsonl').write_text('\n'.join(lines) + '\n')
+        self.env.pop('CLAUDE_CONFIG_DIR', None)
+
+    def test_a_resumed_session_goes_back_to_its_replica(self):
+        # Resumed once in the workspace's folder already, and working below its replica.
+        self.transcript('/w/app/agent-6', '/w/app', '/w/app/agent-6/pkg', '/w/app/agent-60', '/w/app')
+        for launcher in ('claude', 'claudemore'):
+            for flags in (['--resume', self.SESSION], ['-r', self.SESSION], [f'--resume={self.SESSION}']):
+                with self.subTest(launcher=launcher, flags=flags):
+                    (self.out / 'gitstead').unlink(missing_ok=True)
+                    calls = self.launch(launcher, *flags, WHERE_OUT='app agent-6')
+                    self.assertEqual(calls[-2], ['ws', 'where', '/w/app/agent-6'])
+                    self.assertEqual(calls[-1], ['ws', 'run', 'app', 'agent-6', '--no-shell', '--command',
+                                                 ' '.join([launcher, *flags])])
+                    self.assertIsNone(self.started('claude'))
+
+    def test_a_resumed_session_without_a_replica_claims_one(self):
+        self.transcript('/w/app', '/w/app')
+        calls = self.launch('claude', '--resume', self.SESSION, WHERE_OUT='app')
+        self.assertEqual(calls[-1][:3], ['ws', 'run', '--no-shell'], "the workspace's own folder is no replica")
+
+    def test_plain_claude_otherwise_starts_here(self):
+        for args in ([], ['--resume'], ['--version'], ['-p', '--resume', self.SESSION], ['--', '--resume', self.SESSION]):
+            with self.subTest(args=args):
+                self.assertEqual(self.launch('claude', *args), [])
+                self.assertEqual([a for a in self.started('claude') if a], args)
+        self.assertEqual(self.launch('claude', '--resume', self.SESSION, GITSTEAD_RUN='4242'), [],
+                         "a run's agent command starts where it is")
 
     def test_codex_launches_route_the_same_way(self):
         calls = self.launch('gptmore', 'resume', '--last')

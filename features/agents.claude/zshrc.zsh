@@ -40,6 +40,56 @@ _claude_scratch_dir() {
   REPLY=$scratch
 }
 
+# _claude_resumed_id ARGS...: set REPLY to the session ID that ARGS resume.
+# False when they resume none by ID: no --resume, its picker, or a name.
+_claude_resumed_id() {
+  REPLY=
+  while (( $# )); do
+    case $1 in
+      --) return 1 ;;
+      --resume=*) REPLY=${1#--resume=} ;;
+      --resume|-r) REPLY=${2-} ;;
+    esac
+    [[ -z $REPLY ]] || break
+    shift
+  done
+  [[ $REPLY =~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' ]]
+}
+
+# _claude_session_dir ID: set REPLY to the folder session ID was started in.
+# Claude Code keeps the transcript in a folder named for that path with every
+# character but letters and digits turned into "-", so the path itself comes
+# from a cwd the transcript records at or below it.
+_claude_session_dir() {
+  REPLY=
+  local -a transcripts=(${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/*/$1.jsonl(N))
+  (( $#transcripts )) || return 1
+  local project=${transcripts[1]:h:t} cwd dir
+  while IFS= read -r cwd; do
+    cwd=${${cwd#'"cwd":"'}%'"'}
+    dir=${cwd[1,$#project]}
+    if [[ ${dir//[^A-Za-z0-9]/-} == $project && ( $cwd == $dir || $cwd == $dir/* ) ]]; then
+      REPLY=$dir
+      return 0
+    fi
+  done < <(command grep -oE '"cwd":"[^"]*"' "$transcripts[1]" 2>/dev/null | command uniq)
+  return 1
+}
+
+# claude --resume ID is the line Claude Code prints when a session ends. Typed
+# in a gitstead workspace it goes through `gitstead ws run` too: it would
+# otherwise run in the workspace's folder, without the session's replica.
+# Everything else, a headless run included, is claude as it is.
+claude() {
+  local REPLY
+  if (( ! ${@[(I)-p|--print]} )) && _claude_resumed_id "$@" &&
+      (( $+functions[_gitstead_route_here] )) && _gitstead_route_here; then
+    _gitstead_run claude "$@"
+    return
+  fi
+  command claude "$@"
+}
+
 # _claude_named_session LAUNCHER MODEL ARGS...: claude under a session name of
 # its own. In a gitstead workspace it starts through `gitstead ws run` as
 # LAUNCHER ARGS instead (tool.gitstead), which gives it a replica.
