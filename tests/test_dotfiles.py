@@ -4645,21 +4645,33 @@ assert.deepEqual((await provider(custom)).options, custom)
 
 
 class OpencodeServer(Fixture):
-    def run_server(self, **overrides):
-        home = self.path / 'home'
-        password = home / '.local/share/opencode/homelab/server-password'
-        password.parent.mkdir(parents=True, exist_ok=True)
-        password.write_text('fixture')
+    """bin/opencode-server, run beside a stub stable-exec that prints its
+    arguments and the password it was given."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.path / 'home'
+        self.password = self.home / '.local/share/opencode/homelab/server-password'
+        self.password.parent.mkdir(parents=True)
+        self.password.write_text('fixture\n')
+        self.password.chmod(0o600)
         bin_dir = self.path / 'server-bin'
-        bin_dir.mkdir(exist_ok=True)
+        bin_dir.mkdir()
         shutil.copy(ROOT / 'bin/opencode-server', bin_dir)
-        (bin_dir / 'stable-exec').write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        (bin_dir / 'stable-exec').write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$@"\nprintf "password=[%s]\\n" "$OPENCODE_SERVER_PASSWORD"\n')
         (bin_dir / 'stable-exec').chmod(0o755)
-        env = dict(self.env, HOME=str(home))
+        self.server = bin_dir / 'opencode-server'
+
+    def start(self, **overrides):
+        env = dict(self.env, HOME=str(self.home))
         env.pop('OPENCODE_HOSTNAME', None)
         env.update(overrides)
-        p = subprocess.run(['/bin/zsh', '-f', str(bin_dir / 'opencode-server')], cwd=self.path, env=env,
-                           capture_output=True, text=True, timeout=20)
+        return subprocess.run(['/bin/zsh', '-f', str(self.server)], cwd=self.path, env=env,
+                              capture_output=True, text=True, timeout=20)
+
+    def run_server(self, **overrides):
+        p = self.start(**overrides)
         self.assertEqual(p.returncode, 0, p.stderr)
         args = p.stdout.split()
         return args[args.index('--hostname') + 1]
@@ -4667,6 +4679,48 @@ class OpencodeServer(Fixture):
     def test_listens_on_loopback_unless_told_otherwise(self):
         self.assertEqual(self.run_server(), '127.0.0.1')
         self.assertEqual(self.run_server(OPENCODE_HOSTNAME='192.0.2.10'), '192.0.2.10')
+
+    def test_starts_with_the_password_its_owner_alone_can_read(self):
+        self.password.write_text('s3cret words\n\n')
+        p = self.start(OPENCODE_SERVER_PASSWORD='inherited')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('password=[s3cret words]\n', p.stdout, 'the file\'s value, without its trailing newlines')
+        self.password.chmod(0o400)
+        self.assertEqual(self.start().returncode, 0)
+
+    def test_does_not_start_without_a_password_only_its_owner_reads(self):
+        """OpenCode given an empty password serves without authentication."""
+        def missing():
+            self.password.unlink()
+
+        def unreadable():
+            self.password.chmod(0o000)
+
+        cases = (('a missing file', missing, 'is missing'),
+                 ('an unreadable file', unreadable, 'cannot be read'),
+                 ('an empty file', lambda: self.password.write_text(''), 'holds no password'),
+                 ('a file of newlines', lambda: self.password.write_text('\n\n'), 'holds no password'),
+                 ('a file of blanks', lambda: self.password.write_text(' \t\n'), 'holds no password'),
+                 ('a file its group reads', lambda: self.password.chmod(0o640),
+                  f'is open to group or others (mode 640); run: chmod 600 {self.password}'),
+                 ('a file others read', lambda: self.password.chmod(0o644),
+                  f'is open to group or others (mode 644); run: chmod 600 {self.password}'),
+                 ('a directory', lambda: (self.password.unlink(), self.password.mkdir()), 'is missing'))
+        for name, arrange, reason in cases:
+            with self.subTest(name):
+                # A new file each time: the one before may be unreadable or a directory.
+                if self.password.is_dir():
+                    self.password.rmdir()
+                self.password.unlink(missing_ok=True)
+                self.password.write_text('fixture\n')
+                self.password.chmod(0o600)
+                arrange()
+                if name == 'an unreadable file' and os.access(self.password, os.R_OK):
+                    self.skipTest('this user reads every file')
+                p = self.start()
+                self.assertEqual((p.returncode, p.stdout), (78, ''), p.stderr)
+                self.assertEqual(p.stderr, f'opencode-server: not starting: {self.password} {reason}; '
+                                 'see features/agents.opencode/README.md\n')
 
 
 MOCK_GIT = r'''

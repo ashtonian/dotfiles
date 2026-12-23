@@ -13,15 +13,39 @@
 # The server speaks plain HTTP, so any other address sends that password in the
 # clear; set OPENCODE_HOSTNAME only for a network you trust.
 #
+# OpenCode serves without authentication when it is given no password, so this
+# starts it only with one: the file has to be readable by its owner alone and
+# hold more than whitespace.
+#
 # ONE-TIME SETUP: see features/agents.opencode/README.md.
+#
+# EXIT STATUS: stable-exec's, which is opencode's; 78 the password file is
+# missing, readable by group or others, unreadable or empty.
 set -euo pipefail
 
 password_file=$HOME/.local/share/opencode/homelab/server-password
-if [[ ! -s $password_file ]]; then
-	print -u2 "opencode-server: $password_file is missing; see features/agents.opencode/README.md"
-	exit 78 # EX_CONFIG
+
+# refuse <reason>: say why the server does not start, and exit 78 (EX_CONFIG).
+refuse() {
+	print -u2 "opencode-server: not starting: $1; see features/agents.opencode/README.md"
+	exit 78
+}
+
+[[ -f $password_file ]] || refuse "$password_file is missing"
+zmodload -F zsh/stat b:zstat
+typeset -A file
+zstat -H file -- $password_file || refuse "$password_file cannot be examined"
+if (( file[mode] & 8#077 )); then
+	printf -v mode '%o' $(( file[mode] & 8#777 ))
+	refuse "$password_file is open to group or others (mode $mode); run: chmod 600 $password_file"
 fi
-export OPENCODE_SERVER_PASSWORD=$(<$password_file)
+# The shell's own complaint adds nothing to the reason given here.
+if ! { password=$(<$password_file) } 2>/dev/null; then
+	refuse "$password_file cannot be read"
+fi
+# $(<file) drops the trailing newlines.
+[[ -n ${password//[[:space:]]/} ]] || refuse "$password_file holds no password"
+export OPENCODE_SERVER_PASSWORD=$password
 
 exec ${0:A:h}/stable-exec opencode serve \
 	--hostname ${OPENCODE_HOSTNAME:-127.0.0.1} \
