@@ -478,6 +478,41 @@ env = "TOOL_CACHE"
 	assert.Contains(t, string(env), `[ -n "${TOOL_CACHE:-}" ] || TOOL_CACHE="$HOME"/'Library/Caches/tool'; export TOOL_CACHE # paths.cache`)
 }
 
+func TestAnOutputNoLongerGeneratedIsRemovedOnlyAsDotfilesWroteIt(t *testing.T) {
+	m := newMachine(t)
+	m.run(false)
+	// What an earlier build generated and recorded, and this plan does not.
+	recorded := func(name string) string {
+		path := filepath.Join(m.generated, name)
+		m.state.Generated[path] = hash([]byte("as written\n"))
+		return path
+	}
+	untouched, edited, missing, unreadable := recorded("untouched.sh"), recorded("edited.sh"), recorded("missing.sh"), recorded("unreadable.sh")
+	require.NoError(t, os.WriteFile(untouched, []byte("as written\n"), 0o644))
+	require.NoError(t, os.WriteFile(edited, []byte("changed by hand\n"), 0o644))
+	require.NoError(t, os.Mkdir(unreadable, 0o755), "a directory cannot be read as a file")
+
+	report := m.run(false)
+	assert.Equal(t, map[string]int{"remove": 1}, kinds(report))
+	assert.NoFileExists(t, untouched)
+	assert.Equal(t, []string{"no longer generated, but edited since dotfiles wrote it, so it was left in place"}, problemsOf(report, edited))
+	assert.FileExists(t, edited)
+	require.Len(t, problemsOf(report, unreadable), 1)
+	assert.Contains(t, problemsOf(report, unreadable)[0], "no longer generated, and it could not be read, so it was left in place: ")
+	assert.Empty(t, problemsOf(report, missing), "a file that is gone needs nothing")
+	for _, path := range []string{untouched, edited, missing} {
+		assert.NotContains(t, m.state.Generated, path)
+	}
+	assert.Contains(t, m.state.Generated, unreadable, "kept, so a later run tries again")
+
+	require.NoError(t, os.Remove(unreadable))
+	require.NoError(t, os.WriteFile(unreadable, []byte("as written\n"), 0o644))
+	again := m.run(false)
+	assert.Empty(t, again.Problems)
+	assert.Equal(t, map[string]int{"remove": 1}, kinds(again))
+	assert.NoFileExists(t, unreadable)
+}
+
 func TestAGeneratedOutputLinkedIntoTheHome(t *testing.T) {
 	m := newMachine(t)
 	m.write("features/tool/feature.toml", `id = "tool"

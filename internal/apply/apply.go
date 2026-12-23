@@ -1086,8 +1086,18 @@ func (r *runner) teardown(ctx context.Context) error {
 			continue
 		}
 		content, err := os.ReadFile(path)
-		failed := err != nil || hash(content) != r.prev.Generated[path]
-		if failed {
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			// Still recorded, so a later run removes it once it can be read.
+			r.next.Generated[path] = r.prev.Generated[path]
+			r.problem(path, fmt.Sprintf("no longer generated, and it could not be read, so it was left in place: %v", err))
+			continue
+		}
+		got := hash(content)
+		if got != r.prev.Generated[path] {
+			r.problem(path, "no longer generated, but edited since dotfiles wrote it, so it was left in place")
 			continue
 		}
 		r.act("remove", path, "")

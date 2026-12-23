@@ -40,9 +40,11 @@ var (
 	// Package names end up inside generated Ruby (the Brewfile), so only the
 	// characters real formula, cask, tap and flatpak names use are allowed.
 	packagePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9@._+/-]*$`)
-	envPattern     = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
-	settingPattern = regexp.MustCompile(`^[a-z0-9_]+(?:\.[a-z0-9_]+)*$`)
-	keywordPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
+	// rubyInterpolation matches what Ruby expands inside a double-quoted string.
+	rubyInterpolation = regexp.MustCompile(`#[{$@]`)
+	envPattern        = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
+	settingPattern    = regexp.MustCompile(`^[a-z0-9_]+(?:\.[a-z0-9_]+)*$`)
+	keywordPattern    = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
 
 	// ErrInvalid wraps every validation failure, so callers can tell a bad
 	// manifest from an I/O error.
@@ -216,6 +218,25 @@ func (a LaunchAgent) Label() string {
 type MasApp struct {
 	Name string `toml:"name"`
 	ID   int64  `toml:"id"`
+}
+
+// checkMasApp keeps an App Store entry to a name the Brewfile holds as a
+// plain string: the Brewfile is Ruby, and writes the name in double quotes.
+func checkMasApp(app MasApp) error {
+	if app.Name == "" || app.ID <= 0 {
+		err := errors.New("mas entries need a name and a positive id")
+		return err
+	}
+	if strings.ContainsAny(app.Name, "\"\\\n") {
+		err := fmt.Errorf("mas name %q cannot hold a quote, a backslash or a line break", app.Name)
+		return err
+	}
+	expanded := rubyInterpolation.FindString(app.Name)
+	if expanded != "" {
+		err := fmt.Errorf("mas name %q holds %s, which the Brewfile would run as Ruby", app.Name, expanded)
+		return err
+	}
+	return nil
 }
 
 // Stub is a local file that tools may append to, created with one line that
@@ -692,8 +713,8 @@ func validateFeature(f *Feature, dirName string) error {
 		}
 	}
 	for _, app := range f.Provides.Mas {
-		if app.Name == "" || app.ID <= 0 || strings.ContainsAny(app.Name, "\"\\\n") {
-			err = fmt.Errorf("mas entries need a plain name and a positive id")
+		err = checkMasApp(app)
+		if err != nil {
 			return err
 		}
 	}
