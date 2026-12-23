@@ -35,11 +35,13 @@ func (r *runner) pref(p plan.Pref) error {
 	id := p.ID()
 	store, ok := r.env.Prefs[p.Store]
 	if !ok {
-		return fmt.Errorf("apply: no store for %s", id)
+		err := fmt.Errorf("apply: no store for %s", id)
+		return err
 	}
 	want, err := prefs.EncodeJSON(p.Value)
 	if err != nil {
-		return fmt.Errorf("apply: %s: %w", id, err)
+		err = fmt.Errorf("apply: %s: %w", id, err)
+		return err
 	}
 	prev, hadPrev := r.prev.Prefs[id]
 	keepPrevious := func() {
@@ -52,7 +54,8 @@ func (r *runner) pref(p plan.Pref) error {
 
 	live, present, err := store.Get(r.ctx, p.Key)
 	if err != nil {
-		if ctxErr := r.ctx.Err(); ctxErr != nil {
+		ctxErr := r.ctx.Err()
+		if ctxErr != nil {
 			return ctxErr
 		}
 		r.problem(id, "reading it: "+err.Error())
@@ -61,16 +64,20 @@ func (r *runner) pref(p plan.Pref) error {
 	}
 	record := PrefRecord{Want: want, Previous: prev.Previous, HadPrevious: prev.HadPrevious}
 	if !hadPrev && present {
-		if record.Previous, err = prefs.EncodeJSON(live); err != nil {
-			return fmt.Errorf("apply: %s: %w", id, err)
+		record.Previous, err = prefs.EncodeJSON(live)
+		if err != nil {
+			err = fmt.Errorf("apply: %s: %w", id, err)
+			return err
 		}
 		record.HadPrevious = true
 	}
 
 	switch {
 	case present && prefs.Equal(live, p.Value):
-		if record.Value, err = prefs.EncodeJSON(live); err != nil {
-			return fmt.Errorf("apply: %s: %w", id, err)
+		record.Value, err = prefs.EncodeJSON(live)
+		if err != nil {
+			err = fmt.Errorf("apply: %s: %w", id, err)
+			return err
 		}
 		r.next.Prefs[id] = record
 		return nil
@@ -105,11 +112,14 @@ func (r *runner) pref(p plan.Pref) error {
 	pending := record
 	pending.Want, pending.Value, pending.Pending = prev.Want, prev.Value, true
 	r.next.Prefs[id] = pending
-	if err := r.checkpoint(); err != nil {
+	err = r.checkpoint()
+	if err != nil {
 		return err
 	}
-	if err := store.Set(r.ctx, p.Key, p.Value); err != nil {
-		if ctxErr := r.ctx.Err(); ctxErr != nil {
+	err = store.Set(r.ctx, p.Key, p.Value)
+	if err != nil {
+		ctxErr := r.ctx.Err()
+		if ctxErr != nil {
 			return ctxErr
 		}
 		if !errors.Is(err, prefs.ErrNotApplied) {
@@ -123,7 +133,8 @@ func (r *runner) pref(p plan.Pref) error {
 	}
 	stored, has, err := store.Get(r.ctx, p.Key)
 	if err != nil {
-		if ctxErr := r.ctx.Err(); ctxErr != nil {
+		ctxErr := r.ctx.Err()
+		if ctxErr != nil {
 			return ctxErr
 		}
 		r.problem(id, "set, but reading back what the app stored failed, so the next run sets it again: "+err.Error())
@@ -135,8 +146,10 @@ func (r *runner) pref(p plan.Pref) error {
 		r.act(kind, id, detail)
 		return nil
 	}
-	if record.Value, err = prefs.EncodeJSON(stored); err != nil {
-		return fmt.Errorf("apply: %s: %w", id, err)
+	record.Value, err = prefs.EncodeJSON(stored)
+	if err != nil {
+		err = fmt.Errorf("apply: %s: %w", id, err)
+		return err
 	}
 	if !prefs.Equal(stored, p.Value) {
 		detail += "; the app stored " + string(record.Value)
@@ -161,7 +174,8 @@ func (r *runner) teardownPrefs(p *plan.Plan) error {
 		if want[id] {
 			continue
 		}
-		if err := r.ctx.Err(); err != nil {
+		err := r.ctx.Err()
+		if err != nil {
 			return err
 		}
 		rec := r.prev.Prefs[id]
@@ -182,7 +196,8 @@ func (r *runner) teardownPrefs(p *plan.Plan) error {
 			continue
 		}
 		if err != nil {
-			if ctxErr := r.ctx.Err(); ctxErr != nil {
+			ctxErr := r.ctx.Err()
+			if ctxErr != nil {
 				return ctxErr
 			}
 			r.problem(id, "no longer managed, and reading it to put back its earlier value failed: "+err.Error())
@@ -197,8 +212,10 @@ func (r *runner) teardownPrefs(p *plan.Plan) error {
 			continue
 		}
 		if !r.dryRun {
-			if err := restore(r.ctx, store, key, rec); err != nil && !errors.Is(err, prefs.ErrNotApplied) {
-				if ctxErr := r.ctx.Err(); ctxErr != nil {
+			err = restore(r.ctx, store, key, rec)
+			if err != nil && !errors.Is(err, prefs.ErrNotApplied) {
+				ctxErr := r.ctx.Err()
+				if ctxErr != nil {
 					return ctxErr
 				}
 				r.problem(id, "no longer managed, and putting back its earlier value failed: "+err.Error())
@@ -213,29 +230,36 @@ func (r *runner) teardownPrefs(p *plan.Plan) error {
 
 func restore(ctx context.Context, store PrefStore, key string, rec PrefRecord) error {
 	if !rec.HadPrevious {
-		return store.Unset(ctx, key)
+		err := store.Unset(ctx, key)
+		return err
 	}
 	previous, err := prefs.DecodeJSON(rec.Previous)
 	if err != nil {
-		return fmt.Errorf("reading the recorded value: %w", err)
+		err = fmt.Errorf("reading the recorded value: %w", err)
+		return err
 	}
-	return store.Set(ctx, key, previous)
+	err = store.Set(ctx, key, previous)
+	return err
 }
 
 // oneLine renders a value the state recorded on one line: the state file is
 // indented, and so is every value read back from it.
 func oneLine(recorded json.RawMessage) string {
 	var b bytes.Buffer
-	if err := json.Compact(&b, recorded); err != nil {
-		return string(recorded)
+	err := json.Compact(&b, recorded)
+	if err != nil {
+		line := string(recorded)
+		return line
 	}
-	return b.String()
+	line := b.String()
+	return line
 }
 
 // rawEqual compares a live value with one the state recorded.
 func rawEqual(live any, recorded json.RawMessage) bool {
 	v, err := prefs.DecodeJSON(recorded)
-	return err == nil && prefs.Equal(live, v)
+	equal := err == nil && prefs.Equal(live, v)
+	return equal
 }
 
 func describe(v any, present bool) string {
@@ -244,7 +268,9 @@ func describe(v any, present bool) string {
 	}
 	b, err := prefs.EncodeJSON(v)
 	if err != nil {
-		return fmt.Sprint(v)
+		text := fmt.Sprint(v)
+		return text
 	}
-	return string(b)
+	encoded := string(b)
+	return encoded
 }
