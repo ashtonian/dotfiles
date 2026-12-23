@@ -168,13 +168,20 @@ const (
 )
 
 // RunTimeout is Timeout as a duration; validateFeature has checked it.
-func (h Hooks) RunTimeout() time.Duration { return durationOr(h.Timeout, DefaultHookTimeout) }
+func (h Hooks) RunTimeout() time.Duration {
+	runTimeout := durationOr(h.Timeout, DefaultHookTimeout)
+	return runTimeout
+}
 
 // RunTimeout is Timeout as a duration; validateFeature has checked it.
-func (c Check) RunTimeout() time.Duration { return durationOr(c.Timeout, DefaultCheckTimeout) }
+func (c Check) RunTimeout() time.Duration {
+	runTimeout := durationOr(c.Timeout, DefaultCheckTimeout)
+	return runTimeout
+}
 
 func durationOr(s string, def time.Duration) time.Duration {
-	if d, err := time.ParseDuration(s); err == nil && s != "" {
+	d, err := time.ParseDuration(s)
+	if err == nil && s != "" {
 		return d
 	}
 	return def
@@ -194,7 +201,8 @@ type LaunchAgent struct {
 
 // Label is the launchd label the template's file name declares.
 func (a LaunchAgent) Label() string {
-	return strings.TrimSuffix(path.Base(a.Plist), ".plist")
+	label := strings.TrimSuffix(path.Base(a.Plist), ".plist")
+	return label
 }
 
 // MasApp is a Mac App Store app.
@@ -235,11 +243,13 @@ type Setting struct {
 
 // Check validates a value for this setting: its type, then Values.
 func (s Setting) Check(v any) error {
-	if err := CheckValue(s.Type, v); err != nil {
+	err := CheckValue(s.Type, v)
+	if err != nil {
 		return err
 	}
 	if len(s.Values) > 0 && !slices.Contains(s.Values, v.(string)) {
-		return fmt.Errorf("want one of %s, got %q", strings.Join(s.Values, ", "), v)
+		err = fmt.Errorf("want one of %s, got %q", strings.Join(s.Values, ", "), v)
+		return err
 	}
 	return nil
 }
@@ -276,7 +286,8 @@ type Machine struct {
 
 // Supports reports whether the feature runs on goos. No platforms means all.
 func (f *Feature) Supports(goos string) bool {
-	return len(f.Platforms) == 0 || slices.Contains(f.Platforms, goos)
+	supports := len(f.Platforms) == 0 || slices.Contains(f.Platforms, goos)
+	return supports
 }
 
 // checkOverlayNames rejects an overlay name that is not one lowercase word
@@ -285,10 +296,12 @@ func checkOverlayNames(names []string) error {
 	seen := map[string]bool{}
 	for _, name := range names {
 		if !overlayPattern.MatchString(name) {
-			return fmt.Errorf("%w: overlay name %q must be lowercase words joined by -", ErrInvalid, name)
+			err := fmt.Errorf("%w: overlay name %q must be lowercase words joined by -", ErrInvalid, name)
+			return err
 		}
 		if seen[name] {
-			return fmt.Errorf("%w: overlay %s is listed twice", ErrInvalid, name)
+			err := fmt.Errorf("%w: overlay %s is listed twice", ErrInvalid, name)
+			return err
 		}
 		seen[name] = true
 	}
@@ -299,18 +312,21 @@ func checkOverlayNames(names []string) error {
 // of that name under dir. An overlay that is not a directory there is
 // ErrNoOverlay.
 func OverlayRoots(dir string, names []string) ([]Root, error) {
-	if err := checkOverlayNames(names); err != nil {
-		return nil, err
+	checkOverlayNamesErr := checkOverlayNames(names)
+	if checkOverlayNamesErr != nil {
+		return nil, checkOverlayNamesErr
 	}
 	roots := make([]Root, 0, len(names))
 	for _, name := range names {
 		root := Root{Dir: filepath.Join(dir, name), Overlay: name}
 		info, err := os.Stat(root.Dir)
 		if errors.Is(err, os.ErrNotExist) || (err == nil && !info.IsDir()) {
-			return nil, fmt.Errorf("%w: %s is not at %s; clone its repository there, or remove it from machine.toml", ErrNoOverlay, name, root.Dir)
+			err = fmt.Errorf("%w: %s is not at %s; clone its repository there, or remove it from machine.toml", ErrNoOverlay, name, root.Dir)
+			return nil, err
 		}
 		if err != nil {
-			return nil, fmt.Errorf("overlay %s: %w", name, err)
+			err = fmt.Errorf("overlay %s: %w", name, err)
+			return nil, err
 		}
 		roots = append(roots, root)
 	}
@@ -325,7 +341,8 @@ func overlayOwners(roots []Root) (map[string]bool, error) {
 			names = append(names, r.Overlay)
 		}
 	}
-	if err := checkOverlayNames(names); err != nil {
+	err := checkOverlayNames(names)
+	if err != nil {
 		return nil, err
 	}
 	owners := make(map[string]bool, len(names))
@@ -342,9 +359,11 @@ func checkOwner(kind, name string, root Root, overlays map[string]bool) error {
 	first, _, _ := strings.Cut(name, ".")
 	switch {
 	case root.Overlay != "" && first != root.Overlay:
-		return fmt.Errorf("%s %q is in overlay %s, so its name must be %q or start with %q", kind, name, root.Overlay, root.Overlay, root.Overlay+".")
+		err := fmt.Errorf("%s %q is in overlay %s, so its name must be %q or start with %q", kind, name, root.Overlay, root.Overlay, root.Overlay+".")
+		return err
 	case root.Overlay == "" && overlays[first]:
-		return fmt.Errorf("%s %q in the repository starts with the name of overlay %s; rename one of them", kind, name, first)
+		err := fmt.Errorf("%s %q in the repository starts with the name of overlay %s; rename one of them", kind, name, first)
+		return err
 	}
 	return nil
 }
@@ -360,7 +379,8 @@ func LoadFeatures(roots ...Root) (map[string]*Feature, error) {
 	for _, root := range roots {
 		found, err := filepath.Glob(filepath.Join(root.Dir, "features", "*", "feature.toml"))
 		if err != nil {
-			return nil, fmt.Errorf("list features in %s: %w", root.Dir, err)
+			err = fmt.Errorf("list features in %s: %w", root.Dir, err)
+			return nil, err
 		}
 		for _, path := range found {
 			rootOf[path] = root
@@ -372,25 +392,34 @@ func LoadFeatures(roots ...Root) (map[string]*Feature, error) {
 	agentOwner := map[string]string{}
 	for _, path := range paths {
 		var f Feature
-		if err := decodeStrict(path, &f, settingDefault); err != nil {
-			return nil, err
+		decodeStrictErr := decodeStrict(path, &f, settingDefault)
+		if decodeStrictErr != nil {
+			return nil, decodeStrictErr
 		}
 		f.Dir = filepath.Dir(path)
-		if err := validateFeature(&f, filepath.Base(f.Dir)); err != nil {
-			return nil, fmt.Errorf("%w: %s: %w", ErrInvalid, path, err)
+		validateFeatureErr := validateFeature(&f, filepath.Base(f.Dir))
+		if validateFeatureErr != nil {
+			invalidErr := fmt.Errorf("%w: %s: %w", ErrInvalid, path, validateFeatureErr)
+			return nil, invalidErr
 		}
-		if err := checkOwner("feature", f.ID, rootOf[path], overlays); err != nil {
-			return nil, fmt.Errorf("%w: %s: %w", ErrInvalid, path, err)
+		checkOwnerErr := checkOwner("feature", f.ID, rootOf[path], overlays)
+		if checkOwnerErr != nil {
+			invalidErr := fmt.Errorf("%w: %s: %w", ErrInvalid, path, checkOwnerErr)
+			return nil, invalidErr
 		}
 		for name := range f.Settings {
-			if owner, taken := settingOwner[name]; taken {
-				return nil, fmt.Errorf("%w: setting %q is declared by both %s and %s", ErrInvalid, name, owner, f.ID)
+			owner, taken := settingOwner[name]
+			if taken {
+				invalidErr := fmt.Errorf("%w: setting %q is declared by both %s and %s", ErrInvalid, name, owner, f.ID)
+				return nil, invalidErr
 			}
 			settingOwner[name] = f.ID
 		}
 		for _, a := range f.Provides.LaunchAgent {
-			if owner, taken := agentOwner[a.Label()]; taken {
-				return nil, fmt.Errorf("%w: LaunchAgent %s is declared by both %s and %s", ErrInvalid, a.Label(), owner, f.ID)
+			owner, taken := agentOwner[a.Label()]
+			if taken {
+				invalidErr := fmt.Errorf("%w: LaunchAgent %s is declared by both %s and %s", ErrInvalid, a.Label(), owner, f.ID)
+				return nil, invalidErr
 			}
 			agentOwner[a.Label()] = f.ID
 		}
@@ -409,20 +438,25 @@ func LoadProfiles(roots ...Root) (map[string]*Profile, error) {
 	for _, root := range roots {
 		paths, err := filepath.Glob(filepath.Join(root.Dir, "profiles", "*.toml"))
 		if err != nil {
-			return nil, fmt.Errorf("list profiles in %s: %w", root.Dir, err)
+			err = fmt.Errorf("list profiles in %s: %w", root.Dir, err)
+			return nil, err
 		}
 		for _, path := range paths {
 			var p Profile
-			if err := decodeStrict(path, &p, overrideValue); err != nil {
+			err = decodeStrict(path, &p, overrideValue)
+			if err != nil {
 				return nil, err
 			}
 			p.Name = strings.TrimSuffix(filepath.Base(path), ".toml")
 			p.Path = path
 			if !idPattern.MatchString(p.Name) {
-				return nil, fmt.Errorf("%w: %s: profile name %q must be lowercase words joined by - or .", ErrInvalid, path, p.Name)
+				err = fmt.Errorf("%w: %s: profile name %q must be lowercase words joined by - or .", ErrInvalid, path, p.Name)
+				return nil, err
 			}
-			if err := checkOwner("profile", p.Name, root, overlays); err != nil {
-				return nil, fmt.Errorf("%w: %s: %w", ErrInvalid, path, err)
+			err = checkOwner("profile", p.Name, root, overlays)
+			if err != nil {
+				err = fmt.Errorf("%w: %s: %w", ErrInvalid, path, err)
+				return nil, err
 			}
 			profiles[p.Name] = &p
 		}
@@ -433,17 +467,22 @@ func LoadProfiles(roots ...Root) (map[string]*Profile, error) {
 // LoadMachine reads the machine manifest. A missing file is ErrNoMachine.
 func LoadMachine(path string) (*Machine, error) {
 	var m Machine
-	if err := decodeStrict(path, &m, overrideValue); err != nil {
+	err := decodeStrict(path, &m, overrideValue)
+	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("%w at %s", ErrNoMachine, path)
+			err = fmt.Errorf("%w at %s", ErrNoMachine, path)
+			return nil, err
 		}
 		return nil, err
 	}
 	m.Path = path
-	if err := checkOverlayNames(m.Overlays); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+	err = checkOverlayNames(m.Overlays)
+	if err != nil {
+		err = fmt.Errorf("%s: %w", path, err)
+		return nil, err
 	}
-	return &m, nil
+	machine := &m
+	return machine, nil
 }
 
 // MachineFile renders a new machine manifest that lists overlays and
@@ -459,7 +498,8 @@ func MachineFile(overlays, profiles []string) []byte {
 	}
 	b.WriteString("profiles = ")
 	writeList(&b, profiles)
-	return []byte(b.String())
+	machineFile := []byte(b.String())
+	return machineFile
 }
 
 func writeList(b *strings.Builder, items []string) {
@@ -478,9 +518,13 @@ func writeList(b *strings.Builder, items []string) {
 // table a Claude setting takes) as undecoded; CheckValue and package prefs
 // validate those values instead.
 func overrideValue(k toml.Key) bool {
-	return len(k) >= 3 && (k[0] == "settings" || k[0] == "prefs")
+	isValue := len(k) >= 3 && (k[0] == "settings" || k[0] == "prefs")
+	return isValue
 }
-func settingDefault(k toml.Key) bool { return len(k) >= 4 && k[0] == "settings" && k[2] == "default" }
+func settingDefault(k toml.Key) bool {
+	isDefault := len(k) >= 4 && k[0] == "settings" && k[2] == "default"
+	return isDefault
+}
 
 func decodeStrict(path string, v any, freeform func(toml.Key) bool) error {
 	md, err := toml.DecodeFile(path, v)
@@ -488,7 +532,8 @@ func decodeStrict(path string, v any, freeform func(toml.Key) bool) error {
 		if errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		return fmt.Errorf("%w: %s: %w", ErrInvalid, path, err)
+		err = fmt.Errorf("%w: %s: %w", ErrInvalid, path, err)
+		return err
 	}
 	var keys []string
 	for _, k := range md.Undecoded() {
@@ -498,26 +543,31 @@ func decodeStrict(path string, v any, freeform func(toml.Key) bool) error {
 	}
 	if len(keys) > 0 {
 		sort.Strings(keys)
-		return fmt.Errorf("%w: %s: unknown keys: %s", ErrInvalid, path, strings.Join(keys, ", "))
+		err = fmt.Errorf("%w: %s: unknown keys: %s", ErrInvalid, path, strings.Join(keys, ", "))
+		return err
 	}
 	return nil
 }
 
 func validateFeature(f *Feature, dirName string) error {
 	if !idPattern.MatchString(f.ID) {
-		return fmt.Errorf("id %q must be lowercase words joined by - or .", f.ID)
+		err := fmt.Errorf("id %q must be lowercase words joined by - or .", f.ID)
+		return err
 	}
 	if f.ID != dirName {
-		return fmt.Errorf("id %q must match its directory name %q", f.ID, dirName)
+		err := fmt.Errorf("id %q must match its directory name %q", f.ID, dirName)
+		return err
 	}
 	for _, p := range f.Platforms {
 		if !slices.Contains(Platforms, p) {
-			return fmt.Errorf("unknown platform %q (want one of %s)", p, strings.Join(Platforms, ", "))
+			err := fmt.Errorf("unknown platform %q (want one of %s)", p, strings.Join(Platforms, ", "))
+			return err
 		}
 	}
 	for _, id := range append(slices.Clone(f.Requires), f.Conflicts...) {
 		if !idPattern.MatchString(id) {
-			return fmt.Errorf("feature reference %q is not a valid id", id)
+			err := fmt.Errorf("feature reference %q is not a valid id", id)
+			return err
 		}
 	}
 	var paths []string
@@ -528,121 +578,150 @@ func validateFeature(f *Feature, dirName string) error {
 	}
 	paths = append(paths, f.Provides.Bin...)
 	for _, p := range paths {
-		if err := checkRelative(p); err != nil {
+		err := checkRelative(p)
+		if err != nil {
 			return err
 		}
 	}
 	for _, p := range append(slices.Clone(f.Provides.Link), f.Provides.Copy...) {
-		if err := checkRelative(p); err != nil {
+		err := checkRelative(p)
+		if err != nil {
 			return err
 		}
 	}
 	for entry, paths := range f.Provides.LinkUnlessExists {
 		if !slices.Contains(f.Provides.Link, entry) {
-			return fmt.Errorf("link_unless_exists names %q, which is not in link", entry)
+			err := fmt.Errorf("link_unless_exists names %q, which is not in link", entry)
+			return err
 		}
 		if len(paths) == 0 {
-			return fmt.Errorf("link_unless_exists %s: list the paths that hold it", entry)
+			err := fmt.Errorf("link_unless_exists %s: list the paths that hold it", entry)
+			return err
 		}
 		for _, w := range paths {
 			if !strings.HasPrefix(w, "/") && !strings.HasPrefix(w, "~/") {
-				return fmt.Errorf("link_unless_exists %s: %q must be absolute or start with ~/", entry, w)
+				err := fmt.Errorf("link_unless_exists %s: %q must be absolute or start with ~/", entry, w)
+				return err
 			}
 		}
 	}
 	for _, target := range slices.Sorted(maps.Keys(f.Provides.LinkGenerated)) {
-		if err := checkRelative(target); err != nil {
+		err := checkRelative(target)
+		if err != nil {
 			return err
 		}
-		if name := f.Provides.LinkGenerated[target]; name == "" || strings.ContainsAny(name, `/\`) {
-			return fmt.Errorf("link_generated %s: %q must name a generated output", target, name)
+		name := f.Provides.LinkGenerated[target]
+		if name == "" || strings.ContainsAny(name, `/\`) {
+			err = fmt.Errorf("link_generated %s: %q must name a generated output", target, name)
+			return err
 		}
 	}
 	for _, store := range slices.Sorted(maps.Keys(f.Provides.Prefs)) {
 		if !slices.Contains(prefs.Stores, store) {
-			return fmt.Errorf("prefs names unknown store %q (want one of %s)", store, strings.Join(prefs.Stores, ", "))
+			err := fmt.Errorf("prefs names unknown store %q (want one of %s)", store, strings.Join(prefs.Stores, ", "))
+			return err
 		}
-		if err := checkRelative(f.Provides.Prefs[store]); err != nil {
+		err := checkRelative(f.Provides.Prefs[store])
+		if err != nil {
 			return err
 		}
 	}
 	for _, s := range f.Provides.Stub {
-		if err := checkRelative(s.Path); err != nil {
+		err := checkRelative(s.Path)
+		if err != nil {
 			return err
 		}
 		if s.Line == "" || strings.ContainsAny(s.Line, "\n\r") {
-			return fmt.Errorf("stub %s needs exactly one line", s.Path)
+			err = fmt.Errorf("stub %s needs exactly one line", s.Path)
+			return err
 		}
 		for _, k := range s.Before {
 			if !keywordPattern.MatchString(k) {
-				return fmt.Errorf("stub %s: before keyword %q must be one word", s.Path, k)
+				err = fmt.Errorf("stub %s: before keyword %q must be one word", s.Path, k)
+				return err
 			}
 		}
 	}
 	for _, p := range f.Retire {
-		if err := checkRelative(p); err != nil {
+		err := checkRelative(p)
+		if err != nil {
 			return err
 		}
 	}
 	for _, a := range f.Provides.LaunchAgent {
-		if err := checkRelative(a.Plist); err != nil {
+		err := checkRelative(a.Plist)
+		if err != nil {
 			return err
 		}
 		if !strings.HasSuffix(a.Plist, ".plist") {
-			return fmt.Errorf("launch_agent %q must be a .plist file named for its Label", a.Plist)
+			err = fmt.Errorf("launch_agent %q must be a .plist file named for its Label", a.Plist)
+			return err
 		}
 		for _, w := range a.WhenExists {
 			if !strings.HasPrefix(w, "/") && !strings.HasPrefix(w, "~/") {
-				return fmt.Errorf("launch_agent %s: when_exists %q must be absolute or start with ~/", a.Plist, w)
+				err = fmt.Errorf("launch_agent %s: when_exists %q must be absolute or start with ~/", a.Plist, w)
+				return err
 			}
 		}
 	}
-	if err := validateHooks(f.Hooks, f.Check); err != nil {
+	err := validateHooks(f.Hooks, f.Check)
+	if err != nil {
 		return err
 	}
 	for _, list := range [][]string{f.Provides.Tap, f.Provides.Brew, f.Provides.Cask, f.Provides.Flatpak, f.Provides.Vscode, f.Provides.Go} {
 		for _, name := range list {
 			if !packagePattern.MatchString(name) {
-				return fmt.Errorf("package name %q has characters a package name cannot", name)
+				err = fmt.Errorf("package name %q has characters a package name cannot", name)
+				return err
 			}
 		}
 	}
 	for name := range f.Provides.BrewLink {
 		if !slices.Contains(f.Provides.Brew, name) {
-			return fmt.Errorf("brew_link names %q, which is not in brew", name)
+			err = fmt.Errorf("brew_link names %q, which is not in brew", name)
+			return err
 		}
 	}
 	for _, app := range f.Provides.Mas {
 		if app.Name == "" || app.ID <= 0 || strings.ContainsAny(app.Name, "\"\\\n") {
-			return fmt.Errorf("mas entries need a plain name and a positive id")
+			err = fmt.Errorf("mas entries need a plain name and a positive id")
+			return err
 		}
 	}
 	for name, s := range f.Settings {
 		if !settingPattern.MatchString(name) {
-			return fmt.Errorf("setting name %q must be dotted lowercase words", name)
+			err = fmt.Errorf("setting name %q must be dotted lowercase words", name)
+			return err
 		}
 		if !slices.Contains(SettingTypes, s.Type) {
-			return fmt.Errorf("setting %q has unknown type %q (want one of %s)", name, s.Type, strings.Join(SettingTypes, ", "))
+			err = fmt.Errorf("setting %q has unknown type %q (want one of %s)", name, s.Type, strings.Join(SettingTypes, ", "))
+			return err
 		}
 		if len(s.Values) > 0 && s.Type != "string" {
-			return fmt.Errorf("setting %q lists values, which only a string setting can", name)
+			err = fmt.Errorf("setting %q lists values, which only a string setting can", name)
+			return err
 		}
 		for i, v := range s.Values {
 			if v == "" || slices.Contains(s.Values[:i], v) {
-				return fmt.Errorf("setting %q values must be distinct and not empty", name)
+				err = fmt.Errorf("setting %q values must be distinct and not empty", name)
+				return err
 			}
 		}
 		if s.Default != nil {
-			if err := s.Check(s.Default); err != nil {
-				return fmt.Errorf("setting %q default: %w", name, err)
+			err = s.Check(s.Default)
+			if err != nil {
+				err = fmt.Errorf("setting %q default: %w", name, err)
+				return err
 			}
 		}
 		if s.Env != "" {
 			if !envPattern.MatchString(s.Env) {
-				return fmt.Errorf("setting %q exports %q, which is not an environment variable name", name, s.Env)
+				err = fmt.Errorf("setting %q exports %q, which is not an environment variable name", name, s.Env)
+				return err
 			}
 			if s.Type == "secret" {
-				return fmt.Errorf("setting %q is a secret, so it cannot be exported to the environment", name)
+				err = fmt.Errorf("setting %q is a secret, so it cannot be exported to the environment", name)
+				return err
 			}
 		}
 	}
@@ -656,26 +735,34 @@ func validateHooks(h Hooks, c Check) error {
 		if script.path == "" {
 			continue
 		}
-		if err := checkRelative(script.path); err != nil {
-			return fmt.Errorf("%s: %w", script.key, err)
+		err := checkRelative(script.path)
+		if err != nil {
+			err = fmt.Errorf("%s: %w", script.key, err)
+			return err
 		}
 	}
 	if h.Apply != "" && c.Script == "" {
-		return errors.New("hooks.apply needs a check.script, which decides when it runs and confirms it worked")
-	}
-	if h.Sudo && h.Apply == "" && h.Teardown == "" {
-		return errors.New("hooks.sudo marks the apply and teardown hooks, and there are none")
-	}
-	if h.Timeout != "" && h.Apply == "" && h.Teardown == "" {
-		return errors.New("hooks.timeout bounds the apply and teardown hooks, and there are none")
-	}
-	if c.Timeout != "" && c.Script == "" {
-		return errors.New("check.timeout needs a check.script")
-	}
-	if err := checkTimeout("hooks.timeout", h.Timeout, maxHookTimeout); err != nil {
+		err := errors.New("hooks.apply needs a check.script, which decides when it runs and confirms it worked")
 		return err
 	}
-	return checkTimeout("check.timeout", c.Timeout, maxCheckTimeout)
+	if h.Sudo && h.Apply == "" && h.Teardown == "" {
+		err := errors.New("hooks.sudo marks the apply and teardown hooks, and there are none")
+		return err
+	}
+	if h.Timeout != "" && h.Apply == "" && h.Teardown == "" {
+		err := errors.New("hooks.timeout bounds the apply and teardown hooks, and there are none")
+		return err
+	}
+	if c.Timeout != "" && c.Script == "" {
+		err := errors.New("check.timeout needs a check.script")
+		return err
+	}
+	err := checkTimeout("hooks.timeout", h.Timeout, maxHookTimeout)
+	if err != nil {
+		return err
+	}
+	err = checkTimeout("check.timeout", c.Timeout, maxCheckTimeout)
+	return err
 }
 
 func checkTimeout(key, s string, max time.Duration) error {
@@ -684,7 +771,8 @@ func checkTimeout(key, s string, max time.Duration) error {
 	}
 	d, err := time.ParseDuration(s)
 	if err != nil || d <= 0 || d > max {
-		return fmt.Errorf("%s %q must be a duration above 0 and at most %s", key, s, max)
+		err = fmt.Errorf("%s %q must be a duration above 0 and at most %s", key, s, max)
+		return err
 	}
 	return nil
 }
@@ -692,11 +780,13 @@ func checkTimeout(key, s string, max time.Duration) error {
 // checkRelative rejects absolute paths and paths that leave their base.
 func checkRelative(p string) error {
 	if p == "" || filepath.IsAbs(p) || strings.HasPrefix(p, "/") {
-		return fmt.Errorf("path %q must be relative", p)
+		err := fmt.Errorf("path %q must be relative", p)
+		return err
 	}
 	clean := filepath.Clean(filepath.FromSlash(p))
 	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("path %q leaves the feature directory", p)
+		err := fmt.Errorf("path %q leaves the feature directory", p)
+		return err
 	}
 	return nil
 }
@@ -707,25 +797,33 @@ func checkRelative(p string) error {
 func CheckValue(typ string, v any) error {
 	switch typ {
 	case "bool":
-		if _, ok := v.(bool); !ok {
-			return fmt.Errorf("want a boolean, got %T", v)
+		_, ok := v.(bool)
+		if !ok {
+			err := fmt.Errorf("want a boolean, got %T", v)
+			return err
 		}
 	case "int":
-		if _, ok := v.(int64); !ok {
-			return fmt.Errorf("want an integer, got %T", v)
+		_, ok := v.(int64)
+		if !ok {
+			err := fmt.Errorf("want an integer, got %T", v)
+			return err
 		}
 	case "string", "path":
-		if _, ok := v.(string); !ok {
-			return fmt.Errorf("want a string, got %T", v)
+		_, ok := v.(string)
+		if !ok {
+			err := fmt.Errorf("want a string, got %T", v)
+			return err
 		}
 	case "secret":
 		table, ok := v.(map[string]any)
 		ref, isString := table["secret"].(string)
 		if !ok || len(table) != 1 || !isString || !strings.HasPrefix(ref, "op://") {
-			return errors.New(`want { secret = "op://vault/item/field" }, never a value`)
+			err := errors.New(`want { secret = "op://vault/item/field" }, never a value`)
+			return err
 		}
 	default:
-		return fmt.Errorf("unknown type %q", typ)
+		err := fmt.Errorf("unknown type %q", typ)
+		return err
 	}
 	return nil
 }
