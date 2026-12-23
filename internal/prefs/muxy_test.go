@@ -53,19 +53,24 @@ func TestFakeMuxy(t *testing.T) {
 		t.Skip("the stand-in for muxy, run by fakeMuxy")
 	}
 	args := os.Args[slices.Index(os.Args, "--")+1:]
-	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "--json" || a == "--" })
+	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool {
+		isFlag := a == "--json" || a == "--"
+		return isFlag
+	})
 	fail := func(msg string) {
 		fmt.Fprintln(os.Stderr, "muxy: "+msg)
 		os.Exit(1)
 	}
 	var settings map[string]any
 	data, err := os.ReadFile(state)
-	if err != nil || json.Unmarshal(data, &settings) != nil {
+	unreadable := err != nil || json.Unmarshal(data, &settings) != nil
+	if unreadable {
 		fail("unreadable settings")
 	}
 	save := func() {
 		data, _ := json.Marshal(settings)
-		if os.WriteFile(state, data, 0o600) != nil {
+		writeFileErr := os.WriteFile(state, data, 0o600)
+		if writeFileErr != nil {
 			fail("cannot save")
 		}
 	}
@@ -79,7 +84,8 @@ func TestFakeMuxy(t *testing.T) {
 	case len(args) == 2 && args[0] == "config" && args[1] == "list":
 		listed := maps.Clone(fakeMuxyDefaults)
 		for k, v := range settings {
-			if f, isFloat := v.(float64); isFloat && fakeMuxyDefaults[k] != nil {
+			f, isFloat := v.(float64)
+			if isFloat && fakeMuxyDefaults[k] != nil {
 				v = float64(float32(f))
 			}
 			listed[k] = v
@@ -88,10 +94,12 @@ func TestFakeMuxy(t *testing.T) {
 		fmt.Println(string(out))
 	case len(args) == 4 && args[0] == "config" && args[1] == "set":
 		var parsed map[string]any
-		if _, err := toml.Decode("v = "+args[3], &parsed); err != nil {
+		_, err = toml.Decode("v = "+args[3], &parsed)
+		if err != nil {
 			fail(args[2] + ": not a TOML value")
 		}
-		if _, isString := parsed["v"].(string); isString && args[2] == "terminal.font_size" {
+		_, isString := parsed["v"].(string)
+		if isString && args[2] == "terminal.font_size" {
 			fail(args[2] + `: invalid type: string, expected f32`)
 		}
 		settings[args[2]] = parsed["v"]
