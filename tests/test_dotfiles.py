@@ -7376,7 +7376,6 @@ class OtelAgent(Fixture):
         self.assertGreaterEqual(max_size, 1.4 * max(queues))
         self.assertRegex(text, r'(?m)^\s+on_rebound: true$')
 
-
 @unittest.skipUnless(sys.platform == 'darwin', 'host-metrics reads macOS registries through plutil')
 class HostMetrics(Fixture):
     """bin/host-metrics against stand-ins for the exporters and the macOS tools
@@ -9083,6 +9082,18 @@ class DiskHygiene(Fixture):
         self.assertFalse(index.is_symlink())
         self.assertTrue((index / 'db.sqlite').exists())
         self.assertIn(f'cache {index} is open in a running process', p.stdout)
+
+    def test_the_cache_drive_is_found_among_more_volumes_than_a_pipe_holds(self):
+        drive = self.cache_drive('Library/Caches/gopls')
+        # Enough names after D that the listing is still being written when
+        # the search for D already has its answer.
+        for n in range(300):
+            (self.volumes / f'z{n:03}{"x" * 240}').mkdir()
+        gopls = self.tree(self.home / 'Library/Caches/gopls', ('index/a',))
+        p = self.run_hygiene()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn('is not mounted', p.stdout)
+        self.assertEqual(os.readlink(gopls), str(drive / 'cache/xdg/gopls'))
 
     def test_caches_stay_while_the_cache_drive_is_not_mounted(self):
         self.env.update(DISK_HYGIENE_CACHE_DRIVE=str(self.volumes / 'Gone'), DISK_HYGIENE_RELOCATE='Library/Caches/gopls')
