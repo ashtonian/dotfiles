@@ -270,7 +270,10 @@ func (l Launcher) Probe(dirs []string) int {
 	}
 	kinds := slices.Concat(recorded, readKinds)
 	if withdrawn {
-		kinds = slices.DeleteFunc(kinds, func(kind string) bool { return kind == refused })
+		kinds = slices.DeleteFunc(kinds, func(kind string) bool {
+			isRefused := kind == refused
+			return isRefused
+		})
 	}
 	slices.Sort(kinds)
 	kinds = slices.Compact(kinds)
@@ -478,7 +481,8 @@ func resolved(path string) string {
 		}
 		parent := filepath.Dir(existing)
 		if parent == existing {
-			return filepath.Clean(path)
+			clean := filepath.Clean(path)
+			return clean
 		}
 		rest = filepath.Join(filepath.Base(existing), rest)
 		existing = parent
