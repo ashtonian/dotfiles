@@ -27,4 +27,4 @@ when_exists = ["/opt/homebrew/bin/codex"]
 type = "bool"
 default = true
 env = "DOTFILES_CODEX_REMOTE_CONTROL"
-doc = "bin/codex-app-server serves its sessions with --remote-control. False serves them on the local socket only"
+doc = "bin/codex-app-server serves its sessions with --remote-control when this reads true, and on the local socket only when it reads false. It does not start when it cannot read the setting"

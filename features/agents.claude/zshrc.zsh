@@ -192,9 +192,17 @@ print(mx)
   _claude_scratch_dir "$scratch_base"
   local -a scratch=()
   [[ -z $REPLY ]] || scratch=(--add-dir "$REPLY")
-  # Setting claude.remote_control (env.sh); a machine whose policy disallows it turns it off.
-  local -a remote=(--remote-control "$name")
-  [[ ${DOTFILES_CLAUDE_REMOTE_CONTROL:-true} != false ]] || remote=()
+  # Setting claude.remote_control, which env.sh carries on every machine, the
+  # default included: on only when it reads true. A shell that never loaded it
+  # cannot tell a machine whose policy disallows remote control from one that
+  # allows it, so it starts without.
+  local -a remote=()
+  case ${DOTFILES_CLAUDE_REMOTE_CONTROL-} in
+    true) remote=(--remote-control "$name") ;;
+    false) ;;
+    '') print -u2 -- "$launcher: starting without remote control: this shell has no setting claude.remote_control. ~/.config/dotfiles/generated/env.sh carries it once \`dotfiles apply\` has run, and a new shell loads it" ;;
+    *) print -u2 -- "$launcher: starting without remote control: setting claude.remote_control reads '$DOTFILES_CLAUDE_REMOTE_CONTROL', which is neither true nor false" ;;
+  esac
   # ScheduleWakeup only paces a /loop given no interval, and its description is
   # about 1.6K tokens on every request. A launch that will run one opts in.
   local -a denied=(--disallowedTools ScheduleWakeup)
