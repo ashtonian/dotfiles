@@ -20,6 +20,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib_sh/machine-setting.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/lib_sh/run-caches.sh"
 # shellcheck source=lib_sh/agent-logs.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib_sh/agent-logs.sh"
+# shellcheck source=lib_sh/trusted-signers.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib_sh/trusted-signers.sh"
 
 DOTFILES_DIR=$(cd "${DOTFILES_DIR:-$HOME/.dotfiles}" && pwd -P)
 SYNC_DIR="${SYNC_DIR:-$HOME/.sync}"
@@ -37,6 +39,10 @@ SYNC_CONNECTIVITY_TIMEOUT="${SYNC_CONNECTIVITY_TIMEOUT:-15}"
 MACHINE_FILE="$HOME/.config/dotfiles/machine.toml"
 DOTFILES_BIN="${DOTFILES_BIN:-$HOME/.local/bin/dotfiles}"
 GENERATED_DIR="$HOME/.config/dotfiles/generated"
+# The keys whose commits this machine merges into the checkouts apply reads
+# (lib_sh/trusted-signers.sh). It is the machine's own file, like the manifest
+# beside it, so no incoming commit decides who is trusted.
+TRUSTED_SIGNERS="$HOME/.config/dotfiles/trusted-signers"
 # The engine's state: what apply installed, and beside it what a full sync
 # leaves for the terminal notice and the host's metrics (record_run).
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles"
@@ -344,17 +350,21 @@ syncs_aux_repos() {
     [[ "${DOTFILES_SYNC_AUX_REPOS-$(machine_setting DOTFILES_SYNC_AUX_REPOS)}" != false ]]
 }
 
-# receive_only REPO_DIR BRANCH HAS_REMOTE GATE NEED: sync a repository that
-# publishes nothing from this machine, for want of NEED: a signing identity, or
-# sync.publish for the dotfiles checkout. Receiving needs no identity, and a
-# machine whose identity comes from an overlay gets it only by receiving that
-# overlay first: a fast-forward brings it, and the apply after the merges
-# installs it. Whatever needs a commit (local edits, local commits, a branch
-# that diverged) waits for NEED and fails the run. GATE is sync_git_repo's.
+# receive_only REPO_DIR BRANCH HAS_REMOTE GATE DEPLOYED NEED: sync a repository
+# that publishes nothing from this machine, for want of NEED: a signing
+# identity, or sync.publish for the dotfiles checkout. Receiving needs no
+# identity, and a machine whose identity comes from an overlay gets it only by
+# receiving that overlay first: a fast-forward brings it, and the apply after
+# the merges installs it. Whatever needs a commit (local edits, local commits,
+# a branch that diverged) waits for NEED and fails the run. GATE and DEPLOYED
+# are sync_git_repo's.
 receive_only() {
-    local repo_dir="$1" branch="$2" has_remote="$3" gate="$4" need="$5" result=0 incoming
+    local repo_dir="$1" branch="$2" has_remote="$3" gate="$4" deployed="$5" need="$6" result=0 incoming
     if [[ "$has_remote" == true ]]; then
         incoming=$(incoming_commit "$branch") || return
+        if [[ "$deployed" == true ]]; then
+            incoming_trusted "$repo_dir" "$incoming" "origin/$branch" || return
+        fi
         if [[ -n "$gate" ]] && ! "$gate" "$repo_dir" "$incoming" "origin/$branch"; then return "$SYNC_HELD_BACK"; fi
         if ! run_logged git merge --ff-only "$incoming"; then
             log "ERROR: ${repo_dir##*/} cannot fast-forward to origin/$branch; merging needs $need"
@@ -414,10 +424,29 @@ scan_dotfiles() {
 incoming_commit() {
     local branch="$1" rev
     if ! rev=$(git rev-parse --quiet --verify "refs/remotes/origin/$branch^{commit}"); then
-        log "ERROR: ${PWD##*/} has no origin/$branch to sync with"
+        log "ERROR: ${PWD##*/} has no origin/$branch to sync with" >&2
         return 1
     fi
     printf '%s\n' "$rev"
+}
+
+# incoming_trusted DIR REV NAME: REV, the commit fetched as NAME into the
+# checkout at DIR, which apply reads, may be merged: the checkout already has
+# it, or a key this machine trusts signed it (lib_sh/trusted-signers.sh). Sync
+# builds and runs what such a checkout holds, as this user and unattended, so
+# the check comes before anything reads REV's tree: no engine is built from
+# it and no manifest is planned with it. One signature is enough: REV names
+# every commit behind it, so whoever signed REV published them all.
+incoming_trusted() {
+    local dir="$1" rev="$2" name="$3" new why
+    if ! new=$(git -C "$dir" rev-list --max-count=1 "HEAD..$rev"); then
+        log "ERROR: ${dir##*/} stays at its current commit: cannot tell what $name (${rev:0:12}) would bring; skipping merge and push"
+        return 1
+    fi
+    [[ -n "$new" ]] || return 0
+    why=$(commit_trusted "$dir" "$rev" "$TRUSTED_SIGNERS") && return 0
+    log "ERROR: ${dir##*/} stays at its current commit: $name (${rev:0:12}) $why; skipping merge and push"
+    return 1
 }
 
 # integrate_remote REV NAME AUTO_RESOLVE: merge REV, the commit fetched as NAME.
@@ -512,9 +541,12 @@ upstream_ready() {
         rm -rf -- "$tree"
         return 1
     fi
+    # A held overlay's commit passed incoming_trusted when it was held. Its
+    # ref is read again here, and a fetch may have moved it since.
     while IFS= read -r overlay; do
         [[ -n "$overlay" ]] || continue
-        if incoming=$(git -C "$overlay" rev-parse -q --verify '@{upstream}'); then
+        if incoming=$(git -C "$overlay" rev-parse -q --verify '@{upstream}^{commit}') &&
+            incoming_trusted "$overlay" "$incoming" "its upstream"; then
             held+=("$overlay" "$incoming")
         fi
     done <<< "$HELD_OVERLAYS"
@@ -624,9 +656,11 @@ verify_github_commits() {
 # REPO_DIR, the incoming commit and the name of the ref it was fetched as, runs
 # before each merge, so a commit fetched for a retried push is checked too;
 # when it refuses, nothing is merged or pushed and the status is
-# SYNC_HELD_BACK. DEPLOYED is true for a checkout `dotfiles apply` reads, which
-# syncs only on its remote's default branch (SYNC_OFF_BRANCH otherwise); any
-# other repository syncs the branch it is on.
+# SYNC_HELD_BACK. DEPLOYED is true for a checkout `dotfiles apply` reads. It
+# syncs only on its remote's default branch (SYNC_OFF_BRANCH otherwise), and
+# merges only a commit a key this machine trusts signed (incoming_trusted),
+# checked before GATE reads the commit. Any other repository syncs the branch
+# it is on, and nothing runs what it holds.
 sync_git_repo() (
     local repo_dir="$1" auto_resolve="${2:-false}" gate="${3:-}" deployed="${4:-false}"
     local branch changes untracked sha commits repo attempt incoming tip status=0
@@ -654,12 +688,12 @@ sync_git_repo() (
     fi
     if [[ "$repo_dir" == "$DOTFILES_DIR" ]] && ! publishes_dotfiles; then
         log "INFO: ${repo_dir##*/} publishes nothing from this machine (sync.publish is false); receiving only"
-        receive_only "$repo_dir" "$branch" "$has_remote" "$gate" 'sync.publish on this machine'
+        receive_only "$repo_dir" "$branch" "$has_remote" "$gate" "$deployed" 'sync.publish on this machine'
         return
     fi
     if ! signing_ready; then
         log "WARN: ${repo_dir##*/} has no signing identity (Git user.name, user.email, user.signingkey and a working gpg.program); receiving only"
-        receive_only "$repo_dir" "$branch" "$has_remote" "$gate" 'a signing identity'
+        receive_only "$repo_dir" "$branch" "$has_remote" "$gate" "$deployed" 'a signing identity'
         return
     fi
     changes=$(git status --porcelain --untracked-files=no) || return
@@ -689,6 +723,9 @@ sync_git_repo() (
     # retry fetches, and so checks its own range.
     for attempt in 1 2 3; do
         incoming=$(incoming_commit "$branch") || return
+        if [[ "$deployed" == true ]]; then
+            incoming_trusted "$repo_dir" "$incoming" "origin/$branch" || return
+        fi
         if [[ -n "$gate" ]] && ! "$gate" "$repo_dir" "$incoming" "origin/$branch"; then return "$SYNC_HELD_BACK"; fi
         integrate_remote "$incoming" "origin/$branch" "$auto_resolve" || return
         tip=$(git rev-parse --verify 'HEAD^{commit}') || return

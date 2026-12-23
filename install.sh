@@ -27,6 +27,8 @@ SYNC_DIR="${HOME}/.sync"
 MACHINE_FILE="$HOME/.config/dotfiles/machine.toml"
 DOTFILES_BIN="${DOTFILES_BIN:-$HOME/.local/bin/dotfiles}"
 PROFILES="${DOTFILES_PROFILES:-}"
+# The keys whose commits sync installs on this machine (lib_sh/trusted-signers.sh).
+TRUSTED_SIGNERS="$HOME/.config/dotfiles/trusted-signers"
 # What the last `dotfiles apply` left for the owner, one item per line.
 ATTENTION_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/attention"
 # The sudoers file and the directory it includes, which the passwordless-sudo
@@ -240,8 +242,6 @@ install_homebrew() {
 clone_dotfiles() {
     if [[ -d "$DOTFILES_DIR/.git" ]]; then
         success "Dotfiles already cloned"
-        info "Pulling latest changes..."
-        git -C "$DOTFILES_DIR" pull --ff-only || warn "Could not fast-forward dotfiles (local changes?)"
         return 0
     fi
 
@@ -446,6 +446,10 @@ main() {
     echo ""
     if [[ -n "$STAGES_WAITING" ]]; then
         warn "Waiting for you:$STAGES_WAITING. '$DOTFILES_BIN doctor' lists what each needs."
+    fi
+    if [[ ! -f "$TRUSTED_SIGNERS" ]]; then
+        warn "This machine trusts no signing key yet, so sync installs no commit it receives."
+        warn "  List the keys you publish with in $TRUSTED_SIGNERS ($DOTFILES_DIR/docs/OPERATIONS.md, Trusted signers)."
     fi
     info "Next steps:"
     echo "  1. Restart your terminal"
