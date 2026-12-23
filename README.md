@@ -532,7 +532,9 @@ leftover cask: `brew uninstall --cask claude-code`.
 
 Started in a gitstead workspace's folder or one of its replicas, each launcher
 starts through `gitstead ws run` instead, so the session gets a replica of its
-own ([Agent workspaces](#agent-workspaces-and-fleets-gitstead)).
+own ([Agent workspaces](#agent-workspaces-and-fleets-gitstead)). So does plain
+`claude --resume <id>`, the line Claude Code prints when a session ends; a
+session resumed by its ID returns to the replica it was started in.
 
 The model and effort defaults are listed above. The launchers forward additional
 arguments. Both GPT launchers require the local Codex app
@@ -913,7 +915,10 @@ project's terminal is, runs through `gitstead ws run`, which claims the first
 free replica with no unfinished work, or makes the next one, up to the shared
 `workspace_defaults.max_agents: 12`; past that it refuses and names what holds
 each replica. Started in a replica, it runs there under that replica's lease,
-and is refused while another session runs in it. Inside a run, `claudemore`
+and is refused while another session runs in it. A Claude session resumed by its
+ID, through a launcher or plain `claude --resume <id>`, runs in the replica it
+was started in, whose branch and unfinished work are its own; a busy replica
+refuses it. Inside a run, `claudemore`
 and `claudemax` pass Claude Code `WorktreeCreate` and `WorktreeRemove` hooks
 (`--settings`), so `--worktree` gets a replica claimed from gitstead (the
 managed subagent gate refuses a subagent's `isolation`), counted against the same ceiling and released

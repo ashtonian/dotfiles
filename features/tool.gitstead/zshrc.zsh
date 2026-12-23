@@ -20,7 +20,16 @@ _gitstead_route_here() {
 # _gitstead_run LAUNCHER ARGS...: run LAUNCHER ARGS as an agent of the
 # workspace this folder is in -- in the replica the folder is in, else one
 # `ws run` claims: a free one, or a new one up to max_agents -- and come back
-# to this shell when it exits.
+# to this shell when it exits. A Claude session resumed by its ID goes back to
+# the replica it was started in, which holds its branch and unfinished work;
+# `ws run` refuses while another session runs there.
 _gitstead_run() {
-  gitstead ws run --no-shell --command "${(j: :)${(q-)@}}"
+  local REPLY
+  local -a replica=()
+  if [[ $1 == claude* ]] && _claude_resumed_id "${@:2}" && _claude_session_dir "$REPLY"; then
+    # "WORKSPACE AGENT" in a replica, "WORKSPACE" in a workspace's own folder.
+    replica=(${=$(gitstead ws where "$REPLY" 2>/dev/null)})
+    (( $#replica == 2 )) || replica=()
+  fi
+  gitstead ws run "${replica[@]}" --no-shell --command "${(j: :)${(q-)@}}"
 }
