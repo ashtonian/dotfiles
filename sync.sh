@@ -527,6 +527,48 @@ overlay_ready() {
     return 1
 }
 
+# sync_git_repo's status for a checkout `dotfiles apply` reads that is not on
+# its remote's default branch: nothing in it was changed.
+SYNC_OFF_BRANCH=77
+
+# The checkouts this run found off their default branch, one per line. While
+# there is one, the run applies nothing (converge_features).
+OFF_BRANCH_CHECKOUTS=''
+
+# default_branch: the branch origin calls its default, as this clone recorded
+# it (refs/remotes/origin/HEAD). A clone with no record asks the remote once.
+default_branch() {
+    local ref
+    if ! ref=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null); then
+        git remote set-head origin --auto >/dev/null 2>&1 || return 1
+        ref=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || return 1
+    fi
+    printf '%s\n' "${ref#origin/}"
+}
+
+# on_default_branch: the checkout in the current directory, one `dotfiles
+# apply` reads, is on its remote's default branch. A branch left checked out
+# there would otherwise be what an unattended run commits to, merges, pushes
+# and installs, on this machine only. Anywhere else it names the branch and
+# the way back, and the caller changes nothing.
+on_default_branch() {
+    local name="${PWD##*/}" default current
+    git remote get-url origin >/dev/null 2>&1 || return 0
+    if ! default=$(default_branch); then
+        log "ERROR: Cannot tell which branch $name's remote calls its default, so sync changes nothing in $name; record it with: git -C $PWD remote set-head origin --auto"
+        return "$SYNC_OFF_BRANCH"
+    fi
+    current=$(git symbolic-ref --quiet --short HEAD) || current=''
+    [[ "$current" != "$default" ]] || return 0
+    if [[ -n "$current" ]]; then
+        current="on branch $current"
+    else
+        current="on no branch (a detached HEAD)"
+    fi
+    log "ERROR: $name is $current, and sync follows only $default, its remote's default branch, so it changes nothing in $name; return with: git -C $PWD switch $default"
+    return "$SYNC_OFF_BRANCH"
+}
+
 github_repo() {
     local url
     url=$(git remote get-url --push origin) || return
@@ -559,16 +601,22 @@ verify_github_commits() {
     done <<< "$commits"
 }
 
-# sync_git_repo REPO_DIR [AUTO_RESOLVE] [GATE]: publish the repository's tracked
-# edits and merge its remote. GATE, a function given REPO_DIR, the incoming
-# commit and the name of the ref it was fetched as, runs before each merge, so
-# a commit fetched for a retried push is checked too; when it refuses, nothing
-# is merged or pushed and the status is SYNC_HELD_BACK.
+# sync_git_repo REPO_DIR [AUTO_RESOLVE] [GATE] [DEPLOYED]: publish the
+# repository's tracked edits and merge its remote. GATE, a function given
+# REPO_DIR, the incoming commit and the name of the ref it was fetched as, runs
+# before each merge, so a commit fetched for a retried push is checked too;
+# when it refuses, nothing is merged or pushed and the status is
+# SYNC_HELD_BACK. DEPLOYED is true for a checkout `dotfiles apply` reads, which
+# syncs only on its remote's default branch (SYNC_OFF_BRANCH otherwise); any
+# other repository syncs the branch it is on.
 sync_git_repo() (
-    local repo_dir="$1" auto_resolve="${2:-false}" gate="${3:-}" branch changes untracked sha commits repo attempt status=0
-    local incoming tip
+    local repo_dir="$1" auto_resolve="${2:-false}" gate="${3:-}" deployed="${4:-false}"
+    local branch changes untracked sha commits repo attempt incoming tip status=0
     cd "$repo_dir" || return
     git rev-parse --git-dir >/dev/null 2>&1 || { log "WARN: Not a Git repository: $repo_dir"; return 1; }
+    if [[ "$deployed" == true ]]; then
+        on_default_branch || return
+    fi
     repo_idle || return
     if repo_busy; then return 0; fi
     require_clean_index || status=$?
@@ -655,7 +703,16 @@ sync_auxiliary_repos() {
     done
     return "$result"
 }
-sync_dotfiles() { sync_git_repo "$DOTFILES_DIR" false upstream_ready; }
+
+# sync_dotfiles: the public checkout, which apply reads.
+sync_dotfiles() {
+    local status=0
+    sync_git_repo "$DOTFILES_DIR" false upstream_ready true || status=$?
+    if [[ $status -eq $SYNC_OFF_BRANCH ]]; then
+        OFF_BRANCH_CHECKOUTS+="$DOTFILES_DIR"$'\n'
+    fi
+    return "$status"
+}
 
 # The overlay checkouts this run has handled, one per line.
 SYNCED_OVERLAYS=''
@@ -692,9 +749,12 @@ sync_overlays() {
             continue
         fi
         status=0
-        sync_git_repo "$dir" false overlay_ready || status=$?
+        sync_git_repo "$dir" false overlay_ready true || status=$?
         if [[ $status -eq $SYNC_HELD_BACK ]]; then
             HELD_OVERLAYS+="$dir"$'\n'
+        elif [[ $status -eq $SYNC_OFF_BRANCH ]]; then
+            OFF_BRANCH_CHECKOUTS+="$dir"$'\n'
+            result=1
         elif [[ $status -ne 0 ]]; then
             result=1
         fi
@@ -770,6 +830,21 @@ go_build_engine() {
         log "ERROR: go build did not finish within ${SYNC_BUILD_TIMEOUT}s and was stopped; at 0% CPU it waits on a module download, or on a privacy prompt for Go caches the environment put on an external drive (docs/OPERATIONS.md, \"Sync never finishes\")"
     fi
     return "$status"
+}
+
+# converge_features: apply_features, unless a checkout apply reads is off its
+# default branch: an unattended run installs only what every machine follows.
+converge_features() {
+    local dir names=''
+    if [[ -z "$OFF_BRANCH_CHECKOUTS" ]]; then
+        apply_features
+        return
+    fi
+    while IFS= read -r dir; do
+        [[ -z "$dir" ]] || names+=", ${dir##*/}"
+    done <<< "$OFF_BRANCH_CHECKOUTS"
+    log "ERROR: Not applying this machine's features: ${names#, } is not on its default branch (see above); \`$DOTFILES_BIN apply\` installs what is checked out when that is what you want"
+    return 1
 }
 
 # apply_features: converge this machine on its features. The engine's own
@@ -870,13 +945,13 @@ run_mode() {
             # its programs now, not at the next sync. Then Claude Code where
             # it is missing (jq, which reads the features, is a package).
             sync_checkouts || status=1
-            apply_features || status=1
+            converge_features || status=1
             sync_otel_agent || status=1
             sync_brewfile || status=1
             sync_mise_tools || status=1
             if [[ "$PACKAGES_INSTALLED" == true ]]; then
                 log "INFO: Applying again for the packages this run installed"
-                apply_features || status=1
+                converge_features || status=1
                 sync_otel_agent || status=1
             fi
             sync_claude_code || status=1

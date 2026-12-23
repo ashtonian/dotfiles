@@ -1522,6 +1522,93 @@ class PrivateNames(SignedRepo):
         self.assertEqual(self.git('log', '-1', '--format=%s'), 'initial\n')
 
 
+class SyncDefaultBranch(ReceivingRepo):
+    """A checkout apply reads syncs only on its remote's default branch."""
+
+    def setUp(self):
+        super().setUp()
+        (self.repo / 'logs').mkdir()
+        # Not enrolled with a cluster: nothing for the collector to do.
+        (self.repo / 'bin').mkdir()
+        (self.repo / 'bin/otel-agent').write_text('#!/bin/sh\nexit 0\n')
+        (self.repo / 'bin/otel-agent').chmod(0o755)
+        self.git('add', 'bin/otel-agent')
+        self.git('commit', '-q', '-m', 'collector')
+        self.git('push', '-q', 'origin', 'master')
+        subprocess.run(['git', '-C', str(self.other), 'pull', '-q'], check=True, env=self.env)
+        self.engine_calls = self.stub_engine()
+        machine = Path(self.env['HOME']) / '.config/dotfiles/machine.toml'
+        machine.parent.mkdir(parents=True)
+        machine.write_text('profiles = ["base"]\n')
+        self.env['DOTFILES_DIR'] = str(self.repo)
+        for tool in ('gitleaks', 'curl', 'brew', 'mise'):
+            self.cli(tool, 'exit 0')
+        self.apply = f'apply --repo {self.repo.resolve()}'
+
+    def run_sync(self):
+        """A whole run, as the LaunchAgent starts it."""
+        return subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'sync'], cwd=self.path, env=self.env,
+                              capture_output=True, text=True, timeout=120, start_new_session=True)
+
+    def on_a_pushed_branch(self):
+        self.git('switch', '-q', '-c', 'feature')
+        self.git('push', '-q', '-u', 'origin', 'feature')
+
+    def remote_branches(self):
+        return self.git('ls-remote', '--heads', 'origin')
+
+    def test_the_default_branch_syncs_and_applies(self):
+        upstream = self.upstream_commit('incoming')
+        self.edit('tracked')
+        p = self.run_sync()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.git('rev-parse', 'HEAD^2'), upstream)
+        self.assertEqual(self.origin_head(), self.git('rev-parse', 'HEAD'))
+        self.assertIn(self.apply, self.engine_calls())
+
+    def test_another_branch_is_left_alone_and_nothing_is_applied(self):
+        self.on_a_pushed_branch()
+        self.upstream_commit('incoming')
+        self.edit('tracked')
+        head, remote, edits = self.git('rev-parse', 'HEAD'), self.remote_branches(), self.git('diff')
+        p = self.run_sync()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('repo is on branch feature, and sync follows only master', p.stdout)
+        self.assertIn(f'git -C {self.repo.resolve()} switch master', p.stdout)
+        self.assertEqual(self.git('symbolic-ref', '--short', 'HEAD'), 'feature\n')
+        self.assertEqual((self.git('rev-parse', 'HEAD'), self.remote_branches(), self.git('diff')),
+                         (head, remote, edits), 'the branch, the remote and the edits are as they were')
+        self.assertNotIn(self.apply, self.engine_calls(), 'nothing is applied')
+        self.assertIn("Not applying this machine's features: repo is not on its default branch", p.stdout)
+
+    def test_a_detached_head_is_left_alone(self):
+        self.git('switch', '-q', '--detach')
+        p = self.run_sync()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('repo is on no branch (a detached HEAD), and sync follows only master', p.stdout)
+        self.assertNotIn(self.apply, self.engine_calls())
+
+    def test_an_overlay_on_another_branch_stops_the_apply_too(self):
+        overlay = self.path / 'overlays/personal'
+        subprocess.run(['git', 'clone', '-q', str(self.path / 'origin.git'), str(overlay)], check=True, env=self.env)
+        self.configure_signing(overlay)
+        subprocess.run(['git', '-C', str(overlay), 'switch', '-q', '-c', 'feature'], check=True, env=self.env)
+        self.cli('dotfiles', f'printf "%s\\n" "$*" >> {self.path / "engine-audit"}\n'
+                             f'[ "$1" = overlays ] && echo {overlay}\nexit 0')
+        p = self.run_sync()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('personal is on branch feature, and sync follows only master', p.stdout)
+        self.assertNotIn(self.apply, self.engine_calls())
+
+    def test_other_repositories_sync_the_branch_they_are_on(self):
+        self.env['DOTFILES_DIR'] = str(self.path)
+        self.on_a_pushed_branch()
+        self.edit('tracked')
+        p = self.bash('sync_git_repo "$1" true', str(self.repo))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn(self.git('rev-parse', 'HEAD').strip() + '\trefs/heads/feature', self.remote_branches())
+
+
 class SyncPublishedRange(ReceivingRepo):
     """sync_dotfiles checks the commits it is about to push, and pushes those."""
 
