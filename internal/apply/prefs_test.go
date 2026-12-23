@@ -286,7 +286,8 @@ type savesThenFails struct{ *memoryStore }
 
 func (s savesThenFails) Set(_ context.Context, key string, value any) error {
 	s.values[key] = value
-	return errors.New("muxy config set: no answer within 30s")
+	err := errors.New("muxy config set: no answer within 30s")
+	return err
 }
 
 func TestPrefsASetThatFailedAfterChangingTheValueStillPutsBackTheEarlierOne(t *testing.T) {
@@ -454,10 +455,12 @@ func TestPrefsTeardownStoppedAfterPuttingBackFinishesQuietly(t *testing.T) {
 type f32Store struct{ *memoryStore }
 
 func (s f32Store) Set(ctx context.Context, key string, value any) error {
-	if f, ok := value.(float64); ok {
+	f, ok := value.(float64)
+	if ok {
 		value = float64(float32(f))
 	}
-	return s.memoryStore.Set(ctx, key, value)
+	err := s.memoryStore.Set(ctx, key, value)
+	return err
 }
 
 func TestPrefsARoundedValueIsInStepAndPutBack(t *testing.T) {
