@@ -96,13 +96,22 @@ func (m *machine) plan() *plan.Plan {
 	return p
 }
 
-func (m *machine) machinePath() string { return filepath.Join(filepath.Dir(m.repo), "machine.toml") }
+func (m *machine) machinePath() string {
+	machinePath := filepath.Join(filepath.Dir(m.repo), "machine.toml")
+	return machinePath
+}
 
 // env is the Env a run works in, saving checkpoints to m.statePath.
 func (m *machine) env() Env {
 	env := Env{Home: m.home, StowTree: filepath.Join(m.repo, "stow"), Job: m.job, Prefs: m.stores,
-		Checkpoint: func(s *State) error { return s.Save(m.statePath) },
-		Roots:      []Root{{Dir: m.repo, Tracked: func(rel string) bool { return m.tracked[filepath.ToSlash(rel)] }}}}
+		Checkpoint: func(s *State) error {
+			err := s.Save(m.statePath)
+			return err
+		},
+		Roots: []Root{{Dir: m.repo, Tracked: func(rel string) bool {
+			tracked := m.tracked[filepath.ToSlash(rel)]
+			return tracked
+		}}}}
 	if m.overlay != "" {
 		env.Roots = append(env.Roots, Root{Dir: m.overlay, Tracked: func(string) bool { return false }})
 	}
@@ -123,7 +132,10 @@ func (m *machine) run(dryRun bool) *Report {
 	return report
 }
 
-func (m *machine) at(rel string) string { return filepath.Join(m.home, rel) }
+func (m *machine) at(rel string) string {
+	path := filepath.Join(m.home, rel)
+	return path
+}
 
 func kinds(r *Report) map[string]int {
 	k := map[string]int{}
@@ -183,7 +195,8 @@ func (m *machine) withOverlay() string {
 	m.overlay = filepath.Join(filepath.Dir(m.repo), "overlays", "personal")
 	m.writeOverlay("features/personal.rules/feature.toml", "id = \"personal.rules\"\ndefault = true\n[provides]\nlink = [\".claude/rules/personal.md\"]\n")
 	m.writeOverlay("features/personal.rules/home/.claude/rules/personal.md", "rules\n")
-	return filepath.Join(m.overlay, "features", "personal.rules", "home", ".claude", "rules", "personal.md")
+	source := filepath.Join(m.overlay, "features", "personal.rules", "home", ".claude", "rules", "personal.md")
+	return source
 }
 
 // writeOverlay writes a file into the overlay's checkout, wherever m.overlay
@@ -269,7 +282,8 @@ func TestAFoldedDirectoryIsUnfoldedAndToolFilesMoveHome(t *testing.T) {
 		assert.Equal(t, 1, kinds(report)["move-home"])
 		var shellLinks int
 		for _, a := range report.Actions {
-			if a.Kind == "link" && filepath.Dir(filepath.Dir(a.Path)) != m.home && strings.HasPrefix(a.Path, m.at(".config/shell")+"/") {
+			underShell := a.Kind == "link" && filepath.Dir(filepath.Dir(a.Path)) != m.home && strings.HasPrefix(a.Path, m.at(".config/shell")+"/")
+			if underShell {
 				shellLinks++
 			}
 		}
