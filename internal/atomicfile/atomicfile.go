@@ -16,27 +16,39 @@ func Write(path string, data []byte, mode fs.FileMode) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".dotfiles-*")
 	if err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
+		err = fmt.Errorf("write %s: %w", path, err)
+		return err
 	}
 	name := tmp.Name()
 	defer os.Remove(name)
-	if _, err := tmp.Write(data); err != nil {
+	_, err = tmp.Write(data)
+	if err != nil {
 		tmp.Close()
-		return fmt.Errorf("write %s: %w", path, err)
+		err = fmt.Errorf("write %s: %w", path, err)
+		return err
 	}
-	if err := tmp.Chmod(mode); err != nil {
+	err = tmp.Chmod(mode)
+	if err != nil {
 		tmp.Close()
-		return fmt.Errorf("write %s: %w", path, err)
+		err = fmt.Errorf("write %s: %w", path, err)
+		return err
 	}
-	if err := tmp.Sync(); err != nil {
+	err = tmp.Sync()
+	if err != nil {
 		tmp.Close()
-		return fmt.Errorf("write %s: %w", path, err)
+		err = fmt.Errorf("write %s: %w", path, err)
+		return err
 	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
+	err = tmp.Close()
+	if err != nil {
+		err = fmt.Errorf("write %s: %w", path, err)
+		return err
 	}
-	if err := os.Rename(name, path); err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
+	err = os.Rename(name, path)
+	if err != nil {
+		err = fmt.Errorf("write %s: %w", path, err)
+		return err
 	}
-	return syncDir(dir)
+	err = syncDir(dir)
+	return err
 }
