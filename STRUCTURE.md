@@ -165,11 +165,13 @@ snippet caches. The weekly updater fast-forwards Zinit core, then runs
 | [claude.sh](lib_sh/claude.sh) | Session helpers and prompt wrappers for docs, review, tests, maintenance, and PR preparation |
 | [iterm2.sh](lib_sh/iterm2.sh) | Terminal titles, badges, Claude/iTerm helpers |
 | [opencode.sh](lib_sh/opencode.sh) | `oc` attaches in $PWD; `ocweb` opens the UI and copies its password |
+| [agent-logs.sh](lib_sh/agent-logs.sh) | `agent_logs`, `cap_log`: the stdout and stderr logs of the LaunchAgents `dotfiles apply` installed, and the cut that keeps each under its cap (`sync.sh`) |
+| [trusted-signers.sh](lib_sh/trusted-signers.sh) | `commit_trusted`: whether the keys in this machine's `~/.config/dotfiles/trusted-signers` vouch for every commit a merge would bring (`sync.sh`) |
 | [rotate-log.sh](lib_sh/rotate-log.sh) | `rotate_log`: move an outgrown log aside and keep its newest archives (`sync.sh`, `dotfiles-update.sh`) |
 | [launch-agent.sh](lib_sh/launch-agent.sh) | `start_launch_agent`: restart a loaded LaunchAgent, or have `dotfiles apply` install it once its setup step ran (`bin/otel-agent`) |
 | [brew-root.sh](lib_sh/brew-root.sh) | `brew_root_available`, `brew_casks_needing_root`: which Homebrew steps a run without a terminal must leave for one (`sync.sh`, `dotfiles-update.sh`) |
 | [machine-setting.sh](lib_sh/machine-setting.sh) | `machine_setting`: a setting's value as `dotfiles apply` generated it into `env.sh`, for scripts LaunchAgents run (`bin/disk-hygiene`, `dotfiles-update.sh`) |
-| [private-names.sh](lib_sh/private-names.sh) | `private_names_found`: tracked lines that name something on an overlay's `denylist.txt` (`sync.sh`, `bin/check-private-names`) |
+| [private-names.sh](lib_sh/private-names.sh) | `private_names_found`, `private_names_in_commits`: tracked lines, and the files and messages of a range of commits, that name something on an overlay's `denylist.txt` (`sync.sh`, `bin/check-private-names`) |
 | [sync-lock.sh](lib_sh/sync-lock.sh) | `sync_lock_take`, `without_sync_lock`: the `logs/sync.flock` lock that makes sync and update runs exclusive, and runs a step without its descriptor (`sync.sh`, `dotfiles-update.sh`) |
 | [deadline.sh](lib_sh/deadline.sh) | `supervise_with_deadline`, `run_with_deadline`, `stop_group`, `has_terminal`, `is_deadline`: stop a run outside a terminal's foreground, and every process group it started, at its deadline or when launchd stops the job; run one in a terminal's foreground there (`sync.sh`, `dotfiles-update.sh`, `brew-root.sh`) |
 | [run-caches.sh](lib_sh/run-caches.sh) | `run_caches_open`, `closing_run_caches`: Go, mise and uv caches of a run's own under `TMPDIR`, never on an external drive, removed as the run's work ends (`sync.sh`, `dotfiles-update.sh`) |
@@ -223,9 +225,9 @@ respect `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`.
 | [bin/otel-agent](bin/otel-agent) | Enroll this Mac with its own gateway token and install the pinned OpenTelemetry Collector (contrib); `serve` forwards agent telemetry, and any `conf.d` fragment's pipelines, to the cluster gateway through disk queues; `converge` (run by sync), `status`, `ping` |
 | [bin/host-metrics](bin/host-metrics) | Run `node_exporter` and `macmon serve` on 127.0.0.1 at the `host_metrics.*` ports and publish them as the collector's scrape targets; `collect` writes thermal pressure, battery and SMART textfiles; `status`, `check`, `converge` |
 | [bin/go-cache-trim](bin/go-cache-trim) | Keep `go env GOCACHE` and each `GO_EXTRA_BUILD_CACHES` cache under `GO_CACHE_TRIM_MAX_GIB` (400): entries unused for `GO_CACHE_TRIM_HOURS` (24), then least recently used; `--dry-run` reports only |
-| [bin/disk-hygiene](bin/disk-hygiene) | Delete agent scratch unused for `DISK_HYGIENE_SCRATCH_DAYS` (7) and caches unused for `DISK_HYGIENE_CACHE_DAYS` (14), delete Codex sessions unwritten for `DISK_HYGIENE_TRANSCRIPT_DAYS` (90) through `codex delete`, keep the `DISK_HYGIENE_RELOCATE` caches on `DISK_HYGIENE_CACHE_DRIVE`, prune pnpm stores, cap LaunchAgent logs; `--dry-run` reports only |
+| [bin/disk-hygiene](bin/disk-hygiene) | Delete agent scratch unused for `DISK_HYGIENE_SCRATCH_DAYS` (7) and caches unused for `DISK_HYGIENE_CACHE_DAYS` (14), delete Codex sessions unwritten for `DISK_HYGIENE_TRANSCRIPT_DAYS` (90) through `codex delete`, keep the `DISK_HYGIENE_RELOCATE` caches on `DISK_HYGIENE_CACHE_DRIVE`, prune pnpm stores; `--dry-run` reports only |
 | [bin/dotfiles-local-network](bin/dotfiles-local-network) | Write the Local Network privacy allow-lists from `local_network.ethernet` and `local_network.wifi` (`install`, with sudo), compare them (`check`, `pending` until a restart), delete them (`uninstall`) |
-| [bin/check-private-names](bin/check-private-names) | Fail when a tracked line names something an overlay keeps private (its `denylist.txt`); sync runs the same check before publishing |
+| [bin/check-private-names](bin/check-private-names) | Fail when a tracked line, or with `BASE TIP` any commit in that range (files and message), names something an overlay keeps private (its `denylist.txt`); sync runs both checks before publishing |
 | [features/macos.spotlight/home/.local/bin/spotlight-exclusions](features/macos.spotlight/home/.local/bin/spotlight-exclusions) | Add the folders in `~/.config/spotlight/exclusions` to Spotlight's Search Privacy list; `check` reports drift, `list`, `remove` |
 | [features/browser.passkeys-off/home/.local/bin/passkeys-off](features/browser.passkeys-off/home/.local/bin/passkeys-off) | Write the Firefox passkey prefs into every profile's `user.js`; `check` reports each Firefox and Chromium profile and the by-hand 1Password and Passwords settings |
 | [features/browser.stopthemadness/home/.local/bin/stopthemadness-setup](features/browser.stopthemadness/home/.local/bin/stopthemadness-setup) | `stopthemadness-setup brave` or `chrome` (`--check` to verify only): load the App Store app's bundled Chromium extension into the last-used profile through the browser's own installer, and verify it persisted |
@@ -242,8 +244,8 @@ respect `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`.
 
 | Label | Schedule / service | Logs |
 | ------- | -------------------- | ------ |
-| com.dotfiles.sync | Every 14,400 seconds and at load; runs `sync.sh` directly, not through a login shell, so the plist's PATH stands and Homebrew's bash is the job's one macOS privacy identity | `logs/sync.log`, `/tmp/dotfiles-sync.{out,err}` |
-| com.dotfiles.update | Friday 09:00 local time; runs `dotfiles-update.sh` directly, as the sync agent does | `logs/update.log`, `/tmp/dotfiles-update.{out,err}` |
+| com.dotfiles.sync | Every 14,400 seconds and at load; runs `sync.sh` directly, not through a login shell, so the plist's PATH stands and Homebrew's bash is the job's one macOS privacy identity | `logs/sync.log`, `~/Library/Logs/dotfiles/sync.{out,err}` |
+| com.dotfiles.update | Friday 09:00 local time; runs `dotfiles-update.sh` directly, as the sync agent does | `logs/update.log`, `~/Library/Logs/dotfiles/update.{out,err}` |
 | com.ashtonian.codex-remote-control | Always on; its own Unix socket (`$CODEX_HOME/dotfiles-app-server.sock`); soft file limit 65,536 | `~/Library/Logs/CodexHomebrew/remote-control.{stdout,stderr}.log` |
 | com.ashtonian.codex-update | Every 300 seconds and at load, once the codex cask is installed | `~/Library/Logs/CodexHomebrew/update.{log,err}` |
 | com.ashtonian.opencode | Always on; HTTP server; default `127.0.0.1:4096` | `~/Library/Logs/opencode/server.{stdout,stderr}.log` |

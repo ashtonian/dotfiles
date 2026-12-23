@@ -30,8 +30,32 @@ installer requests sudo, offers passwordless sudo, installs Go, builds the
 `dotfiles` engine, writes `~/.config/dotfiles/machine.toml`, applies the
 enabled features, installs their packages, then applies again to load the
 features' LaunchAgents, so the sync job (which runs at load) starts after the
-packages are in. Apply problems and package failures are
-warnings, so inspect the output before relying on the completion message.
+packages are in.
+
+The installer runs as stages (`sudo`, `xcode`, `homebrew`, `dotfiles`,
+`profiles`, `themes`, `go`, `features`, `packages`, `tools`, `github-mcp`,
+`launch-agents`, `macos-preferences`). A stage that fails is named and the
+stages that do not need it still run; one that needed it is listed as not run.
+The summary then reads `Installation incomplete` with both lists and the
+installer exits 1 (64 for a usage error). Run it again once the cause is fixed:
+it leaves what is installed as it is and exits 0 once every stage passes.
+Items only you can clear, such as a file in the way of a link, are not
+failures: the summary lists the stage as waiting and `dotfiles doctor` says
+what each needs.
+
+The `xcode` stage waits `XCODE_INSTALL_TIMEOUT` seconds (an hour) for the
+Command Line Tools installer before it fails; the installer's variables are in
+the [configuration table](docs/OPERATIONS.md#configuration).
+
+The passwordless-sudo step is optional and asks first. It writes its rule, and
+`/etc/sudoers` with the `#includedir` line when the file lacks one, beside
+their destinations with mode `0440`, checks each with `visudo -cf`, and renames
+them into place only when both pass. A rejected file changes nothing and fails
+the stage.
+
+A machine that receives commits needs its
+[trusted signers](docs/OPERATIONS.md#trusted-signers) list before sync installs
+anything new; the installer says so when the list is missing.
 
 The final prompt offers `config.sh`, which applies broad system/app preferences
 (among them a still wallpaper and screen saver in place of the leaking aerial; see
@@ -85,7 +109,7 @@ recognize `/usr/local` Homebrew installations.
 
 | Dependency | Required for |
 | ------------ | -------------- |
-| Git, GnuPG, usable signing key | Repository sync and signed commits |
+| Git 2.38 or later, GnuPG, usable signing key | Repository sync and signed commits; checking who signed an incoming commit, which also needs each signer's public key in the keyring ([Trusted signers](docs/OPERATIONS.md#trusted-signers)) |
 | Homebrew, Go (version in `go.mod`), Python 3 | Packages, building the `dotfiles` engine, and AWS profile helpers |
 | Go modules `github.com/BurntSushi/toml`, `golang.org/x/sys` and `golang.org/x/term` (versions in `go.mod`) | The engine: manifest parsing, and the process groups and terminal modes of feature hooks. A build downloads the ones its module cache lacks; sync's run caches start empty, so each rebuild there needs the network |
 | Gitleaks | Scanning dotfiles before automatic publication |
@@ -173,6 +197,23 @@ window. It skips a repository with staged work (including intent-to-add), an
 active Git index lock, or a tracked edit newer than `SYNC_QUIET_MINUTES`.
 Commit new files yourself when they are ready.
 
+The dotfiles checkout and each overlay are synced only on their remote's
+default branch (`origin/HEAD`). A checkout left on another branch, or on a
+detached HEAD, is not committed, merged or pushed, the run fails with the
+command that returns it (`git -C <checkout> switch <branch>`), and no features
+are applied while any of them is off its branch: an unattended run installs
+only what every machine follows. `dotfiles apply` by hand still installs what
+is checked out. Repositories under `~/.sync` keep syncing the branch they are
+on.
+
+Sync merges an incoming commit into those checkouts, and so builds and runs
+its code, only when the keys this machine lists in
+`~/.config/dotfiles/trusted-signers` vouch for it. The check comes before
+anything reads the incoming tree; a commit that fails it leaves the checkout
+where it is and fails the run.
+[Trusted signers](docs/OPERATIONS.md#trusted-signers) covers the file and each
+refusal.
+
 Once the checkout uses the feature engine (it has `features/`), each sync runs
 `dotfiles apply` in the same run as the merge, so a pull that moves tracked
 files never leaves links to their old paths. Before it merges an upstream that
@@ -233,7 +274,14 @@ that one up to date in the same run.
 
 Full sync commits and pushes eligible changes. A busy lock or unavailable network
 is logged and skipped successfully; other operation failures return nonzero.
-Check `logs/sync.log` for the outcome. Runtime overrides are listed in the
+Items `dotfiles apply` leaves for you (its exit 1) are not a failed sync: they
+go to the attention file and `dotfiles doctor`. A full run records how it
+ended under `~/.local/state/dotfiles/`: `sync-completed` holds the time of the
+last run that completed, and `sync-failed` the time of the last that failed
+and up to 20 of its errors. A new terminal says when the last sync failed and
+no run has completed since, and `host-metrics collect` exports both times
+([sync outcome](docs/OPERATIONS.md#sync-outcome)).
+Check `logs/sync.log` for the detail. Runtime overrides are listed in the
 [configuration table](docs/OPERATIONS.md#configuration).
 
 ### LaunchAgents
@@ -431,8 +479,11 @@ profiles = ["base", "dev", "desktop", "studio", "personal"]
   next `apply`.
 - An overlay's `denylist.txt` lists the names it keeps private, one per line
   (`#` comments). Before sync publishes this repository it fails if a tracked
-  line names one, as a whole word in any case, and so does
-  `bin/check-private-names` (run it before pushing a branch). The lists stay
+  line names one, as a whole word in any case, or if any commit it is about to
+  push does, in its files or its message: a push publishes every commit, even
+  one a later commit undoes. `bin/check-private-names` runs both checks by
+  hand; before pushing a branch, give it the range
+  (`bin/check-private-names . origin/master HEAD`). The lists stay
   in the overlays, so public CI never sees them.
 
 | Exit status | Meaning |
@@ -1204,6 +1255,12 @@ current Go before the migration reaches it; see
    in each synced repository. The public config supplies the name. The
    context overlay or local Git config supplies the email.
 
+   Then write `~/.config/dotfiles/trusted-signers`, the keys whose commits
+   this machine installs
+   ([Trusted signers](docs/OPERATIONS.md#trusted-signers)). Until it exists,
+   sync merges no commit it receives, and says so in `logs/sync.log` and in
+   each new terminal.
+
 2. **Machine-specific packages** — create `Brewfile.local` in `~/.dotfiles/` (gitignored; sync installs it after the generated Brewfile):
 
    ```ruby
@@ -1228,9 +1285,10 @@ current Go before the migration reaches it; see
 - **Packages**: The `brew.*` features hold the curated package lists, split by role; `dotfiles apply` writes the enabled ones into `~/.config/dotfiles/generated/Brewfile`. Sync installs missing packages with `--no-upgrade` and disables Homebrew auto-update for this operation. Weekly updates own upgrades. Use `Brewfile.local` for machine-specific packages.
 - **Features**: Sync runs `dotfiles apply` right after the merge. Files are linked one at a time, so no directory in `$HOME` is a link into the repository and a tool writing next to its config never writes into the repository.
 - **Git sync**: Repositories with an unfinished merge, rebase, cherry-pick or bisect are skipped. Sync creates signed commits and merges and verifies signatures locally. A repository without a complete signing identity (user.name, user.email, user.signingkey and a working gpg.program) is only fast-forwarded: an overlay that supplies the identity still arrives, and the apply after it installs the identity. Its local edits, local commits or a diverged branch then fail the run until the identity is set. Source conflicts abort the merge; backup repositories retain their local-wins merge policy. Detached HEADs and branches without a matching `origin` tracking branch are skipped.
-- **Publishing**: Gitleaks scans staged dotfiles and outgoing commits with redacted output; auxiliary repos are not scanned. Missing tools, scan failures, signing failures and merge failures stop publication. GitHub verification is checked after the push and does not undo publication on failure; bad_email requires correcting the signing identity.
+- **Receiving**: The dotfiles checkout and the overlays take an incoming commit only when a key in this machine's `~/.config/dotfiles/trusted-signers` vouches for it, checked before the engine is built from it or a manifest planned with it ([Trusted signers](docs/OPERATIONS.md#trusted-signers)).
+- **Publishing**: Each attempt names its range once, the commit it fetched and the commit it will push, and every check reads those two: the signature of each outgoing commit, the Gitleaks scan (redacted output; auxiliary repos are not scanned), the private-name check over each outgoing commit's files and message, the push of that commit by name, and GitHub's verification of each. A commit made while the checks ran stays local for the next run. Missing tools, scan failures, signing failures and merge failures stop publication. GitHub verification is checked after the push and does not undo publication on failure; bad_email requires correcting the signing identity. The commit sync makes carries the date and names no machine.
 - **Locking**: macOS `lockf` holds `logs/sync.flock` open during sync and during the weekly update, so packages never upgrade while a sync runs `brew bundle` or `dotfiles apply` (`lib_sh/sync-lock.sh`). A sync that finds the lock held skips its run; the update waits up to `UPDATE_LOCK_WAIT` seconds (30 minutes) and runs its own sync inside its lock. Outside a terminal's foreground, a sync run is stopped, with everything it started, after `SYNC_RUN_TIMEOUT` seconds (2 hours), each `claude` or `codex` call in it after `SYNC_AGENT_CLI_TIMEOUT` (60 seconds), each `go build` of the engine after `SYNC_BUILD_TIMEOUT` (10 minutes), and an update run after `UPDATE_RUN_TIMEOUT` (4 hours), because launchd starts no new run of a job while one is still running, and a run that never returned would otherwise stop them all and hold the lock. A run in the foreground of a terminal has no deadlines, so sudo can ask there for a password ([Deadlines](docs/OPERATIONS.md#deadlines)). Each run gives the Go, mise and uv it starts caches of its own on the internal disk, so a scheduled run never waits on a macOS prompt for caches kept on an external drive ([Run caches](docs/OPERATIONS.md#run-caches)). The file remains after exit, and its presence does not mean the lock is held. Check availability with `sync.sh check`.
-- **Failures**: Sync returns a nonzero status when an operation fails and records the failure in `logs/sync.log`.
+- **Failures**: Sync returns a nonzero status when an operation fails, logs each failure as an `ERROR:` line in `logs/sync.log`, and records the run's end in `sync-failed` (above). A run that finds no network does no work, exits 0 and records nothing, so a machine that stays offline shows as one whose last completed sync grows old.
 - **Local overrides**: `machine.toml`, the stubs, `.gitconfig.local`, `.zshrc.local`, `.ssh/config.local`, `Brewfile.local` and `~/.config/spotlight/exclusions.local` are never tracked.
 
 ## Mackup: App Config Backup
@@ -1298,7 +1356,14 @@ tail -50 ~/.dotfiles/logs/sync.log
 
 # Run sync manually with verbose output
 ~/.dotfiles/sync.sh sync 2>&1
+
+# How the last full runs ended: the time, then a failed run's errors
+cat ~/.local/state/dotfiles/sync-failed ~/.local/state/dotfiles/sync-completed
 ```
+
+A line `<checkout> stays at its current commit: ...` means an incoming commit
+was refused or held back; [Sync failures](docs/OPERATIONS.md#sync-failures)
+lists each message.
 
 ## Adding New Dotfiles
 
@@ -1419,6 +1484,16 @@ secret scans cannot establish that every file is safe to publish. Review new
 files and use private remotes for auxiliary backups. See
 [sync recovery](docs/OPERATIONS.md#sync-failures) for signing, scans, conflicts, and
 post-push verification failures.
+
+It is also auto-pulled: every machine merges the default branch and runs what
+it holds, the engine, its hooks and its LaunchAgents, every four hours. Push
+access to the remote is therefore code execution on every machine, so sync
+installs an incoming commit only when a key in the machine's own
+`~/.config/dotfiles/trusted-signers` vouches for it, and installs nothing from
+a checkout left off its default branch
+([Trusted signers](docs/OPERATIONS.md#trusted-signers), with its limits). The
+installer's optional passwordless-sudo rule is checked with `visudo` before it
+is installed, and the sync and update logs are readable by their owner only.
 
 OpenCode listens on loopback by default, with HTTP basic auth and no TLS.
 `OPENCODE_HOSTNAME` opts in to another address; configure network protection
