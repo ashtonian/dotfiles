@@ -41,18 +41,22 @@ var (
 // Equal reports whether a and b are the same setting value. Numbers compare
 // by value, so 13 and 13.0 are equal, as the apps read them.
 func Equal(a, b any) bool {
-	return reflect.DeepEqual(normalize(a), normalize(b))
+	equal := reflect.DeepEqual(normalize(a), normalize(b))
+	return equal
 }
 
 func normalize(v any) any {
 	switch x := v.(type) {
 	case json.Number:
-		if f, err := x.Float64(); err == nil {
+		f, err := x.Float64()
+		if err == nil {
 			return f
 		}
-		return x.String()
+		text := x.String()
+		return text
 	case int64:
-		return float64(x)
+		widened := float64(x)
+		return widened
 	case []any:
 		out := make([]any, len(x))
 		for i, e := range x {
@@ -79,25 +83,29 @@ func CheckValue(v any) error {
 		return nil
 	case float64:
 		if math.IsNaN(x) || math.IsInf(x, 0) {
-			return fmt.Errorf("%v has no JSON form", x)
+			err := fmt.Errorf("%v has no JSON form", x)
+			return err
 		}
 		return nil
 	case []any:
 		for _, e := range x {
-			if err := CheckValue(e); err != nil {
+			err := CheckValue(e)
+			if err != nil {
 				return err
 			}
 		}
 		return nil
 	case map[string]any:
 		for _, e := range x {
-			if err := CheckValue(e); err != nil {
+			err := CheckValue(e)
+			if err != nil {
 				return err
 			}
 		}
 		return nil
 	default:
-		return fmt.Errorf("a %T is not a setting value; use a string, number, boolean, array or inline table", v)
+		err := fmt.Errorf("a %T is not a setting value; use a string, number, boolean, array or inline table", v)
+		return err
 	}
 }
 
@@ -107,11 +115,14 @@ func DecodeJSON(data []byte) (any, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	var v any
-	if err := dec.Decode(&v); err != nil {
+	err := dec.Decode(&v)
+	if err != nil {
 		return nil, err
 	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return nil, errors.New("more than one JSON value")
+	_, err = dec.Token()
+	if !errors.Is(err, io.EOF) {
+		err = errors.New("more than one JSON value")
+		return nil, err
 	}
 	return v, nil
 }
@@ -122,10 +133,12 @@ func EncodeJSON(v any) ([]byte, error) {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
+	err := enc.Encode(v)
+	if err != nil {
 		return nil, err
 	}
-	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
+	trimmed := bytes.TrimSuffix(b.Bytes(), []byte("\n"))
+	return trimmed, nil
 }
 
 var bareKey = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -136,7 +149,8 @@ func EncodeKey(key string) string {
 	if bareKey.MatchString(key) {
 		return key
 	}
-	return encodeString(key)
+	quoted := encodeString(key)
+	return quoted
 }
 
 // EncodeTOML renders v as a TOML inline value, the form a prefs file line and
@@ -144,17 +158,22 @@ func EncodeKey(key string) string {
 func EncodeTOML(v any) (string, error) {
 	switch x := v.(type) {
 	case string:
-		return encodeString(x), nil
+		encoded := encodeString(x)
+		return encoded, nil
 	case bool:
-		return strconv.FormatBool(x), nil
+		encoded := strconv.FormatBool(x)
+		return encoded, nil
 	case int64:
-		return strconv.FormatInt(x, 10), nil
+		encoded := strconv.FormatInt(x, 10)
+		return encoded, nil
 	case json.Number:
 		// A JSON number is a TOML number spelled the same way, and keeps
 		// whether it was an integer or a float.
-		return x.String(), nil
+		encoded := x.String()
+		return encoded, nil
 	case float64:
-		if err := CheckValue(x); err != nil {
+		err := CheckValue(x)
+		if err != nil {
 			return "", err
 		}
 		s := strconv.FormatFloat(x, 'g', -1, 64)
@@ -171,7 +190,8 @@ func EncodeTOML(v any) (string, error) {
 			}
 			parts[i] = p
 		}
-		return "[" + strings.Join(parts, ", ") + "]", nil
+		encoded := "[" + strings.Join(parts, ", ") + "]"
+		return encoded, nil
 	case map[string]any:
 		if len(x) == 0 {
 			return "{}", nil
@@ -185,11 +205,14 @@ func EncodeTOML(v any) (string, error) {
 			}
 			parts[i] = EncodeKey(k) + " = " + p
 		}
-		return "{ " + strings.Join(parts, ", ") + " }", nil
+		encoded := "{ " + strings.Join(parts, ", ") + " }"
+		return encoded, nil
 	case nil:
-		return "", errors.New("null has no TOML form")
+		err := errors.New("null has no TOML form")
+		return "", err
 	default:
-		return "", fmt.Errorf("a %T has no TOML form", v)
+		err := fmt.Errorf("a %T has no TOML form", v)
+		return "", err
 	}
 }
 
@@ -201,5 +224,6 @@ func encodeString(s string) string {
 		// A Go string always encodes; invalid UTF-8 becomes U+FFFD.
 		panic(err)
 	}
-	return strings.ReplaceAll(string(quoted), "\x7f", `\u007f`)
+	replaceAll := strings.ReplaceAll(string(quoted), "\x7f", `\u007f`)
+	return replaceAll
 }
