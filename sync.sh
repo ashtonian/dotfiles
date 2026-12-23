@@ -55,7 +55,6 @@ SYNC_BUILD_TIMEOUT="${SYNC_BUILD_TIMEOUT:-600}"
 
 log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" | tee -a "$LOG_FILE"; }
 run_logged() { "$@" 2>&1 | tee -a "$LOG_FILE"; }
-stable_host() { scutil --get LocalHostName 2>/dev/null || hostname -s; }
 
 # acquire_lock: take the sync lock without waiting (lib_sh/sync-lock.sh). A
 # scheduled sync that finds a run in progress has nothing to add to it.
@@ -292,7 +291,8 @@ commit_tracked_edits() (
         *) return "$status" ;;
     esac
     scan_dotfiles --staged || return
-    run_logged git commit -S -m "auto: sync $(date '+%Y-%m-%d %H:%M') from $(stable_host)" || return
+    # The subject names no machine: the public checkout publishes it.
+    run_logged git commit -S -m "auto: sync $(date '+%Y-%m-%d %H:%M')" || return
 
     # Once HEAD has moved the prepared index belongs with it. Leave the lock
     # for recovery if the rename fails, and never unlink a subsequent owner's.

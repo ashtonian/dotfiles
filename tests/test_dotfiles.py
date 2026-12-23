@@ -1237,7 +1237,8 @@ class SyncGit(SignedRepo):
         (self.repo / 'new-file').write_text('dropped here by a tool\n')
         p = self.sync()
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertTrue(self.git('log', '-1', '--format=%s').startswith('auto: sync'))
+        self.assertRegex(self.git('log', '-1', '--format=%B'), r'\Aauto: sync \d{4}-\d{2}-\d{2} \d{2}:\d{2}\n+\Z',
+                         'the message names no machine')
         self.assertEqual(self.git('show', '--name-only', '--format=', 'HEAD').split(), ['tracked'])
         self.assertIn('?? new-file', self.git('status', '--porcelain'))
         self.assertIn('1 untracked file', p.stdout)
