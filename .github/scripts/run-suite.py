@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the Python suite, and fail when a test skips for a reason not allowed.
 
-Usage: run-suite.py [-s DIR] [-p PATTERN] [--allow-skip REGEX]...
+Usage: run-suite.py [-s DIR] [-t DIR] [-p PATTERN] [--allow-skip REGEX]...
 
 A test that lacks a prerequisite skips itself. On a developer's machine that
 is the right answer; in CI it hides that the test never runs. Each
@@ -9,7 +9,9 @@ is the right answer; in CI it hides that the test never runs. Each
 names a skip this run accepts. Any other skip fails the run, so a workflow
 either installs the prerequisite or allows the skip where a reader sees it.
 
-  -s DIR      the directory holding the tests (default: tests)
+  -s DIR      the package holding the tests (default: tests)
+  -t DIR      the directory that package is imported from, so that a test file
+              imports what the tests share as `tests.<module>` (default: .)
   -p PATTERN  the test files to load (default: test*.py)
 
 Exit status: 0 passed, 1 a failure, an error or a skip not allowed, 64 usage.
@@ -45,11 +47,12 @@ def allowed(reason, patterns):
 def main(argv):
     parser = Usage(prog='run-suite.py', add_help=False)
     parser.add_argument('-s', dest='start', default='tests')
+    parser.add_argument('-t', dest='top', default='.')
     parser.add_argument('-p', dest='pattern', default='test*.py')
     parser.add_argument('--allow-skip', dest='allow', action='append', default=[], type=skip_pattern)
     options = parser.parse_args(argv[1:])
 
-    suite = unittest.defaultTestLoader.discover(options.start, pattern=options.pattern)
+    suite = unittest.defaultTestLoader.discover(options.start, pattern=options.pattern, top_level_dir=options.top)
     runner = unittest.TextTestRunner(verbosity=2)
     result = runner.run(suite)
 

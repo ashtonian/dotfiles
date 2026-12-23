@@ -158,10 +158,12 @@ SAMPLE_TESTS = '''\
 import os
 import unittest
 
+from tests.sample_support import WIDGET
+
 
 class Sample(unittest.TestCase):
     def test_passes(self):
-        pass
+        self.assertEqual(WIDGET, 'widget')
 
     def test_needs_a_widget(self):
         self.skipTest('widget required')
@@ -177,6 +179,9 @@ class RunSuite(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         (self.root / 'tests').mkdir()
+        (self.root / 'tests/__init__.py').write_text('')
+        # What a suite's files share, imported as the suite's own do.
+        (self.root / 'tests/sample_support.py').write_text("WIDGET = 'widget'\n")
         (self.root / 'tests/test_sample.py').write_text(SAMPLE_TESTS)
         self.env = os.environ.copy()
         self.env.pop('SAMPLE_FAILS', None)
@@ -195,6 +200,13 @@ class RunSuite(unittest.TestCase):
         p = self.run_suite('--allow-skip', '^widget required$')
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn('run-suite: 1 skipped, allowed: widget required\n', p.stderr)
+        self.assertIn('Ran 3 tests', p.stderr)
+
+    def test_a_test_file_that_cannot_be_loaded_fails_the_run(self):
+        (self.root / 'tests/test_broken.py').write_text('from tests.absent import NOTHING\n')
+        p = self.run_suite('--allow-skip', 'widget')
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("No module named 'tests.absent'", p.stderr)
 
     def test_allowing_one_skip_does_not_allow_another(self):
         p = self.run_suite('--allow-skip', '^gadget required$')
