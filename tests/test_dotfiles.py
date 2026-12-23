@@ -1,3 +1,4 @@
+import fcntl
 import hashlib
 import json
 import os
@@ -2077,9 +2078,8 @@ esac''')
         self.assertNotIn('Applying again', again.stdout, 'a run that installs nothing applies once')
 
 
-@unittest.skipUnless(shutil.which('go'), 'Go required to build the engine')
-class RealFeatures(Fixture):
-    """The repository's own features and profiles, applied by the real engine to a fresh home."""
+class EngineBinary(Fixture):
+    """This checkout's engine, built once for the class, and a fresh home for each test."""
 
     @classmethod
     def setUpClass(cls):
@@ -2087,7 +2087,6 @@ class RealFeatures(Fixture):
         cls.engine = Path(cls.build.name) / 'dotfiles'
         subprocess.run(['go', 'build', '-trimpath', '-o', str(cls.engine), './cmd/dotfiles'],
                        cwd=ROOT, check=True, env=dict(os.environ, GOTOOLCHAIN='local'), timeout=300)
-        cls.drive_exec = build_drive_exec(Path(cls.build.name) / 'drive-exec') if sys.platform == 'darwin' else None
 
     @classmethod
     def tearDownClass(cls):
@@ -2097,12 +2096,251 @@ class RealFeatures(Fixture):
         super().setUp()
         self.home = self.path / 'home'
         self.home.mkdir()
+        self.env.update(HOME=str(self.home), XDG_CONFIG_HOME=str(self.home / '.config'),
+                        XDG_STATE_HOME=str(self.home / '.local/state'))
+
+
+@unittest.skipUnless(shutil.which('go'), 'Go required to build the engine')
+class EngineCommands(EngineBinary):
+    """The real engine's commands on a small checkout: the flags each one takes, what a run
+    does while another holds the apply lock, and what a run that stops early leaves."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.path / 'checkout'
+        self.state = self.home / '.local/state/dotfiles'
+        self.machine = self.home / '.config/dotfiles/machine.toml'
+        self.link = self.home / '.config/one/config'
+        self.copy = self.home / '.config/two/settings'
+        self.source = self.repo / 'features/tool.two/home/.config/two/settings'
+        files = {
+            'features/tool.one/feature.toml': 'id = "tool.one"\ndescription = "one"\ncategory = "tools"\n\n'
+                                              '[provides]\nlink = [".config/one/config"]\n',
+            'features/tool.one/home/.config/one/config': 'one\n',
+            'features/tool.two/feature.toml': 'id = "tool.two"\ndescription = "two"\ncategory = "tools"\n\n'
+                                              '[provides]\ncopy = [".config/two/settings"]\n',
+            'features/tool.two/home/.config/two/settings': 'shared\n',
+            'profiles/base.toml': enabling('tool.one'),
+            'profiles/extra.toml': enabling('tool.two'),
+        }
+        for name, text in files.items():
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text(text)
+        # Tracked is enough for the engine; nothing here needs a commit.
+        subprocess.run(['git', 'init', '-q', str(self.repo)], env=self.env, check=True, capture_output=True)
+        subprocess.run(['git', '-C', str(self.repo), 'add', '.'], env=self.env, check=True, capture_output=True)
+
+    def command(self, command, *args):
+        return [str(self.engine), command, '--home', str(self.home), '--repo', str(self.repo), *args]
+
+    def dotfiles(self, command, *args):
+        return subprocess.run(self.command(command, *args), env=self.env, capture_output=True, text=True, timeout=60)
+
+    def ok(self, command, *args):
+        p = self.dotfiles(command, *args)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        return p
+
+    def snapshot(self):
+        """Every file under the home and the checkout, with its content: what a refused run leaves alone."""
+        found = {}
+        for root in (self.home, self.repo):
+            for path in sorted(root.rglob('*')):
+                if '.git' in path.parts or (path.is_dir() and not path.is_symlink()):
+                    continue
+                found[str(path)] = os.readlink(path) if path.is_symlink() else path.read_bytes()
+        return found
+
+    def hold_lock(self):
+        """Hold the apply lock as a run does, until release_lock or the end of the test."""
+        self.state.mkdir(parents=True, exist_ok=True)
+        lock = open(self.state / 'apply.lock', 'a+')
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return lock
+
+    def release_lock(self, lock):
+        lock.close()
+
+    def waiter(self, command, *args):
+        """Start COMMAND while the lock is held, and return it once it says it is waiting."""
+        proc = subprocess.Popen(self.command(command, *args), env=self.env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE)
+        self.addCleanup(proc.kill)
+        deadline = time.monotonic() + 30
+        seen = b''
+        while b'for another dotfiles run to finish' not in seen:
+            ready, _, _ = select.select([proc.stderr], [], [], max(deadline - time.monotonic(), 0))
+            self.assertTrue(ready, f'the run did not say it was waiting: {seen!r}')
+            chunk = os.read(proc.stderr.fileno(), 4096)
+            self.assertTrue(chunk, f'the run ended without waiting: {seen!r}')
+            seen += chunk
+        return proc
+
+    def finish(self, proc):
+        out, err = proc.communicate(timeout=60)
+        return proc.returncode, out.decode(), err.decode()
+
+    def test_a_command_refuses_a_flag_it_does_not_act_on_before_changing_anything(self):
+        before = self.snapshot()
+        p = self.dotfiles('init', '--dry-run', '--profiles', 'base')
+        self.assertEqual(p.returncode, 64, p.stdout + p.stderr)
+        self.assertIn('flag provided but not defined: -dry-run', p.stderr)
+        self.assertEqual(self.snapshot(), before, 'no machine manifest was written')
+
+        self.ok('init', '--profiles', 'base,extra')
+        self.ok('apply')
+        self.copy.write_text('edited here\n')
+        before = self.snapshot()
+        refused = [('init', '--dry-run', '--force', '--profiles', 'base'),
+                   ('adopt', '--dry-run', str(self.copy)),
+                   ('forget', '--dry-run', 'muxy:appearance.dark_theme'),
+                   ('adopt', '--sudo', str(self.copy)),
+                   ('doctor', '--sudo'),
+                   ('doctor', '--dry-run'),
+                   ('status', '--force'),
+                   ('check', '--json'),
+                   ('overlays', '--lock-wait', '1s')]
+        for command, *args in refused:
+            with self.subTest(command=command, flag=args[0]):
+                p = self.dotfiles(command, *args)
+                self.assertEqual(p.returncode, 64, p.stdout + p.stderr)
+                self.assertIn(f'flag provided but not defined: -{args[0].lstrip("-")}', p.stderr)
+                self.assertIn(f'Usage of dotfiles {command}:', p.stderr)
+                self.assertEqual(self.snapshot(), before)
+
+    def test_apply_dry_run_reports_and_changes_nothing(self):
+        self.ok('init', '--profiles', 'base')
+        before = self.snapshot()
+        p = self.dotfiles('apply', '--dry-run')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn(f'would link        {self.link}', p.stdout)
+        self.assertEqual(self.snapshot(), before, 'not the link, the state nor the attention file')
+        p = self.dotfiles('apply', '--dry-run', '--sudo')
+        self.assertEqual((p.returncode, p.stderr),
+                         (64, 'dotfiles apply: --sudo runs hooks, so it does not go with --dry-run\n'))
+
+    def test_adopt_makes_a_local_edit_the_checkouts_version(self):
+        self.ok('init', '--profiles', 'base,extra')
+        self.ok('apply')
+        self.copy.write_text('edited here\n')
+        p = self.dotfiles('doctor')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn(f'problem     {self.copy}:', p.stdout)
+
+        p = self.ok('adopt', str(self.copy))
+        self.assertIn(f'adopt       {self.copy} -> {self.source}', p.stdout)
+        self.assertEqual(self.source.read_text(), 'edited here\n')
+        self.assertEqual(self.ok('doctor').stdout, '')
+
+        p = self.dotfiles('adopt', str(self.link))
+        self.assertEqual(p.returncode, 64, p.stdout + p.stderr)
+
+    def test_init_writes_the_whole_manifest_or_none(self):
+        p = self.ok('init', '--profiles', 'base')
+        self.assertEqual([f.name for f in self.machine.parent.iterdir()], ['machine.toml'])
+        self.assertEqual(tomllib.loads(self.machine.read_text())['profiles'], ['base'])
+        self.assertEqual(stat.S_IMODE(self.machine.stat().st_mode), 0o644)
+        self.assertIn(f'wrote {self.machine}', p.stdout)
+
+        p = self.dotfiles('init', '--profiles', 'base,nonesuch', '--force')
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertEqual(tomllib.loads(self.machine.read_text())['profiles'], ['base'],
+                         'a manifest that would not load is not written')
+
+    def test_a_queued_apply_installs_what_the_manifest_says_once_it_has_the_lock(self):
+        self.ok('init', '--profiles', 'base,extra')
+        lock = self.hold_lock()
+        proc = self.waiter('apply')
+        self.assertFalse(self.link.is_symlink(), 'nothing is installed while another run holds the lock')
+        # The owner turns tool.two off while the run waits.
+        self.machine.write_text('profiles = ["base"]\n')
+        self.release_lock(lock)
+
+        status, out, err = self.finish(proc)
+        self.assertEqual(status, 0, out + err)
+        self.assertTrue(self.link.is_symlink(), 'tool.one, still enabled, is installed')
+        self.assertFalse(self.copy.exists(), 'tool.two was turned off before the run had the lock')
+        self.assertNotIn('two', out)
+
+    def test_a_queued_adopt_refuses_what_the_manifest_no_longer_manages(self):
+        self.ok('init', '--profiles', 'base,extra')
+        self.ok('apply')
+        self.copy.write_text('edited here\n')
+        lock = self.hold_lock()
+        proc = self.waiter('adopt', str(self.copy))
+        self.machine.write_text('profiles = ["base"]\n')
+        self.release_lock(lock)
+
+        status, out, err = self.finish(proc)
+        self.assertEqual(status, 64, out + err)
+        self.assertEqual(self.source.read_text(), 'shared\n', 'the checkout keeps its version')
+
+    def test_a_run_that_cannot_get_the_lock_changes_nothing(self):
+        self.ok('init', '--profiles', 'base,extra')
+        self.ok('apply')
+        self.copy.write_text('edited here\n')
+        self.machine.write_text('profiles = ["base"]\n')
+        self.hold_lock()
+        before = self.snapshot()
+        for command, *args in (('apply',), ('adopt', str(self.copy)), ('forget', 'muxy:appearance.dark_theme')):
+            with self.subTest(command=command):
+                p = self.dotfiles(command, '--lock-wait', '300ms', *args)
+                self.assertEqual(p.returncode, 70, p.stdout + p.stderr)
+                self.assertIn(f'another dotfiles run holds {self.state}/apply.lock', p.stderr)
+                self.assertEqual(self.snapshot(), before)
+        # A preview takes no lock.
+        p = self.dotfiles('doctor')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertNotIn('waiting up to', p.stderr)
+
+    def test_an_apply_that_stops_early_says_so_where_the_owner_looks(self):
+        attention = self.state / 'attention'
+        self.ok('init', '--profiles', 'base')
+        self.ok('apply')
+        self.assertFalse(attention.exists())
+
+        # What an earlier run left, and a manifest the next one cannot use.
+        attention.write_text('tool.one: an earlier problem\n')
+        self.machine.write_text('profiles = ["base", "nonesuch"]\n')
+        p = self.dotfiles('apply')
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        lines = attention.read_text().splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith('apply did not finish: '), lines)
+        self.assertIn('nonesuch', lines[0])
+
+        self.machine.write_text('profiles = ["base"]\n')
+        self.ok('apply')
+        self.assertFalse(attention.exists(), 'a run that finishes with nothing left removes the notice')
+
+    def test_a_report_that_cannot_be_written_is_a_failure(self):
+        self.ok('init', '--profiles', 'base')
+        unwritable = self.path / 'read-only'
+        unwritable.write_text('')
+        for command in ('check', 'status', 'apply'):
+            with self.subTest(command=command), open(unwritable) as not_writable:
+                p = subprocess.run(self.command(command), env=self.env, stdout=not_writable,
+                                   stderr=subprocess.PIPE, text=True, timeout=60)
+                self.assertEqual(p.returncode, 70, p.stderr)
+                self.assertIn('dotfiles: writing output:', p.stderr)
+
+
+@unittest.skipUnless(shutil.which('go'), 'Go required to build the engine')
+class RealFeatures(EngineBinary):
+    """The repository's own features and profiles, applied by the real engine to a fresh home."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.drive_exec = build_drive_exec(Path(cls.build.name) / 'drive-exec') if sys.platform == 'darwin' else None
+
+    def setUp(self):
+        super().setUp()
         if sys.platform == 'darwin':
             # Every macOS account has one; macos.spotlight's check would
             # otherwise see the LaunchAgent step create it after the hooks ran.
             (self.home / 'Library/Logs').mkdir(parents=True)
-        self.env.update(HOME=str(self.home), XDG_CONFIG_HOME=str(self.home / '.config'),
-                        XDG_STATE_HOME=str(self.home / '.local/state'))
         # Never the Muxy installed on this computer: install_muxy() points
         # here at a stand-in.
         self.env['DOTFILES_MUXY_APP'] = str(self.path / 'no-muxy.app')

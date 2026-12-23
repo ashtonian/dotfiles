@@ -12,10 +12,14 @@ import (
 	"time"
 )
 
+// lockPoll is how often Lock looks again at a lock another run holds.
+const lockPoll = 200 * time.Millisecond
+
 // Lock holds an exclusive advisory lock on path until the returned unlock is
-// called, so a scheduled run and a manual one never apply at the same time. It
+// called, so a scheduled run and a manual one never work on the machine at the
+// same time. When another run holds the lock, Lock calls waiting once and then
 // waits until ctx ends.
-func Lock(ctx context.Context, path string) (func() error, error) {
+func Lock(ctx context.Context, path string, waiting func()) (func() error, error) {
 	err := os.MkdirAll(filepath.Dir(path), 0o700)
 	if err != nil {
 		err = fmt.Errorf("create lock directory: %w", err)
@@ -27,6 +31,7 @@ func Lock(ctx context.Context, path string) (func() error, error) {
 		return nil, err
 	}
 	fd := int(f.Fd())
+	told := false
 	for {
 		err = syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
@@ -43,12 +48,16 @@ func Lock(ctx context.Context, path string) (func() error, error) {
 			err = fmt.Errorf("lock %s: %w", path, errors.Join(err, closeErr))
 			return nil, err
 		}
+		if !told {
+			waiting()
+			told = true
+		}
 		select {
 		case <-ctx.Done():
 			closeErr := f.Close()
-			err = fmt.Errorf("another dotfiles apply holds %s: %w", path, errors.Join(ctx.Err(), closeErr))
+			err = fmt.Errorf("another dotfiles run holds %s: %w", path, errors.Join(ctx.Err(), closeErr))
 			return nil, err
-		case <-time.After(200 * time.Millisecond):
+		case <-time.After(lockPoll):
 		}
 	}
 }
