@@ -19,17 +19,27 @@ func feature(id string, opts ...featureOpt) *manifest.Feature {
 	return f
 }
 
-func on(f *manifest.Feature)             { f.Default = true }
-func requires(ids ...string) featureOpt  { return func(f *manifest.Feature) { f.Requires = ids } }
-func conflicts(ids ...string) featureOpt { return func(f *manifest.Feature) { f.Conflicts = ids } }
-func platforms(p ...string) featureOpt   { return func(f *manifest.Feature) { f.Platforms = p } }
+func on(f *manifest.Feature) { f.Default = true }
+func requires(ids ...string) featureOpt {
+	opt := func(f *manifest.Feature) { f.Requires = ids }
+	return opt
+}
+func conflicts(ids ...string) featureOpt {
+	opt := func(f *manifest.Feature) { f.Conflicts = ids }
+	return opt
+}
+func platforms(p ...string) featureOpt {
+	opt := func(f *manifest.Feature) { f.Platforms = p }
+	return opt
+}
 func setting(name string, s manifest.Setting) featureOpt {
-	return func(f *manifest.Feature) {
+	opt := func(f *manifest.Feature) {
 		if f.Settings == nil {
 			f.Settings = map[string]manifest.Setting{}
 		}
 		f.Settings[name] = s
 	}
+	return opt
 }
 
 func catalog(fs ...*manifest.Feature) map[string]*manifest.Feature {
