@@ -53,18 +53,18 @@ relocate the installer or rewrite LaunchAgent templates.
 | `GOPATH` | Directory path | `~/go` | Go workspace and its bin path |
 | `UV_PYTHON_PREFERENCE` | `only-managed`, `managed`, `system`, `only-system` | `system` where Homebrew is installed | uv prefers an installed interpreter (Homebrew's `python3` comes first on PATH) over its own downloads, so `uvx` and `uv run` inherit Homebrew Python's Local Network grant; a project or `--python` request Homebrew cannot meet still gets a uv build, which cannot reach the LAN ([Agent troubleshooting](#agent-troubleshooting)) |
 | `GOTOOLCHAIN` | Go toolchain selection | `auto` | Run the Go on PATH (mise's pinned release, or a project's `.go-version`) unless the module's `go.mod`/`go.work` needs a newer one, which the `go` command downloads through `GOPROXY`, checked against `GOSUMDB`; `local` never switches. Setting `go.toolchain` (feature `tool.mise`), exported by the generated `env.sh` for every shell and agent; a value already in the environment wins |
-| `DOTFILES_MISE_CANARY` | LocalHostName | empty; the base profile sets `studio` | `dotfiles-update.sh`: the one machine whose weekly run moves the Go pin in `conf.d/dotfiles.toml` to its minor's newest patch and commits it. Setting `mise.canary` (feature `tool.mise`), exported by the generated `env.sh` |
-| `PLAYWRIGHT_BROWSERS_PATH` | Directory path | unset (Playwright's own default); the `studio` profile sets `/Volumes/E2TB/cache/ms-playwright` | Browser builds Playwright downloads. Setting `paths.playwright_browsers` (feature `shell.env`), exported by the generated `env.sh`; a value already in the environment wins |
+| `DOTFILES_MISE_CANARY` | LocalHostName | empty; a context's overlay profile names its one machine | `dotfiles-update.sh`: the one machine whose weekly run moves the Go pin in `conf.d/dotfiles.toml` to its minor's newest patch and commits it. Setting `mise.canary` (feature `tool.mise`), exported by the generated `env.sh` |
+| `PLAYWRIGHT_BROWSERS_PATH` | Directory path | unset (Playwright's own default); a host profile or `machine.toml` sets it, such as `/Volumes/Cache/ms-playwright` | Browser builds Playwright downloads. Setting `paths.playwright_browsers` (feature `shell.env`), exported by the generated `env.sh`; a value already in the environment wins |
 | `HELM_REGISTRY_CONFIG` | File path | setting `helm.registry_config`: `~/.config/helm/registry/config.json` | The registry config helm reads and `helm registry login` writes, in every shell and agent and in the helm `kustomize build --enable-helm` runs, which gets a temporary `HELM_CONFIG_HOME`. Feature `tool.helm` creates the file once with a placeholder entry, so helm's own config never sends it to the keychain ([Helm OCI charts](../README.md#helm-oci-charts)). Exported by the generated `env.sh`; a value already in the environment wins |
 | `GO_CACHE_TRIM_HOURS` | Whole hours, at least 2 | `24` | `bin/go-cache-trim`: delete Go build cache entries unused this long; set in the `tool.go-cache-trim` feature's template |
 | `GO_CACHE_TRIM_MAX_GIB` | GiB above 0, decimals allowed | `400` | `bin/go-cache-trim`: the size cap for each cache; once entries past `GO_CACHE_TRIM_HOURS` are gone, it deletes the least recently used of the rest until the cache fits, never one used in the last two hours; set in the `tool.go-cache-trim` feature's template |
-| `GO_EXTRA_BUILD_CACHES` | Colon-separated directory paths | unset (only `go env GOCACHE`); the `studio` profile sets `/Volumes/E2TB2/cache/go/build` | `bin/go-cache-trim`: Go build caches to trim besides `go env GOCACHE`, such as one a checkout's `mise.toml` points `GOCACHE` at. Setting `paths.go_extra_build_caches` (feature `shell.env`), exported by the generated `env.sh`, which the job reads itself because launchd starts it without a shell |
+| `GO_EXTRA_BUILD_CACHES` | Colon-separated directory paths | unset (only `go env GOCACHE`); a host profile or `machine.toml` sets it, such as `/Volumes/Cache/go/build` | `bin/go-cache-trim`: Go build caches to trim besides `go env GOCACHE`, such as one a checkout's `mise.toml` points `GOCACHE` at. Setting `paths.go_extra_build_caches` (feature `shell.env`), exported by the generated `env.sh`, which the job reads itself because launchd starts it without a shell |
 | `DISK_HYGIENE_SCRATCH_DAYS` | Whole days, at least 1 | `7` | `bin/disk-hygiene`: delete a Claude Code session's scratch once nothing in it was used this long; set in the `macos.disk-hygiene` feature's template |
 | `DISK_HYGIENE_CACHE_DAYS` | Whole days, at least 1 | `14` | `bin/disk-hygiene`: delete a tool's cache directory, a key of a keyed cache, or a goimports or pnpm cache file once unused this long; set in the template |
 | `DISK_HYGIENE_TRANSCRIPT_DAYS` | Whole days, at least 1 | `90` | `bin/disk-hygiene`: delete a Codex session under `CODEX_HOME` (`~/.codex`) through `codex delete` once its transcript has not been written this long, a longer window than the 30 days Claude Code's `cleanupPeriodDays` default keeps its own transcripts; set in the template |
 | `DISK_HYGIENE_KEYED` | Space-separated names | setting `disk_hygiene.keyed`, empty unless a profile sets it | Cache directories holding one subdirectory per branch, agent or tool version; `bin/disk-hygiene` prunes these a subdirectory at a time instead of whole. They are repository names, so an overlay's profile sets them; the environment wins over the setting. Empty: none |
 | `DISK_HYGIENE_KEEP` | Space-separated names | empty | Cache directories `bin/disk-hygiene` never deletes, for a cache that is expensive to rebuild and used less often than the window |
-| `DISK_HYGIENE_CACHE_DRIVE` | Directory path (a drive under `/Volumes`) | setting `disk_hygiene.cache_drive`: unset; the `studio` profile sets `/Volumes/E2TB`, other machines set it in their manifest | `bin/disk-hygiene` moves each cache in `DISK_HYGIENE_RELOCATE` to `<drive>/cache/xdg/<name>` and leaves a link in its usual place, while this drive is mounted. Unset: caches stay where their tools put them; the environment wins over the setting |
+| `DISK_HYGIENE_CACHE_DRIVE` | Directory path (a drive under `/Volumes`) | setting `disk_hygiene.cache_drive`: unset; a host profile or `machine.toml` sets it, such as `/Volumes/Cache` | `bin/disk-hygiene` moves each cache in `DISK_HYGIENE_RELOCATE` to `<drive>/cache/xdg/<name>` and leaves a link in its usual place, while this drive is mounted. Unset: caches stay where their tools put them; the environment wins over the setting |
 | `DISK_HYGIENE_RELOCATE` | Space-separated `<path under HOME>[=<name>]` | `Library/Caches/{go-build,gopls,goimports,golangci-lint,staticcheck,grype,mise}`, `.cache/{uv,puppeteer,zig,codebase-memory-mcp}`, `.npm/_cacache=npm`, `.terraform.d/plugin-cache=terraform-plugin-cache` | The caches `DISK_HYGIENE_CACHE_DRIVE` takes. `<name>` defaults to the path's last part; caches with the same name share one directory, as they should when one tool caches under both `~/Library/Caches` and `XDG_CACHE_HOME`. Only caches that rebuild on their own belong here |
 | `DISK_HYGIENE_TMP` | Directory path | `/private/tmp` | Where sessions started without `CLAUDE_CODE_TMPDIR` keep their scratch |
 | `DISK_HYGIENE_VOLUMES` | Directory path | `/Volumes` | Its directories are the drives whose `tmp`, `cache/xdg` and `.pnpm-store` `bin/disk-hygiene` prunes |
@@ -473,8 +473,9 @@ minutes. Entries a run could not reach, for example because the volume dropped,
 stay until the next run deletes them.
 
 The cache's location and build flags are Go's own settings (`go env -w`, stored
-in `$(go env GOENV)`): `GOCACHE`, `GOMODCACHE` and `GOTMPDIR` under
-`/Volumes/E2TB/cache/go/`, and `GOFLAGS=-trimpath`. Without `-trimpath`, Go keys
+in `$(go env GOENV)`): `GOCACHE`, `GOMODCACHE` and `GOTMPDIR`, which a machine
+with a cache drive points under `<drive>/cache/go/`, and `GOFLAGS=-trimpath`.
+Without `-trimpath`, Go keys
 every compiled package by its checkout's absolute directory, so each agent
 checkout of the same commit filled the cache with its own copy; with it, they
 share one entry. A test that locates files from `runtime.Caller` sees a
@@ -554,7 +555,7 @@ starts a cache on the internal disk, which the next run with the drive mounted
 moves again. A log line `cache drive ... is not mounted` says the same.
 
 A `claudemore` or `claudemax` session started in a directory on a drive under
-`/Volumes` (`~/workgroups` resolves to E2TB) keeps its scratch in `<drive>/tmp`
+`/Volumes` (a `~/workgroups` that links to one counts) keeps its scratch in `<drive>/tmp`
 (`CLAUDE_CODE_TMPDIR`) and its commands' caches in `<drive>/cache/xdg`
 (`DOTFILES_CACHE_HOME`, which `env.sh` exports as `XDG_CACHE_HOME` in the
 session's shells). A session already running keeps what it started with until
@@ -1034,10 +1035,10 @@ started outside this login`) mean something keeps stopping the agent: look for
 
 `com.ashtonian.muxy-reconcile` runs `muxy-reconcile`, which keeps the
 `[[servers]]` tables of Muxy's `settings.toml` in step with the lists in
-`~/.config/muxy/servers.d/` (each context's overlay links one). While the
-setting `muxy.reconcile` is `report`, the default, a run only logs what it would
-change (`diff:` lines, then `report: would change ...`) and writes nothing; a Mac
-moves to `apply` in its own `machine.toml`, the Mac mini first
+`~/.config/muxy/servers.d/` (each context's overlay links one). A run makes
+the change it computes. While the setting `muxy.reconcile` is `report` in a
+Mac's `machine.toml`, a run there only logs what it would change (`diff:`
+lines, then `report: would change ...`) and writes nothing
 ([Rollout](MUXY.md#rollout)). A run that finds nothing to change writes nothing
 and does not start Muxy. Its exit status: 0 in step, changed or reported, 1 Muxy
 refused the file or a command failed, 2 a bad list, `muxy.reconcile` or
@@ -1140,7 +1141,7 @@ converts them; nothing needs removing by hand.
 Before the migration reaches the machine:
 
 1. Write its manifest with the profiles from the README's machine table, for
-   example on the Mac mini:
+   example on a Mac that is also a server:
 
    ```sh
    mkdir -p ~/.config/dotfiles

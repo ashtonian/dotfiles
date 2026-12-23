@@ -79,7 +79,7 @@ processors:
       - pattern: '^(prompt|prompt_text|response|tool_input|tool_parameters|arguments|output|error|error[.]message|auth[.]error|body|body_ref|diff|hook_definitions|redacted_settings)$'
         action: delete
 
-  # The source name enrolled with this host's token (studio, mbp, mini). The
+  # The source name enrolled with this host's token, one per machine. The
   # gateway indexes Loki streams and Mimir series by it.
   resource/host:
     attributes:
@@ -89,8 +89,8 @@ processors:
 
 # One exporter per signal, and one for hardware metrics, so each queue is sized
 # for its own volume and a backlog in one never starves another. Queues are
-# measured in serialized bytes and sized for a week off the LAN at studio's
-# rate: log events are about 860 bytes each (~80 MB/day), agent metric points
+# measured in serialized bytes and sized for a week off the LAN at the busiest
+# machine's rate: log events are about 860 bytes each (~80 MB/day), agent metric points
 # about 480 bytes (~270 MB/day), hardware metric points about 84 bytes (~290 a
 # minute, ~35 MB/day). Loki and Mimir refuse data more than a week old, which
 # bounds a lossless outage whatever the queue holds. When a queue is full, new

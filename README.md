@@ -403,13 +403,17 @@ removed.
 | `desktop` | Desktop and App Store apps (`brew.apps`, `brew.mas`), personal ones (`brew.desktop`: games, media, messaging, VPN; `brew.mas.personal`), OrbStack under its personal licence (`brew.dev-apps.personal`), the home cluster's command-line tools (`brew.homelab`), the RescueTime and WakaTime trackers, OpenCode and the agent telemetry collector (both reach the home cluster), the Mackup config, passkey prompts turned off (`browser.passkeys-off`), the Karabiner mouse mapping (`tool.karabiner`), Muxy with its shared settings (Dracula, FiraCode Nerd Font at 14), its command line tool and the other Macs as its remote servers |
 | `server` | Nothing yet; power, remote login and firewall settings arrive with `config.sh`'s migration |
 | `work` | A client's own machine, after `base` and `dev`: this repository is receive-only (`sync.publish`), `~/.sync` is left alone (`sync.aux_repos`) and Claude Code and Codex run without remote control (`claude.remote_control`, `codex.remote_control`). It installs no applications: the client's overlay lists them. See [Client machines](docs/OPERATIONS.md#client-machines) |
-| `studio` | Host facts only: Playwright's browsers and the agent dashboard's data on the E2TB volume |
 | `workspace` | A Coder workspace, on its own: zsh, git and gh settings, htop, and Claude Code's rules, settings, delegation policy, MCP launcher, skills and managed-settings drop-in. No packages, schedulers or publishing: the workspace image provides the tools |
+
+No profile here names a machine. One machine's facts, such as the drive its
+caches live on, go in its `machine.toml`, or in a host profile in its
+context's [overlay](#overlays) (`<overlay>.<host>`) when they should be
+versioned. Each overlay's README records which of its machines lists what.
 
 | Machine | Profiles | Overlays |
 | ------- | -------- | -------- |
-| studio | `base, dev, desktop, studio` | `personal` and the clients worked from it |
-| Mac mini | `base, dev, desktop, server` | `personal` and the clients worked from it |
+| A desktop Mac | `base, dev, desktop`, then its host profile | `personal` and the clients worked from it |
+| A Mac that is also a server | `base, dev, desktop, server` | `personal` and the clients worked from it |
 | A client's machine | `base, dev, work` | that client's only |
 | A Coder workspace | `workspace` | `personal` |
 
@@ -452,11 +456,11 @@ repository's layout (`features/`, `profiles/`), and the engine loads the ones
 
 ```toml
 overlays = ["personal"]
-profiles = ["base", "dev", "desktop", "studio", "personal"]
+profiles = ["base", "dev", "desktop", "personal", "personal.laptop"]
 ```
 
 - Every feature ID and profile name in an overlay is the overlay's name or
-  starts with it and a dot (`personal.claude`, `personal.studio`), and this
+  starts with it and a dot (`personal.claude`, `personal.laptop`), and this
   repository's never do. So an ID says which context it comes from, and no
   overlay can replace a feature here or another overlay's.
 - An overlay feature with `default = true` is on wherever its overlay is
@@ -562,9 +566,10 @@ mise trust              # let a project's mise.toml set env vars and run tasks
   that wants an exact Go commits `.go-version` or a `mise.toml`. `go install`
   writes to `~/go/bin` (`go.set_gobin = false`), so its commands outlive a
   pin bump.
-- The weekly update on the canary machine (setting `mise.canary`, `studio`)
-  moves the Go pin to the newest patch of its minor and publishes it; each
-  machine's next sync installs it. A new minor is a deliberate edit to the pin.
+- The weekly update on the canary machine (setting `mise.canary`, a
+  LocalHostName the context's overlay profile sets) moves the Go pin to the
+  newest patch of its minor and publishes it; each machine's next sync
+  installs it. A new minor is a deliberate edit to the pin.
 - Node outside any project is the LTS release. Sync installs whatever the
   shared defaults name and the machine lacks.
 - A project's `mise.toml` takes effect only after `mise trust`; set

@@ -481,7 +481,7 @@ class HostMetrics(Fixture):
 
     SCRIPT = ROOT / 'bin/host-metrics'
     FRAGMENT = FEATURES / 'macos.host-metrics/home/.config/otel-agent/conf.d/host-metrics.yaml'
-    # smartctl's JSON for studio's three drives, serial numbers replaced.
+    # smartctl's JSON for one Mac's three drives, serial numbers replaced.
     DRIVES = ROOT / 'tests/fixtures/smartctl'
 
     def setUp(self):
