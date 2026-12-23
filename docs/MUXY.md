@@ -86,9 +86,14 @@ change.
    the bytes this run read, the file is replaced through a temporary file and a rename.
    Only the `[[servers]]` tables change; every other byte is kept. New tables go where Muxy
    writes them, in key order, taking the place of Muxy's `servers = []` if the file has
-   it. Then `muxy config reload` has a running app apply it.
+   it. Then `muxy config reload` has a running app apply it. The state file records that
+   reload as owed before it is asked for, and as settled once the app applied the file or
+   no app is running (one that starts later reads the file itself). A reload that fails
+   stays owed: every later `apply` run asks again, though it finds the file in step, and
+   exits 1 until the app has applied it.
 
-A run that finds the servers in step changes no file and never runs Muxy.
+A run that finds the servers in step, with no reload owed, changes no file and never runs
+Muxy.
 
 ### What Muxy's commands do to a running Muxy
 
@@ -101,7 +106,8 @@ From Muxy 2.5.0's own help and messages, checked against a scratch profile:
 | `muxy config reload` | Sends the same `settings.reload` to the desktop app: "Have the running desktop app read its settings files again. Does not start the app" |
 
 `muxy-reconcile` runs only `config list` (against a scratch copy of the profile) and
-`config reload`, and only when it has written `settings.toml`. Neither it nor `dotfiles
+`config reload`, and only when it has written `settings.toml` or a reload of a file it
+wrote earlier is still owed. Neither it nor `dotfiles
 apply` stops, restarts or upgrades a server. In Muxy, a server is stopped or restarted
 only from **Settings > Servers** (**Stop Server**, **Restart Server**), and both end that
 server's terminals. A server update that the app downloads waits until every terminal
@@ -187,9 +193,10 @@ are read only as `dotfiles apply` generated them, or from a flag.
 | `MUXY_RECONCILE_LOG` | File path | `~/Library/Logs/muxy-reconcile/muxy-reconcile.log` | One line per decision |
 | `MUXY_RECONCILE_LOG_MAX_BYTES` | Whole bytes, at least 1024 | `262144` | Past this size the log becomes `<log>.1`, replacing the previous one |
 | `MUXY_RECONCILE_SSH` | File path | `/usr/bin/ssh` | The ssh whose `-G` output is used; tests point it at a stand-in |
-| `MUXY_RECONCILE_SELF_ADDRESSES` | Space-separated addresses | this Mac's interface addresses, from `/sbin/ifconfig` | Addresses that mean "this Mac" |
+| `MUXY_RECONCILE_SELF_ADDRESSES` | Space-separated addresses | this Mac's interface addresses, from `MUXY_RECONCILE_IFCONFIG` | Addresses that mean "this Mac" |
+| `MUXY_RECONCILE_IFCONFIG` | File path | `/sbin/ifconfig` | The ifconfig whose output gives this Mac's addresses; tests point it at a stand-in |
 | `MUXY_RECONCILE_HOST_KEYS` | Space-separated files or glob patterns | `/etc/ssh/ssh_host_*_key.pub` | This Mac's sshd public host keys |
-| `MUXY_RECONCILE_TIMEOUT` | Whole seconds, at least 1 | `30` | Limit for each `ssh -G`, `ssh-keygen`, name lookup, `muxy` call and the settings read |
+| `MUXY_RECONCILE_TIMEOUT` | Whole seconds, at least 1 | `30` | Limit for each `ssh -G`, `ssh-keygen`, `ifconfig`, name lookup, `muxy` call and the settings read |
 | `DOTFILES_MUXY_APP` | Directory path | unset: `~/Applications/Muxy.app` if it holds the tool, else `/Applications/Muxy.app` | The app bundle whose `Contents/MacOS/muxy` the wrapper runs, and so the one `muxy-reconcile` checks with. The search order is the one `dotfiles apply` uses for Muxy settings |
 | `XDG_CONFIG_HOME` / `XDG_STATE_HOME` | Directory path | `~/.config` / `~/.local/state` | Bases of the two defaults above |
 
@@ -215,13 +222,14 @@ the LaunchAgent.
 | --- | --- |
 | `muxy-reconcile.log` and `.1` | At most twice `MUXY_RECONCILE_LOG_MAX_BYTES` (512 KiB by default); a run writes one line, plus one per server, plus, in `report` with a change pending, one per changed line of `settings.toml` (about seven per server) |
 | `launchd.out`, `launchd.err` | One line per run; `sync.sh` cuts each LaunchAgent log to its newest half past `SYNC_AGENT_LOG_MAX_BYTES` (1 MiB) at the start of every full sync |
-| `managed.json` | One record per managed server per Muxy profile (its `ssh`, and whether it was adopted); profiles whose `settings.toml` is gone are dropped on every save; written in `apply` only |
+| `managed.json` | One record per managed server per Muxy profile (its `ssh`, and whether it was adopted), and at most one owed reload per profile (`reload_owed`, the `settings.toml` paths); profiles whose `settings.toml` is gone are dropped on every save; written in `apply` only |
 | `settings.toml` | One entry per declared server, other Macs only, plus the entries added by hand |
 
 A run costs one `ssh -G` per distinct destination, one `ssh-keygen -F` per destination
 and known_hosts file, and one name lookup per HostName (eight at a time), and one `bash` reading the two
 settings. Muxy runs only when something changes: two `config list`, plus one `config
-reload` in `apply`.
+reload` in `apply`. A run with a reload owed and nothing to change runs that one `config
+reload`.
 
 ## External Dependencies
 
@@ -409,10 +417,11 @@ Troubleshooting:
 | Exit 1 `Muxy refuses the current ...` | `muxy config list` names the line | Fix the file in Muxy (**Settings > Backup & Restore**) or by hand; nothing is written until Muxy accepts it |
 | Exit 1 `Muxy refuses the new servers` | The message names the key | The list has a value Muxy rejects (such as a name too long); fix the list |
 | Exit 1 `lists its servers in a form ...` | `servers` written inline with entries, or as a table | Edit and save any server in Muxy so it rewrites the file. Muxy's own `servers = []` for no servers is handled |
-| Exit 1 `wrote ..., but the running Muxy did not apply it` | `muxy config reload` | Nothing is lost: the file is right and the app reads it when it next starts. Leave it until the app is relaunched anyway (an update). Never use **Restart Server** or **Stop Server** for this: they end that server's terminals. Quitting the app keeps terminals only when the server setting **Keep terminals running after quitting** is on; check it before quitting, and never use **End All Sessions and Quit** |
+| Exit 1 `wrote ..., but the running Muxy did not apply it`, or on later runs `... is in step, but the running Muxy has still not applied it` | `muxy config reload`; `reload_owed` in `managed.json` lists the file | Nothing is lost: the file is right, every run asks the app again until it applies it (the run then exits 0 and says `the running app applied the earlier change`), and the app reads it when it next starts. Leave it until then, or until the app is relaunched anyway (an update). Never use **Restart Server** or **Stop Server** for this: they end that server's terminals. Quitting the app keeps terminals only when the server setting **Keep terminals running after quitting** is on; check it before quitting, and never use **End All Sessions and Quit** |
 | Exit 2 naming a list | The file and key it names | Fix the overlay's list |
-| Exit 2 `not a muxy-reconcile state file`, or `... are not muxy-reconcile records` | `managed.json` | Delete it; entries are matched again by destination and machine. Each one matched is then recorded as adopted, so it is released, not removed, once no longer declared |
+| Exit 2 `not a muxy-reconcile state file`, `... are not muxy-reconcile records`, or `its reload_owed is not a list of settings files` | `managed.json` | Delete it; entries are matched again by destination and machine. Each one matched is then recorded as adopted, so it is released, not removed, once no longer declared |
 | Exit 3 | Muxy saved during the run | Nothing to do; the next run retries |
+| Exit 1 `ifconfig: no answer within Ns` | `/sbin/ifconfig` by hand | The address listing hung, so the run could not tell which declared servers are this Mac and wrote nothing. The next run retries; a listing that hangs every time is a network extension or interface in trouble, not Muxy |
 | Exit 69 | `ls -d ~/Applications/Muxy.app /Applications/Muxy.app` | `brew install --cask muxy-app/tap/muxy` |
 | `needs Python 3.11 or later` | `which python3` in the job's PATH | `brew install python` |
 

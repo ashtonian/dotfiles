@@ -33,10 +33,10 @@ relocate the installer or rewrite LaunchAgent templates.
 | `SYNC_AGENT_CLI_TIMEOUT` | Whole seconds | `60` | How long each `claude` or `codex` call in the `github-mcp` step may take before sync stops it and fails the step; the rest of the run carries on |
 | `SYNC_BUILD_TIMEOUT` | Whole seconds | `600` | How long one `go build` of the engine (the installed `dotfiles`, or the check build of an incoming dotfiles commit) may take before sync stops it and fails the step. A build that sits at 0% CPU until then is waiting on a module download, or on a macOS privacy prompt for Go caches the environment put on an external drive ([Sync never finishes](#locks-and-connectivity)) |
 | `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL` | Claude model ID | `claude-opus-5-6`, `claude-sonnet-5-6`, exported by the `agents.claude` zsh fragment | The version the `opus` and `sonnet` aliases run in every Claude Code session a zsh starts, its subagents included. The fragment replaces an inherited value; `~/.zshrc.local` overrides it on one machine ([AI CLI Helpers](../README.md#ai-cli-helpers)) |
-| `DOTFILES_CLAUDE_REMOTE_CONTROL` | `true` or `false` | setting `claude.remote_control`: `true`; the `work` profile sets `false` | `claudemore` and `claudemax` start each session with `--remote-control` under its name; `false` starts them without it, for a Claude Code policy that disallows remote control |
+| `DOTFILES_CLAUDE_REMOTE_CONTROL` | `true` or `false` | setting `claude.remote_control`: `true`; the `work` profile sets `false` | `claudemore` and `claudemax` start each session with `--remote-control` under its name when this reads `true`; `false` starts them without it, for a Claude Code policy that disallows remote control. A shell that has no value, or one that is neither, also starts them without it and says so on stderr |
 | `DOTFILES_GITSTEAD_ROUTE_AGENTS` | `true` or `false` | setting `gitstead.route_agents`: `true` | `claudemore`, `claudemax`, `gptmore` and `gptmax` started in a gitstead workspace's folder or replica start through `gitstead ws run`, in a replica of their own under its lease; `false` starts them where they are |
 | `GITSTEAD_RUN` | The run's pid | set by `gitstead ws run` for the agent command it starts, not for the shell it leaves after | The launchers start inside a run as they are, and `claudemore`/`claudemax` then add the worktree hooks that claim subagents' replicas from gitstead; without it, in a workspace, they route through `ws run` |
-| `DOTFILES_CODEX_REMOTE_CONTROL` | `true` or `false` | setting `codex.remote_control`: `true`; the `work` profile sets `false` | `bin/codex-app-server` serves its sessions with `--remote-control`; `false` serves them on its local socket only. Read from the generated `env.sh`, which launchd does not load |
+| `DOTFILES_CODEX_REMOTE_CONTROL` | `true` or `false` | setting `codex.remote_control`: `true`; the `work` profile sets `false` | `bin/codex-app-server` serves its sessions with `--remote-control` when this reads `true`; `false` serves them on its local socket only. Read from the generated `env.sh`, which launchd does not load. When that file cannot be read, does not set the variable, or holds a value that is neither, the server does not start (exit 78) |
 | `UPDATE_LOCK_WAIT` | Whole seconds | `1800` | How long `dotfiles-update.sh` waits for a sync (or another update) in progress to release the sync lock, `logs/sync.flock`, before it fails without updating anything. `0` fails at once. A scheduled sync never waits: one that finds the lock held skips its run |
 | `UPDATE_RUN_TIMEOUT` | Whole seconds | `14400` | How long one `dotfiles-update.sh` run outside a terminal's foreground may take, its own sync included, before it stops the run with everything it started and releases the sync lock. Without it, a stage that never returned would hold the lock, and stop every scheduled sync, until someone ended it |
 | `GOCACHE`, `GOMODCACHE`, `GOTMPDIR`, `MISE_CACHE_DIR`, `UV_CACHE_DIR` | Directory paths | unset in a sync or update run: a directory of the run's own, `$TMPDIR/dotfiles-run-caches.<lock>.XXXXXX` | Where the Go, mise and uv that sync and update start cache. A run makes the directory once it holds the sync lock, passes it to the sync an update starts (`DOTFILES_RUN_CACHES`), and removes it as its work ends; the next run under the same lock removes one a KILL left. So no run reads caches `go env -w` or `bin/disk-hygiene` put on an external drive, which launchd's jobs cannot read until someone allows it on the screen ([Run caches](#run-caches)). A value set in the environment is kept |
@@ -438,7 +438,9 @@ again. Each run therefore deletes, per cache, the entries unused for
 cache is under `GO_CACHE_TRIM_MAX_GIB`. It never deletes an entry used in the
 last two hours, and it reads each entry's mtime again as it deletes it, so an
 entry a build picked up after the listing stays. A deleted entry costs one
-recompile the next time a build needs it.
+recompile the next time a build needs it. A cache named through a symbolic
+link, as one moved to another volume is, is trimmed where it lives, and two
+names for one directory trim it once.
 
 Each run logs one line per cache to `~/Library/Logs/go-cache-trim/trim.log`:
 the entries and GiB deleted, how many were past the age window and how many
@@ -450,6 +452,10 @@ reports what a run would delete. Troubleshooting:
   find the package that compiles to such large archives.
 - `cache ... absent (volume not mounted?)`: the volume holding that cache is
   not mounted; the next run after it mounts trims it.
+- `go-cache-trim: cannot enter <cache>` in `trim.err`, exit 1: the directory
+  exists and cannot be entered (permissions, or `drive-exec` lacks access to
+  its volume: `dotfiles-drive-access status`). The other caches are still
+  trimmed.
 - `cache ... empty (no build has used it yet)`: nothing to do; Go writes the
   cache's README on the first build that uses it.
 - `... is not a Go build cache` in `trim.err` and exit status 1: a configured
@@ -771,7 +777,13 @@ disk ([Run caches](#run-caches)).
 The service runs `bin/codex-app-server`, which starts codex `app-server
 --remote-control` on `$CODEX_HOME/dotfiles-app-server.sock` (`CODEX_HOME`
 defaults to `~/.codex`). With setting `codex.remote_control` false (the `work`
-profile) it leaves out `--remote-control` and serves the local socket only. Its sessions get the delegation policy from the
+profile) it leaves out `--remote-control` and serves the local socket only.
+It starts only once it has read the setting: a generated `env.sh` that is
+missing, unreadable or lacks the variable, or a value that is neither `true`
+nor `false`, exits 78 with the reason in
+`~/Library/Logs/CodexHomebrew/remote-control.stderr.log`, so a machine whose
+profile turns remote control off never serves with it because a file was
+missing. Its sessions get the delegation policy from the
 managed `SessionStart` hook, like every other Codex session.
 `bin/codex-app-server --print-endpoint` prints the endpoint
 without starting the server. `gptmore` and `gptmax` use it to attach to the
@@ -802,10 +814,16 @@ launchd jobs run codex: this service, `bin/disk-hygiene`'s daily
 `codex delete`, and sync's github-mcp step (`codex mcp list`).
 `bin/unquarantine` makes the check Gatekeeper makes and then
 removes the flag: every Mach-O file of the release must carry a Developer ID
-Application signature with a notarization ticket, from OpenAI's team
-(`2DC432GLL2`, the one team the script lists for codex). It clears exactly the
-files and directories it found flagged before the check, never through a link,
-and a release that fails keeps every flag (exit 77). So does a release in which
+Application signature with a notarization ticket, from the one team the script
+lists for the tool (`2DC432GLL2`, OpenAI's, for codex; `5NZ4Q7NXJ4`, Anomaly
+Innovations', for opencode). A tool with no team listed is refused before
+anything is examined (exit 64): without a team, any notarized Developer ID
+program would pass. It clears exactly what it checked: the programs that were
+flagged before the check and the directories that hold them, never through a
+link. A flagged file of another kind keeps its flag, which costs nothing, as
+macOS assesses programs and not the data they read; a release with no flagged
+program is left alone without going online. A release that fails keeps every
+flag (exit 77). So does a release in which
 any of those entries was replaced or changed while the check ran, such as a
 reinstall of the same version (exit 75); the next run checks it again. A
 command-line program cannot carry a stapled ticket, so the check goes online
