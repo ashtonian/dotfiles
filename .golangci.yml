@@ -2,7 +2,8 @@
 # job runs it over the whole tree, with no list of accepted findings.
 # It is the configuration the owner's Go repositories share, as
 # github.com/ashtonian/pkg carries it, with this header and the ruleguard
-# rules' path changed. Verified with golangci-lint 2.15.0 and Go 1.27.
+# rules' path changed. Verified with golangci-lint 2.16.0, the version CI
+# runs, and Go 1.27.
 # The ruleguard rules file needs `github.com/quasilyte/go-ruleguard/dsl`
 # (v0.3.23) in go.mod. Keep the file in a normal package directory: the go
 # tool ignores dot-directories, so `go mod tidy` would drop the requirement if
