@@ -28,14 +28,17 @@ func feature(t *testing.T, root string, f manifest.Feature, files map[string]str
 		require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 	}
 	require.NoError(t, os.MkdirAll(f.Dir, 0o755))
-	return &f
+	feature := &f
+	return feature
 }
 
 func generated(t *testing.T, p *Plan, name string) string {
 	t.Helper()
 	for _, f := range p.Generated {
-		if filepath.Base(f.Path) == name {
-			return string(f.Content)
+		base := filepath.Base(f.Path)
+		if base == name {
+			content := string(f.Content)
+			return content
 		}
 	}
 	t.Fatalf("no generated %s", name)
@@ -457,7 +460,10 @@ func TestTheBaseProfileNamesHelmsRegistryConfigOnEveryPlatform(t *testing.T) {
 			require.NoError(t, err)
 			env := generated(t, p, "env.sh")
 			assert.Contains(t, env, `[ -n "${HELM_REGISTRY_CONFIG:-}" ] || HELM_REGISTRY_CONFIG="$HOME"/'.config/helm/registry/config.json'; export HELM_REGISTRY_CONFIG # helm.registry_config`)
-			i := slices.IndexFunc(p.Hooks, func(h Hook) bool { return h.Feature == "tool.helm" })
+			i := slices.IndexFunc(p.Hooks, func(h Hook) bool {
+				isHelm := h.Feature == "tool.helm"
+				return isHelm
+			})
 			require.NotEqual(t, -1, i, "tool.helm's check and apply hooks are planned")
 			want := "HELM_REGISTRY_CONFIG=" + filepath.Join(home, ".config", "helm", "registry", "config.json")
 			assert.Equal(t, []string{want}, p.Hooks[i].Env, "the hooks get the path every shell exports")
