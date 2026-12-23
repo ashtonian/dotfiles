@@ -1,0 +1,22 @@
+# Monthly, one pull request per ecosystem: every machine installs what lands
+# on master, and a commit Dependabot makes is one a machine's trusted-signers
+# list does not vouch for until its owner has reviewed it
+# (docs/OPERATIONS.md, Trusted signers).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 1
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 1
+    groups:
+      go-modules:
+        patterns: ["*"]

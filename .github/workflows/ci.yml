@@ -25,7 +25,7 @@ jobs:
     outputs:
       covered: ${{ steps.check.outputs.covered }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/scripts
           persist-credentials: false
@@ -49,9 +49,10 @@ jobs:
       matrix:
         os: [macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: gofmt
@@ -82,14 +83,58 @@ jobs:
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     name: shell and sync (macos)
     runs-on: macos-latest
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # RealFeatures builds the engine and applies the repository's features.
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      # What the suite's tests skip themselves without: bash 4 or later for
+      # dotfiles-agents and the agent shell, fzf, and gitleaks for the publish
+      # scan. Homebrew's current release of each, as a Mac here runs.
+      - name: Install the tools the tests run
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+          HOMEBREW_NO_ENV_HINTS: 1
+        run: brew install bash fzf gitleaks
+      - name: Install the pinned linters
+        run: .github/scripts/install-linters.sh "$RUNNER_TEMP/linters"
+      # The OpenCode plugins run under Bun against the plugin API OpenCode
+      # installs beside them.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - name: Install the OpenCode plugin API
+        run: |
+          mkdir "$RUNNER_TEMP/opencode"
+          cd "$RUNNER_TEMP/opencode"
+          bun add --exact @opencode-ai/plugin@1.19.6
+          echo "DOTFILES_TEST_OPENCODE_DEPS=$RUNNER_TEMP/opencode" >>"$GITHUB_ENV"
+      # A skip not allowed here fails the run: Muxy.app and a Codex release
+      # are the two prerequisites a runner cannot be given.
       - name: test
-        run: python3 -B -m unittest discover -s tests -v
+        run: >-
+          python3 -B .github/scripts/run-suite.py
+          --allow-skip '^Muxy\.app required'
+          --allow-skip '^codex required$'
+
+  lint:
+    needs: merge
+    if: >-
+      !cancelled() && needs.merge.outputs.covered != 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    name: lint
+    # macOS for the zsh the scripts run under.
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the pinned linters
+        run: .github/scripts/install-linters.sh "$RUNNER_TEMP/linters"
+      - name: lint
+        run: .github/scripts/lint.py
 
   finder:
     needs: merge
@@ -100,10 +145,10 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check Finder integration without changing this account
         run: |
           sw_vers
           zsh -fn config.sh
           zsh -fn features/shell.zsh/home/.config/zsh/55-finder.zsh
-          python3 -B -m unittest discover -s tests -p 'test_finder.py' -v
+          python3 -B .github/scripts/run-suite.py -p 'test_finder.py'
