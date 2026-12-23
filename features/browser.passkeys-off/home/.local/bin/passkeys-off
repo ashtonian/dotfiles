@@ -50,8 +50,8 @@ FIREFOX_PREFS = {
 ONEPASSWORD_EXTENSION_IDS = {"aeblfdkhhhdcdjpifhhbdiojplfjncoa"}  # Chrome Web Store id
 UNPACKED = 4  # Chromium's Manifest::Location for "Load unpacked"
 MANUAL_STEPS = (
-    "1Password, in each browser: account menu > Settings > Autofill & save > turn off "
-    "\"Offer to sign in with passkeys\" and \"Offer to save passkeys\"",
+    ("1Password, in each browser: account menu > Settings > Autofill & save > turn off "
+     "\"Offer to sign in with passkeys\" and \"Offer to save passkeys\""),
     "Passwords app: Passwords > Settings > turn off \"Automatically Create Passkeys\"",
 )
 

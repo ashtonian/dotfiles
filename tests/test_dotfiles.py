@@ -5,18 +5,20 @@ import os
 import plistlib
 import pty
 import re
-from pathlib import Path
+import select
 import shlex
 import shutil
 import signal
 import stat
-import select
 import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 import unittest
+from pathlib import Path
+from typing import Final
+
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 FEATURES = ROOT / 'features'
@@ -153,7 +155,7 @@ class Fixture(unittest.TestCase):
         return subprocess.run(['/bin/zsh', '-fc', 'source "$1"; shift; ' + code,
                                'test', str(ROOT / 'lib_sh/funcs.sh'), *args],
                               cwd=self.path, env=self.env, input=input,
-                              capture_output=True, text=True, timeout=20)
+                              capture_output=True, text=True, timeout=20, check=False)
 
     def bash(self, code, *args, source='sync.sh', timeout=20):
         """CODE in bash with SOURCE loaded, in a session of its own: without a
@@ -161,7 +163,7 @@ class Fixture(unittest.TestCase):
         return subprocess.run(['/bin/bash', '-c', 'source "$1"; shift; ' + code,
                                'test', str(ROOT / source), *args],
                               cwd=self.path, env=self.env, capture_output=True,
-                              text=True, timeout=timeout, start_new_session=True)
+                              text=True, timeout=timeout, start_new_session=True, check=False)
 
 
 class Credentials(Fixture):
@@ -328,7 +330,7 @@ class Helpers(Fixture):
         p = self.bash('set -u; ok; print_success "done"', source='lib_sh/echos.sh')
         self.assertEqual(p.returncode, 0, p.stderr)
         p = subprocess.run(['/bin/zsh', '-fc', 'set -u; source "$1"; ok',
-                            'test', str(ROOT / 'lib_sh/echos.sh')], capture_output=True, text=True)
+                            'test', str(ROOT / 'lib_sh/echos.sh')], capture_output=True, text=True, check=False)
         self.assertEqual(p.returncode, 0, p.stderr)
 
     def test_quiet_update_executes_commands_and_reports_errors(self):
@@ -336,13 +338,13 @@ class Helpers(Fixture):
         self.env['DOTFILES_TEST_AUDIT'] = str(audit)
         self.cli('brew', 'printf "%s\\n" "$*" >> "$DOTFILES_TEST_AUDIT"\nprintf "command output\\n"\nexit "${DOTFILES_TEST_BREW_EXIT:-0}"')
         args = ['/bin/bash', str(ROOT / 'bin/dotfiles-update.sh'), '--quiet', '--brew']
-        p = subprocess.run(args, env=self.env, capture_output=True, text=True)
+        p = subprocess.run(args, env=self.env, capture_output=True, text=True, check=False)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(p.stdout, '')
         self.assertIn('upgrade --formula', audit.read_text())
         self.assertIn('upgrade --cask', audit.read_text())
         self.env['DOTFILES_TEST_BREW_EXIT'] = '7'
-        p = subprocess.run(args, env=self.env, capture_output=True, text=True)
+        p = subprocess.run(args, env=self.env, capture_output=True, text=True, check=False)
         self.assertEqual(p.returncode, 1)
         self.assertEqual(p.stdout, '')
         self.assertIn('brew update failed', p.stderr)
@@ -354,7 +356,8 @@ class Helpers(Fixture):
         self.env['DOTFILES_TEST_AUDIT'] = str(audit)
         self.cli('brew', 'printf "%s NO_SUDO=%s\\n" "$*" "${HOMEBREW_NO_SUDO:-}" >> "$DOTFILES_TEST_AUDIT"\n' + script)
         p = subprocess.run(['/bin/bash', str(ROOT / 'bin/dotfiles-update.sh'), '--quiet', '--brew'],
-                           env=self.env, capture_output=True, text=True, timeout=60, start_new_session=True)
+                           env=self.env, capture_output=True, text=True, timeout=60, start_new_session=True,
+                           check=False)
         log = (self.path / 'logs/update.log').read_text()
         return p, audit.read_text().splitlines(), log
 
@@ -384,7 +387,7 @@ exit 0""")
         self.assertIn('WARN: brew doctor reported problems', log)
 
     def test_unattended_update_with_only_root_upgrades_left_succeeds(self):
-        p, calls, log = self.update_brew_unattended(r"""case "$*" in
+        p, _, log = self.update_brew_unattended(r"""case "$*" in
   "upgrade --cask") exit 1 ;;
   "outdated --cask --json=v2") echo '{"casks":[{"name":"nordvpn"}]}' ;;
   "upgrade --cask nordvpn") echo "Error: nordvpn: The pkg artifact requires sudo, but HOMEBREW_NO_SUDO is set." >&2; exit 1 ;;
@@ -407,7 +410,7 @@ exit 0""")
 
     def test_update_with_passwordless_sudo_lets_homebrew_use_it(self):
         self.cli('sudo', 'exit 0')
-        p, calls, log = self.update_brew_unattended('exit 0')
+        p, calls, _ = self.update_brew_unattended('exit 0')
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn('upgrade --cask NO_SUDO=', calls)
         self.assertNotIn('NO_SUDO=1', '\n'.join(calls))
@@ -426,7 +429,8 @@ exit 0""")
         self.env.update(HOME=str(home), DOTFILES_TEST_AUDIT=str(audit), XDG_DATA_HOME=str(home / '.local/share'))
         self.env.pop('DOTFILES_MISE_CANARY', None)  # not the canary: the Go stage has nothing to do
         p = subprocess.run(['/bin/bash', str(ROOT / 'bin/dotfiles-update.sh'), '--quiet', '--all'],
-                           env=self.env, capture_output=True, text=True, timeout=60, start_new_session=True)
+                           env=self.env, capture_output=True, text=True, timeout=60, start_new_session=True,
+                           check=False)
         self.assertEqual(p.returncode, 1, p.stderr)
         steps = audit.read_text()
         self.assertIn('uv tool upgrade --all', steps)
@@ -438,7 +442,7 @@ exit 0""")
         """`dotfiles-update.sh --quiet --uv`, returning the run and its log."""
         p = subprocess.run(['/bin/bash', str(ROOT / 'bin/dotfiles-update.sh'), '--quiet', '--uv'],
                            env=dict(self.env, **env), capture_output=True, text=True, timeout=60,
-                           start_new_session=True)
+                           start_new_session=True, check=False)
         log = (self.path / 'logs/update.log').read_text()
         return p, log
 
@@ -469,7 +473,7 @@ exit 0""")
         code = cached_eval_helper() + 'source "$1"; eval "$("$2" --zsh)"; bindkey -M emacs "^R"; bindkey -M emacs "^[[A"'
         p = subprocess.run(['/bin/zsh', '-fc', code, 'test',
                             str(ZSH_DIR / '40-keybindings.zsh'), fzf],
-                           env=self.env, capture_output=True, text=True)
+                           env=self.env, capture_output=True, text=True, check=False)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn('atuin-search', p.stdout)
         self.assertIn('atuin-up-search', p.stdout)
@@ -481,7 +485,8 @@ exit 0""")
         config = config.replace('Include config.local', 'Include ' + str(local))
         file = self.path / 'ssh.config'
         file.write_text(config)
-        p = subprocess.run(['/usr/bin/ssh', '-G', '-F', str(file), 'dotfiles-fixture'], capture_output=True, text=True)
+        p = subprocess.run(['/usr/bin/ssh', '-G', '-F', str(file), 'dotfiles-fixture'], capture_output=True, text=True,
+                           check=False)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn('controlmaster false', p.stdout.replace('controlmaster no', 'controlmaster false'))
         self.assertIn('identitiesonly no', p.stdout)
@@ -523,7 +528,7 @@ class SyncLock(Fixture):
     def update(self, *args, **env):
         return subprocess.run(['/bin/bash', str(ROOT / 'bin/dotfiles-update.sh'), '--quiet', *args],
                               env=dict(self.env, **env), capture_output=True, text=True,
-                              timeout=60, start_new_session=True)
+                              timeout=60, start_new_session=True, check=False)
 
     def calls(self):
         return self.audit.read_text().splitlines() if self.audit.exists() else []
@@ -562,15 +567,15 @@ class SyncLock(Fixture):
         self.assertEqual(p.returncode, 124, p.stderr)
         self.assertIn('The update did not finish within 2s and was stopped with everything it started', p.stderr)
         pid = int(child.read_text())
-        self.addCleanup(lambda: subprocess.run(['kill', str(pid)], capture_output=True))
+        self.addCleanup(lambda: subprocess.run(['kill', str(pid)], capture_output=True, check=False))
         for _ in range(50):
-            if subprocess.run(['kill', '-0', str(pid)], capture_output=True).returncode != 0:
+            if subprocess.run(['kill', '-0', str(pid)], capture_output=True, check=False).returncode != 0:
                 break
             time.sleep(0.1)
-        self.assertNotEqual(subprocess.run(['kill', '-0', str(pid)], capture_output=True).returncode, 0,
+        self.assertNotEqual(subprocess.run(['kill', '-0', str(pid)], capture_output=True, check=False).returncode, 0,
                             'what the stage started is stopped with it')
         q = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'check'], env=self.env,
-                           capture_output=True, text=True, timeout=30, start_new_session=True)
+                           capture_output=True, text=True, timeout=30, start_new_session=True, check=False)
         self.assertIn('lock is available', q.stdout)
 
     def test_the_updates_sync_uses_its_caches_and_the_update_removes_them(self):
@@ -612,11 +617,11 @@ printf '#!/bin/sh\\n' > "$out" && chmod +x "$out"''')
         p.send_signal(signal.SIGTERM)
         self.assertEqual(p.wait(timeout=30), 143)
         pid = int(child.read_text())
-        self.addCleanup(lambda: subprocess.run(['kill', str(pid)], capture_output=True))
-        self.assertNotEqual(subprocess.run(['kill', '-0', str(pid)], capture_output=True).returncode, 0,
+        self.addCleanup(lambda: subprocess.run(['kill', str(pid)], capture_output=True, check=False))
+        self.assertNotEqual(subprocess.run(['kill', '-0', str(pid)], capture_output=True, check=False).returncode, 0,
                             'the stage is stopped before the update exits')
         q = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'check'], env=self.env,
-                           capture_output=True, text=True, timeout=30, start_new_session=True)
+                           capture_output=True, text=True, timeout=30, start_new_session=True, check=False)
         self.assertIn('lock is available', q.stdout)
         self.assertEqual(list(self.path.glob('dotfiles-run-caches.*')), [], 'the stopped stages removed their caches')
 
@@ -642,12 +647,12 @@ printf '#!/bin/sh\\n' > "$out" && chmod +x "$out"''')
         pidfile = self.path / 'daemon.pid'
         # Like a Homebrew service restarted by an upgrade: started by a stage, outliving the run.
         self.cli('brew', f'case "$*" in update) sleep 300 </dev/null >/dev/null 2>&1 & echo $! > {pidfile} ;; esac')
-        self.addCleanup(lambda: pidfile.exists() and subprocess.run(['kill', pidfile.read_text().strip()]))
+        self.addCleanup(lambda: pidfile.exists() and subprocess.run(['kill', pidfile.read_text().strip()], check=False))
         p = self.update('--brew')
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertTrue(pidfile.exists(), 'the stage started its daemon')
         q = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'check'], env=self.env,
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, text=True, timeout=30, check=False)
         self.assertIn('lock is available', q.stdout, 'the daemon must not hold the sync lock')
 
     def test_an_unrelated_descriptor_9_is_not_taken_for_the_lock(self):
@@ -674,11 +679,11 @@ class Sync(Fixture):
         self.addCleanup(lambda: p.poll() is None and p.kill())
         self.assertEqual(p.stdout.readline().strip(), 'READY')
         args = ['/bin/bash', str(ROOT / 'sync.sh'), 'check']
-        q = subprocess.run(args, env=self.env, capture_output=True, text=True)
+        q = subprocess.run(args, env=self.env, capture_output=True, text=True, check=False)
         self.assertIn('Another sync', q.stdout)
         p.kill()
         p.communicate(timeout=5)
-        q = subprocess.run(args, env=self.env, capture_output=True, text=True)
+        q = subprocess.run(args, env=self.env, capture_output=True, text=True, check=False)
         self.assertEqual(q.returncode, 0, q.stderr)
         self.assertIn('lock is available', q.stdout)
 
@@ -689,12 +694,14 @@ class Sync(Fixture):
         pidfile = self.path / 'daemon.pid'
         # Like `op daemon` or gpg-agent: started by a step, outliving the run.
         self.cli('brew', f'sleep 300 </dev/null >/dev/null 2>&1 &\necho $! > {pidfile}\nexit 0')
-        self.addCleanup(lambda: pidfile.exists() and subprocess.run(['kill', pidfile.read_text().strip()]))
+        self.addCleanup(lambda: pidfile.exists() and subprocess.run(['kill', pidfile.read_text().strip()], check=False))
         env = dict(self.env, HOME=str(home))
-        p = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'brewfile'], env=env, capture_output=True, text=True, timeout=30)
+        p = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'brewfile'], env=env, capture_output=True, text=True,
+                           timeout=30, check=False)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertTrue(pidfile.exists(), 'the step started its daemon')
-        q = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'check'], env=env, capture_output=True, text=True, timeout=30)
+        q = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'check'], env=env, capture_output=True, text=True,
+                           timeout=30, check=False)
         self.assertIn('lock is available', q.stdout, 'the daemon must not hold the sync lock')
 
     def test_real_git_operation_states_are_not_staged_or_committed(self):
@@ -755,7 +762,7 @@ esac''')
         audit = self.brewfile_with_root_entries()
         p = subprocess.run(['/bin/bash', '-c', 'source "$1"; sync_brewfile', 'test', str(ROOT / 'sync.sh')],
                            cwd=self.path, env=self.env, capture_output=True, text=True, timeout=30,
-                           start_new_session=True)
+                           start_new_session=True, check=False)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(audit.read_text(), 'install CASK_SKIP=karabiner-elements MAS_SKIP=1085114709 NO_SUDO=1\n',
                          'a cask that needs root only to uninstall still installs; an installed app is not skipped')
@@ -767,7 +774,7 @@ esac''')
         self.cli('sudo', 'exit 0')
         p = subprocess.run(['/bin/bash', '-c', 'source "$1"; sync_brewfile', 'test', str(ROOT / 'sync.sh')],
                            cwd=self.path, env=self.env, capture_output=True, text=True, timeout=30,
-                           start_new_session=True)
+                           start_new_session=True, check=False)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(audit.read_text(), 'install CASK_SKIP= MAS_SKIP= NO_SUDO=\n')
         self.assertNotIn('WARN', p.stdout)
@@ -785,7 +792,7 @@ esac''')
         self.env['MISE_MISSING'] = 'go  1.27.5 (missing)'
         p = self.bash('sync_mise_tools')
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn('-C %s install --yes' % home, audit.read_text())
+        self.assertIn(f'-C {home} install --yes', audit.read_text())
 
     def claude_code_fixture(self, name, enabled=True, installed=False, installer=None):
         """A home for sync_claude_code: an engine reporting agents.claude as
@@ -814,10 +821,10 @@ esac''')
     def test_claude_code_is_installed_natively_only_where_wanted_and_missing(self):
         url = 'https://claude.ai/install.sh'
         cases = [
-            ('missing', dict(), 0, [url], True),
-            ('installed', dict(installed=True), 0, [], True),
-            ('not-wanted', dict(enabled=False), 0, [], False),
-            ('installer-fails', dict(installer='exit 3'), 1, [url], False),
+            ('missing', {}, 0, [url], True),
+            ('installed', {'installed': True}, 0, [], True),
+            ('not-wanted', {'enabled': False}, 0, [], False),
+            ('installer-fails', {'installer': 'exit 3'}, 1, [url], False),
         ]
         for name, kwargs, code, fetched, claude_after in cases:
             with self.subTest(name):
@@ -838,9 +845,9 @@ esac''')
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertIn('did not finish within 2s and was stopped', p.stdout)
         pid = int(child.read_text())
-        self.addCleanup(lambda: subprocess.run(['kill', str(pid)], capture_output=True))
+        self.addCleanup(lambda: subprocess.run(['kill', str(pid)], capture_output=True, check=False))
         time.sleep(0.5)
-        self.assertNotEqual(subprocess.run(['kill', '-0', str(pid)], capture_output=True).returncode, 0,
+        self.assertNotEqual(subprocess.run(['kill', '-0', str(pid)], capture_output=True, check=False).returncode, 0,
                             'what the installer started is stopped with it')
 
     def github_mcp_home(self, name):
@@ -903,9 +910,9 @@ esac''')
         self.assertEqual(calls()[1], 'codex mcp list --json')
         self.assertTrue(calls()[0].startswith('claude mcp add-json'), 'claude registers before codex hangs')
         pid = int(child.read_text())
-        self.addCleanup(lambda: subprocess.run(['kill', str(pid)], capture_output=True))
+        self.addCleanup(lambda: subprocess.run(['kill', str(pid)], capture_output=True, check=False))
         time.sleep(0.5)
-        self.assertNotEqual(subprocess.run(['kill', '-0', str(pid)], capture_output=True).returncode, 0,
+        self.assertNotEqual(subprocess.run(['kill', '-0', str(pid)], capture_output=True, check=False).returncode, 0,
                             'what the CLI started is stopped with it')
 
     def hanging_curl(self):
@@ -917,19 +924,19 @@ esac''')
 
     def assert_stopped(self, child):
         pid = int(child.read_text())
-        self.addCleanup(lambda: subprocess.run(['kill', str(pid)], capture_output=True))
+        self.addCleanup(lambda: subprocess.run(['kill', str(pid)], capture_output=True, check=False))
         # A supervisor stopped by a signal stops its group at its next poll, within a second.
         for _ in range(50):
-            if subprocess.run(['kill', '-0', str(pid)], capture_output=True).returncode != 0:
+            if subprocess.run(['kill', '-0', str(pid)], capture_output=True, check=False).returncode != 0:
                 break
             time.sleep(0.1)
-        self.assertNotEqual(subprocess.run(['kill', '-0', str(pid)], capture_output=True).returncode, 0,
+        self.assertNotEqual(subprocess.run(['kill', '-0', str(pid)], capture_output=True, check=False).returncode, 0,
                             'what the step started is stopped with it')
 
     def assert_stopped_and_unlocked(self, child):
         self.assert_stopped(child)
         q = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'check'], env=self.env,
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, text=True, timeout=30, check=False)
         self.assertIn('lock is available', q.stdout)
 
     def test_a_build_that_hangs_is_stopped_at_its_deadline(self):
@@ -948,7 +955,7 @@ esac''')
     def test_a_run_that_hangs_is_stopped_at_its_deadline_and_frees_the_lock(self):
         child = self.hanging_curl()
         p = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'sync'], env=dict(self.env, SYNC_RUN_TIMEOUT='2'),
-                           capture_output=True, text=True, timeout=60, start_new_session=True)
+                           capture_output=True, text=True, timeout=60, start_new_session=True, check=False)
         self.assertEqual(p.returncode, 124, p.stdout + p.stderr)
         self.assertIn('the run did not finish within 2s and was stopped with everything it started', p.stdout)
         self.assert_stopped_and_unlocked(child)
@@ -986,7 +993,7 @@ esac''')
         for name in ('SYNC_RUN_TIMEOUT', 'SYNC_AGENT_CLI_TIMEOUT', 'SYNC_BUILD_TIMEOUT', 'CLAUDE_CODE_INSTALL_TIMEOUT'):
             with self.subTest(name):
                 p = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'check'], env=dict(self.env, **{name: '2h'}),
-                                   capture_output=True, text=True, timeout=30)
+                                   capture_output=True, text=True, timeout=30, check=False)
                 self.assertEqual(p.returncode, 1)
                 self.assertIn(f"{name} must be a whole number of seconds, at least 1, not '2h'", p.stdout)
 
@@ -1037,7 +1044,7 @@ printf '#!/bin/sh\\n' > "$out" && chmod +x "$out"''')
 
     def sync_build(self):
         return subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'build'], env=self.env,
-                              capture_output=True, text=True, timeout=60, start_new_session=True)
+                              capture_output=True, text=True, timeout=60, start_new_session=True, check=False)
 
     def test_a_run_gives_go_mise_and_uv_caches_of_its_own_and_removes_them(self):
         audit = self.go_recording_caches()
@@ -1073,7 +1080,7 @@ printf '#!/bin/sh\\n' > "$out" && chmod +x "$out"''')
         (left / 'go-mod/example.com/m@v1.0.0/go.mod').touch()
         subprocess.run(['chmod', '-R', 'a-w', str(left / 'go-mod')], check=True)
         p = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'check'], env=self.env,
-                           capture_output=True, text=True, timeout=30, start_new_session=True)
+                           capture_output=True, text=True, timeout=30, start_new_session=True, check=False)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(list(self.path.glob('dotfiles-run-caches.*')), [])
 
@@ -1085,7 +1092,7 @@ printf '#!/bin/sh\\n' > "$out" && chmod +x "$out"''')
         theirs = Path(p.stdout.strip())
         self.assertTrue(theirs.is_dir(), p.stdout + p.stderr)
         q = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'check'], env=self.env,
-                           capture_output=True, text=True, timeout=30, start_new_session=True)
+                           capture_output=True, text=True, timeout=30, start_new_session=True, check=False)
         self.assertEqual(q.returncode, 0, q.stdout + q.stderr)
         self.assertTrue(theirs.is_dir())
 
@@ -1136,10 +1143,10 @@ printf '#!/bin/sh\\n' > "$out" && chmod +x "$out"''')
         self.cli('brew', 'exit 0')
         for command in ('sync', 'all'):
             subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), command], cwd=self.path, env=self.env,
-                           capture_output=True, text=True, timeout=60)
+                           capture_output=True, text=True, timeout=60, check=False)
         self.assertFalse(audit.exists())
         p = subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'mackup'], cwd=self.path, env=self.env,
-                           capture_output=True, text=True, timeout=20)
+                           capture_output=True, text=True, timeout=20, check=False)
         self.assertEqual(p.returncode, 1)
         self.assertIn('Usage', p.stdout)
         self.assertNotIn('mackup', p.stdout)
@@ -1548,7 +1555,7 @@ class PrivateNames(SignedRepo):
 
     def check(self):
         return subprocess.run([str(ROOT / 'bin/check-private-names'), str(self.repo)], env=self.env,
-                              capture_output=True, text=True, timeout=20)
+                              capture_output=True, text=True, timeout=20, check=False)
 
     def test_a_tracked_line_with_a_listed_name_fails(self):
         self.assertEqual(self.check().returncode, 0, 'a clean tree passes')
@@ -1598,7 +1605,7 @@ class WholeSync(ReceivingRepo):
 
     def run_sync(self, **env):
         return subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'sync'], cwd=self.path, env=dict(self.env, **env),
-                              capture_output=True, text=True, timeout=120, start_new_session=True)
+                              capture_output=True, text=True, timeout=120, start_new_session=True, check=False)
 
 
 class SyncDefaultBranch(WholeSync):
@@ -1681,12 +1688,11 @@ class SyncPublishedRange(ReceivingRepo):
                         FIXTURE_SCANS=str(self.scans), FIXTURE_REPO=str(self.repo), FIXTURE_OTHER=str(self.other))
         # The secret scan passes, records the range it was given, and runs
         # FIXTURE_DURING_SCAN on its first call: what happens while a run checks.
-        self.cli('gitleaks', '\n'.join([
-            'for arg in "$@"; do case $arg in --log-opts=*) range=${arg#--log-opts=} ;; esac; done',
-            '[ -n "${range:-}" ] || exit 0',
-            'first=true; [ ! -e "$FIXTURE_SCANS" ] || first=false',
-            'printf "%s\\n" "$range" >> "$FIXTURE_SCANS"',
-            'if $first && [ -n "${FIXTURE_DURING_SCAN:-}" ]; then eval "$FIXTURE_DURING_SCAN" >/dev/null 2>&1 || exit 3; fi']))
+        self.cli('gitleaks', r'''for arg in "$@"; do case $arg in --log-opts=*) range=${arg#--log-opts=} ;; esac; done
+[ -n "${range:-}" ] || exit 0
+first=true; [ ! -e "$FIXTURE_SCANS" ] || first=false
+printf "%s\n" "$range" >> "$FIXTURE_SCANS"
+if $first && [ -n "${FIXTURE_DURING_SCAN:-}" ]; then eval "$FIXTURE_DURING_SCAN" >/dev/null 2>&1 || exit 3; fi''')
 
     def sync(self):
         # No waiting between a refused push and its retry.
@@ -1765,21 +1771,20 @@ class GoPin(SignedRepo):
         self.cli('scutil', 'printf "%s\\n" "${FIXTURE_HOST:-canary-host}"')
         # latest prints MISE_LATEST; install records its arguments; exec runs
         # `go version` as the Go release MISE_GO_VERSION.
-        self.cli('mise', '\n'.join([
-            'printf "%s\\n" "$*" >> "$DOTFILES_TEST_AUDIT"',
-            'case "$1" in',
-            '  latest) printf "%s\\n" "$MISE_LATEST" ;;',
-            '  install) exit "${MISE_INSTALL_EXIT:-0}" ;;',
-            '  exec) printf "go version go%s darwin/arm64\\n" "$MISE_GO_VERSION" ;;',
-            'esac']))
+        self.cli('mise', r'''printf "%s\n" "$*" >> "$DOTFILES_TEST_AUDIT"
+case "$1" in
+  latest) printf "%s\n" "$MISE_LATEST" ;;
+  install) exit "${MISE_INSTALL_EXIT:-0}" ;;
+  exec) printf "go version go%s darwin/arm64\n" "$MISE_GO_VERSION" ;;
+esac''')
 
     @staticmethod
     def current_pin(path):
-        return re.search(r'^go = "([0-9.]+)"$', path.read_text(), re.M).group(1)
+        return re.search(r'^go = "([0-9.]+)"$', path.read_text(), re.MULTILINE).group(1)
 
     def update(self):
         return subprocess.run(['/bin/bash', str(ROOT / 'bin/dotfiles-update.sh'), '--quiet', '--go'],
-                              env=self.env, capture_output=True, text=True, timeout=30)
+                              env=self.env, capture_output=True, text=True, timeout=30, check=False)
 
     def test_moves_to_the_newest_patch_and_commits_it_signed(self):
         p = self.update()
@@ -2229,14 +2234,16 @@ class TrustedMerges(SignedRepo):
         self.git('add', 'slipped-in')
         self.git('-c', f'user.signingkey={self.host}', 'commit', '-q', '--amend', '--no-edit')
         evil = self.git('rev-parse', 'HEAD').strip()
-        self.assertEqual(self.verdict(evil), (1, f'is a merge signed with {self.MERGES_ONLY.format(self.trusted)}, '
-                                                 'and is not the plain merge of the two commits it joins\n'))
+        refusal = (f'is a merge signed with {self.MERGES_ONLY.format(self.trusted)}, '
+                   'and is not the plain merge of the two commits it joins\n')
+        self.assertEqual(self.verdict(evil), (1, refusal))
 
     def test_a_commit_the_host_made_itself_is_refused(self):
         """An edit made on the host, or a pull request it squashed: content only the host signed."""
         edit = self.change('upstream', 'edited-there', signer='host')
-        self.assertEqual(self.verdict(edit), (1, f'is signed with {self.MERGES_ONLY.format(self.trusted)}, '
-                                                 'and is not a merge of two commits\n'))
+        refusal = (f'is signed with {self.MERGES_ONLY.format(self.trusted)}, '
+                   'and is not a merge of two commits\n')
+        self.assertEqual(self.verdict(edit), (1, refusal))
 
     def test_a_merge_vouches_for_nothing_it_joins(self):
         stranger = self.fingerprint(self.stranger())
@@ -2253,9 +2260,9 @@ class TrustedMerges(SignedRepo):
         self.git('config', '--unset', 'gpg.ssh.allowedSignersFile')
         p = self.judge(signed)
         # Git writes its own account of the missing setting to stderr.
-        self.assertEqual((p.returncode, p.stdout),
-                         (1, 'has a signature Git could not check: an SSH signature needs '
-                             "gpg.ssh.allowedSignersFile in Git's configuration\n"))
+        refusal = ('has a signature Git could not check: an SSH signature needs '
+                   "gpg.ssh.allowedSignersFile in Git's configuration\n")
+        self.assertEqual((p.returncode, p.stdout), (1, refusal))
 
     def test_a_publishers_commit_vouches_for_everything_behind_it(self):
         """How a publisher accepts what the host did: a signed commit on top of it."""
@@ -2287,7 +2294,7 @@ class TrustedOpenPGPSigners(Fixture):
         self.commit('installed')
 
     def gpgconf(self, *args):
-        subprocess.run(['gpgconf', '--homedir', str(self.gnupg), *args], env=self.env, capture_output=True)
+        subprocess.run(['gpgconf', '--homedir', str(self.gnupg), *args], env=self.env, capture_output=True, check=False)
 
     def gpg(self, *args):
         return subprocess.run(['gpg', '--batch', '--quiet', '--pinentry-mode', 'loopback', '--passphrase', '', *args],
@@ -2296,12 +2303,15 @@ class TrustedOpenPGPSigners(Fixture):
     def key(self, name):
         """A new key for NAME: its primary key's fingerprint and its signing subkey's."""
         self.gpg('--quick-generate-key', f'{name} <{name}@example.com>', 'ed25519', 'cert', 'never')
-        listed = self.gpg('--list-keys', '--with-colons', f'{name}@example.com')
-        primary = [line.split(':')[9] for line in listed.splitlines() if line.startswith('fpr:')][0]
+        primary = self.fingerprints(name)[0]
         self.gpg('--quick-add-key', primary, 'ed25519', 'sign', 'never')
-        listed = self.gpg('--list-keys', '--with-colons', f'{name}@example.com')
-        subkey = [line.split(':')[9] for line in listed.splitlines() if line.startswith('fpr:')][1]
+        subkey = self.fingerprints(name)[1]
         return primary, subkey
+
+    def fingerprints(self, name):
+        """The fingerprints of NAME's key, primary first."""
+        listed = self.gpg('--list-keys', '--with-colons', f'{name}@example.com')
+        return [line.split(':')[9] for line in listed.splitlines() if line.startswith('fpr:')]
 
     def commit(self, name, signer=None):
         """A commit by NAME, signed with the key SIGNER when given, and its id."""
@@ -2337,8 +2347,8 @@ class TrustedOpenPGPSigners(Fixture):
             ('as gpg prints a fingerprint', spaced + '\n', None, None),
             ('another key', other + '\n', None, f'is signed with {primary}, a key {self.listed} does not list\n'),
             ('a key this keyring lacks', primary + '\n', empty,
-             f'is signed with {subkey[-16:]}, and this machine cannot check that signature: '
-             'the key is not in its keyring (gpg --import)\n'),
+             (f'is signed with {subkey[-16:]}, and this machine cannot check that signature: '
+              'the key is not in its keyring (gpg --import)\n')),
         )
         for name, listed, keyring, refusal in cases:
             with self.subTest(name):
@@ -2393,7 +2403,7 @@ class SyncOutcome(WholeSync):
         """What a new terminal says."""
         return subprocess.run(['/bin/zsh', '-fc', f'source {ROOT}/features/dotfiles.sync/zshrc.zsh'],
                               env=dict(self.env, DOTFILES_DIR=str(self.repo)), capture_output=True, text=True,
-                              timeout=20).stderr
+                              timeout=20, check=False).stderr
 
     def test_a_run_that_completes_records_when(self):
         before = int(time.time())
@@ -2663,7 +2673,7 @@ class SyncOverlayGate(Checkouts):
 
     def engine_run(self, command):
         return subprocess.run([str(self.engine), command, '--repo', str(self.repo)], env=self.env,
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=60, check=False)
 
     def assert_engine_plans(self, features):
         for command in ('check', 'apply', 'doctor'):
@@ -2807,7 +2817,7 @@ esac''')
 
     def sync(self):
         return subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'sync'], cwd=self.path, env=self.env,
-                              capture_output=True, text=True, timeout=300, start_new_session=True)
+                              capture_output=True, text=True, timeout=300, start_new_session=True, check=False)
 
     def test_one_sync_installs_the_package_and_then_the_launch_agent_waiting_for_it(self):
         p = self.sync()
@@ -2925,7 +2935,8 @@ class EngineCommands(EngineBinary):
         return [str(self.engine), command, '--home', str(self.home), '--repo', str(self.repo), *args]
 
     def dotfiles(self, command, *args):
-        return subprocess.run(self.command(command, *args), env=self.env, capture_output=True, text=True, timeout=60)
+        return subprocess.run(self.command(command, *args), env=self.env, capture_output=True, text=True, timeout=60,
+                              check=False)
 
     def ok(self, command, *args):
         p = self.dotfiles(command, *args)
@@ -2945,7 +2956,8 @@ class EngineCommands(EngineBinary):
     def hold_lock(self):
         """Hold the apply lock as a run does, until release_lock or the end of the test."""
         self.state.mkdir(parents=True, exist_ok=True)
-        lock = open(self.state / 'apply.lock', 'a+')
+        # Held past this method: release_lock or the cleanup closes it.
+        lock = open(self.state / 'apply.lock', 'a+')  # noqa: SIM115
         self.addCleanup(lock.close)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return lock
@@ -3155,11 +3167,15 @@ class EngineCommands(EngineBinary):
         self.assertIn('status:1\n', text)
         self.assertEqual((self.home / '.six-trapped').read_text(), 'trapped\n', 'the hook got SIGTERM first')
         child = int((self.home / '.six-child').read_text())
+
+        def running():
+            probe = subprocess.run(['kill', '-0', str(child)], capture_output=True, check=False)
+            return probe.returncode == 0
+
         deadline = time.monotonic() + 10
-        while time.monotonic() < deadline and subprocess.run(['kill', '-0', str(child)], capture_output=True).returncode == 0:
+        while time.monotonic() < deadline and running():
             time.sleep(0.05)
-        self.assertNotEqual(subprocess.run(['kill', '-0', str(child)], capture_output=True).returncode, 0,
-                            'what the hook started ended with it')
+        self.assertFalse(running(), 'what the hook started ended with it')
 
     def test_interrupting_a_hook_at_the_terminal_ends_the_run(self):
         self.sudo_hook('printf "Password: " > /dev/tty\nIFS= read -r line < /dev/tty\ntouch "$HOME/.six-ok"\n')
@@ -3206,7 +3222,7 @@ class EngineCommands(EngineBinary):
                    XDG_STATE_HOME=str(home / '.local/state'))
         for command in (['init', '--profiles', 'base,dirs'], ['apply']):
             p = subprocess.run([str(self.engine), command[0], '--home', str(home), '--repo', str(export), *command[1:]],
-                               env=env, capture_output=True, text=True, timeout=60)
+                               env=env, capture_output=True, text=True, timeout=60, check=False)
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(self.installed(home), tracked, 'what the checkout installed')
 
@@ -3299,7 +3315,7 @@ class EngineCommands(EngineBinary):
         for command in ('check', 'status', 'apply'):
             with self.subTest(command=command), open(unwritable) as not_writable:
                 p = subprocess.run(self.command(command), env=self.env, stdout=not_writable,
-                                   stderr=subprocess.PIPE, text=True, timeout=60)
+                                   stderr=subprocess.PIPE, text=True, timeout=60, check=False)
                 self.assertEqual(p.returncode, 70, p.stderr)
                 self.assertIn('dotfiles: writing output:', p.stderr)
 
@@ -3334,7 +3350,7 @@ class RealFeatures(EngineBinary):
         self.system = self.path / 'system'
         self.env['DOTFILES_SYSTEM_ROOT'] = str(self.system)
         p = subprocess.run(['/bin/bash', str(ROOT / 'bin/dotfiles-agents'), 'install'], env=self.env,
-                           capture_output=True, text=True, timeout=60)
+                           capture_output=True, text=True, timeout=60, check=False)
         if p.returncode == 69:
             self.skipTest('bash 4 or later required by dotfiles-agents')
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
@@ -3432,7 +3448,7 @@ else:
 
     def dotfiles(self, *args):
         return subprocess.run([str(self.engine), *args, '--home', str(self.home), '--repo', str(ROOT)],
-                              env=self.env, capture_output=True, text=True, timeout=60)
+                              env=self.env, capture_output=True, text=True, timeout=60, check=False)
 
     def converge(self, profiles):
         self.install_muxy()
@@ -3464,7 +3480,7 @@ else:
         attention = self.home / '.local/state/dotfiles/attention'
         self.assertEqual(attention.read_text().count('run `dotfiles apply --sudo`'), 2)
         notice = subprocess.run(['/bin/zsh', '-fc', f'source {ROOT}/features/dotfiles.sync/zshrc.zsh'],
-                                env=self.env, capture_output=True, text=True, timeout=20)
+                                env=self.env, capture_output=True, text=True, timeout=20, check=False)
         self.assertIn('dotfiles: 2 problem(s) need you; the first: agents.claude.bash: missing', notice.stderr)
 
         # The test's system root is writable, so dotfiles-agents needs no sudo.
@@ -3533,7 +3549,8 @@ else:
         self.assertEqual(stat.S_IMODE(config.stat().st_mode), 0o600)
         env_sh = self.home / '.config/dotfiles/generated/env.sh'
         p = subprocess.run(['/bin/sh', '-c', '. "$1"; printf %s "$HELM_REGISTRY_CONFIG"', 'sh', str(env_sh)],
-                           env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin'}, capture_output=True, text=True, timeout=20)
+                           env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin'}, capture_output=True, text=True,
+                           timeout=20, check=False)
         self.assertEqual((p.returncode, p.stdout), (0, str(config)), p.stderr)
 
         config.write_text('{"auths": {}}\n')  # emptied by hand: helm would reach the keychain again
@@ -3647,7 +3664,7 @@ else:
     def forget(self, *ids):
         # Flags go before the settings named.
         return subprocess.run([str(self.engine), 'forget', '--home', str(self.home), '--repo', str(ROOT), *ids],
-                              env=self.env, capture_output=True, text=True, timeout=60)
+                              env=self.env, capture_output=True, text=True, timeout=60, check=False)
 
     def test_an_uninstalled_muxy_keeps_its_earlier_values_until_forgotten(self):
         self.install_muxy()
@@ -3695,18 +3712,19 @@ else:
         self.assertTrue((self.home / '.config/zsh/00-init.zsh').is_symlink())
         self.assertFalse((self.home / '.config/zsh').is_symlink(), 'no directory is linked')
         env = {'HOME': str(self.home), 'PATH': '/usr/bin:/bin', 'XDG_CONFIG_HOME': str(self.home / '.config')}
-        p = subprocess.run(['/bin/zsh', '-lc', 'print -rn -- $PATH'], env=env, capture_output=True, text=True, timeout=20)
+        p = subprocess.run(['/bin/zsh', '-lc', 'print -rn -- $PATH'], env=env, capture_output=True, text=True,
+                           timeout=20, check=False)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertTrue(p.stdout.startswith(str(self.home / '.local/bin') + ':'), p.stdout)
         (self.home / '.gitconfig.local').write_text('[user]\n\temail = machine@example.invalid\n')
         p = subprocess.run(['git', 'config', '--get', 'user.email'], cwd=self.home, env=env,
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, check=False)
         self.assertEqual(p.stdout.strip(), 'machine@example.invalid', 'the machine-local file wins')
         with open(self.home / '.ssh/config', 'a') as f:
             f.write('Host appended.invalid\n    ControlMaster no\n')
         def ssh_option(host, option):
             p = subprocess.run(['/usr/bin/ssh', '-G', '-F', str(self.home / '.ssh/config'), host],
-                               env=env, capture_output=True, text=True)
+                               env=env, capture_output=True, text=True, check=False)
             self.assertEqual(p.returncode, 0, p.stderr)
             return dict(line.split(' ', 1) for line in p.stdout.splitlines())[option]
         self.assertEqual(ssh_option('example.invalid', 'controlmaster'), 'auto', 'the shared defaults apply')
@@ -3726,7 +3744,8 @@ else:
             self.assertEqual(role.read_text(), (FEATURES / 'agents.delegation/home' / rel).read_text())
         launchers = 'claudemore claudemax' + (' gptmore gptmax' if sys.platform == 'darwin' else '')
         p = subprocess.run(['/bin/zsh', '-fc', f'source {self.home}/.config/dotfiles/generated/zshrc.zsh; whence -w {launchers}'],
-                           env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin'}, capture_output=True, text=True, timeout=20)
+                           env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin'}, capture_output=True, text=True,
+                           timeout=20, check=False)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(p.stdout.count(': function'), len(launchers.split()), p.stdout)
 
@@ -4062,7 +4081,7 @@ class Install(Fixture):
     def install(self, *args):
         return subprocess.run(['/bin/bash', '-s', '--', *args], input=(ROOT / 'install.sh').read_text(),
                               cwd=self.path, env=self.env, capture_output=True, text=True, timeout=60,
-                              start_new_session=True)
+                              start_new_session=True, check=False)
 
     def sync_fails(self, *subcommands):
         """The sync.sh subcommands that fail from now on."""
@@ -4343,7 +4362,7 @@ exit 0"""
                        check=True)
 
     # bin/unquarantine's TEAMS: the team each tool's publisher signs with.
-    TEAMS = {'codex': '2DC432GLL2', 'opencode': '5NZ4Q7NXJ4'}
+    TEAMS: Final = {'codex': '2DC432GLL2', 'opencode': '5NZ4Q7NXJ4'}
 
     def flagged_release(self, release, tool, team=None):
         """A release as Homebrew leaves a cask: the tool and a helper notarized
@@ -4395,7 +4414,7 @@ class StableExec(CaskFlags, Fixture):
 
     def run_stable(self, *args):
         return subprocess.run(['/bin/zsh', '-f', str(ROOT / 'bin/stable-exec'), *args], cwd=self.path,
-                              env=self.env, capture_output=True, text=True, timeout=20)
+                              env=self.env, capture_output=True, text=True, timeout=20, check=False)
 
     def test_missing_tool_is_unavailable_and_copies_nothing(self):
         p = self.run_stable('opencode')
@@ -4497,7 +4516,7 @@ class Unquarantine(CaskFlags, Fixture):
 
     def run_unquarantine(self, *args):
         return subprocess.run(['/bin/zsh', '-f', str(ROOT / 'bin/unquarantine'), *args], env=self.env,
-                              capture_output=True, text=True, timeout=20)
+                              capture_output=True, text=True, timeout=20, check=False)
 
     def test_the_programs_of_a_notarized_release_are_cleared(self):
         self.flagged_release(self.release, 'opencode')
@@ -4720,7 +4739,7 @@ class OpencodeServer(Fixture):
         env.pop('OPENCODE_HOSTNAME', None)
         env.update(overrides)
         return subprocess.run(['/bin/zsh', '-f', str(self.server)], cwd=self.path, env=env,
-                              capture_output=True, text=True, timeout=20)
+                              capture_output=True, text=True, timeout=20, check=False)
 
     def run_server(self, **overrides):
         p = self.start(**overrides)
@@ -4875,7 +4894,8 @@ for (let i=0;i<100 && !existsSync(join(dir,'exit'));i++) await Bun.sleep(20);
 if (!existsSync(join(dir,'exit'))) throw Error('worker did not exit');
 process.stdout.write(readFileSync(join(dir,'argv.json'),'utf8'));
 '''.replace('ASK', ask).replace('ACCESS', access))
-        p = subprocess.run(['bun', str(harness)], cwd=self.path, env=self.env, capture_output=True, text=True, timeout=15)
+        p = subprocess.run(['bun', str(harness)], cwd=self.path, env=self.env, capture_output=True, text=True,
+                           timeout=15, check=False)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         return json.loads(p.stdout)
 
@@ -4981,7 +5001,8 @@ process.exit(0);
         harness = self.path / 'harness.ts'
         harness.write_text(self.HARNESS.replace('__DONE__', done).replace('__BODY__', body))
         env = dict(self.env, DELEGATE_TEST_ANSWERS=json.dumps(list(answers)), DELEGATE_POLL_MS='20', **env)
-        p = subprocess.run(['bun', str(harness)], cwd=self.path, env=env, capture_output=True, text=True, timeout=60)
+        p = subprocess.run(['bun', str(harness)], cwd=self.path, env=env, capture_output=True, text=True, timeout=60,
+                           check=False)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         return json.loads(p.stdout)
 
@@ -5173,7 +5194,7 @@ class SharedEnvironment(Fixture):
 
     def path_of(self, *argv):
         env = {'HOME': str(self.home), 'PATH': '/usr/bin:/bin', 'TMPDIR': str(self.path)}
-        p = subprocess.run([*argv], cwd=self.path, env=env, capture_output=True, text=True, timeout=20)
+        p = subprocess.run([*argv], cwd=self.path, env=env, capture_output=True, text=True, timeout=20, check=False)
         self.assertEqual(p.returncode, 0, p.stderr)
         return p.stdout.strip().split(':')
 
@@ -5255,7 +5276,7 @@ class SharedEnvironment(Fixture):
         (self.home / '.local/bin/nvim').symlink_to(self.bin / 'nvim')
         env = {'HOME': str(self.home), 'PATH': '/usr/bin:/bin', 'TMPDIR': str(self.path)}
         p = subprocess.run(['/bin/sh', '-c', '. "$HOME/.config/shell/env.sh"; printf %s "$EDITOR"'],
-                           env=env, capture_output=True, text=True, timeout=20)
+                           env=env, capture_output=True, text=True, timeout=20, check=False)
         self.assertEqual(p.stdout, 'nvim')
 
     def test_sourcing_under_errexit_survives_a_missing_generated_file(self):
@@ -5263,13 +5284,13 @@ class SharedEnvironment(Fixture):
         for sh in ('/bin/sh', '/bin/dash', '/bin/bash'):
             if Path(sh).exists():
                 p = subprocess.run([sh, '-ec', '. "$HOME/.config/shell/env.sh"; echo survived'],
-                                   env=env, capture_output=True, text=True, timeout=20)
+                                   env=env, capture_output=True, text=True, timeout=20, check=False)
                 self.assertEqual(p.stdout.strip(), 'survived', sh)
 
     def test_bash_drops_the_agent_shell_marker(self):
         env = {'HOME': str(self.home), 'PATH': '/usr/bin:/bin', 'TMPDIR': str(self.path), 'AGENT_SHELL': 'codex'}
         p = subprocess.run(['/bin/bash', '-c', '. "$HOME/.bashrc"; printf %s "${AGENT_SHELL-unset}"'],
-                           env=env, capture_output=True, text=True, timeout=20)
+                           env=env, capture_output=True, text=True, timeout=20, check=False)
         self.assertEqual(p.stdout, 'unset', 'a zsh this bash starts must not hand off to bash')
 
     def test_mise_shims_sit_below_the_users_own_bins(self):
@@ -5288,7 +5309,7 @@ def current_bash():
     """A bash 4 or later the .zshenv hand-off would pick, or None."""
     for candidate in ('/opt/homebrew/bin/bash', '/usr/local/bin/bash', '/usr/bin/bash'):
         if Path(candidate).exists() and subprocess.run(
-                [candidate, '-c', '(( BASH_VERSINFO[0] >= 4 ))']).returncode == 0:
+                [candidate, '-c', '(( BASH_VERSINFO[0] >= 4 ))'], check=False).returncode == 0:
             return candidate
     return None
 
@@ -5307,7 +5328,7 @@ class AgentShell(Fixture):
         if marker:
             env['AGENT_SHELL'] = 'codex'
         return subprocess.run(['/bin/zsh', '-lc' if login else '-c', command, *args], cwd=self.path, env=env,
-                              capture_output=True, text=True, timeout=20)
+                              capture_output=True, text=True, timeout=20, check=False)
 
     @unittest.skipUnless(current_bash(), 'bash 4 or later required')
     def test_lines_installers_append_to_the_stubs_run_before_the_hand_off(self):
@@ -5352,7 +5373,7 @@ class RealSessionGate(Fixture):
                 f'source {ZSH_DIR}/50-aliases.zsh; '
                 'for a in c cc ccont cr co rm; do alias $a >/dev/null && print $a; done; true')
         p = subprocess.run(['/bin/zsh', '-f', '-c', code], cwd=self.path, env=self.env,
-                           capture_output=True, text=True, timeout=20)
+                           capture_output=True, text=True, timeout=20, check=False)
         self.assertEqual(p.returncode, 0, p.stderr)
         return p.stdout.split()
 
@@ -5368,7 +5389,7 @@ class RealSessionGate(Fixture):
         code = (f'ZSH_REAL_SESSION=1; source {ZSH_DIR}/50-aliases.zsh; '
                 'for a in ls du ping top; do alias $a >/dev/null && print $a; done; print -r -- "ll=$aliases[ll]"')
         p = subprocess.run(['/bin/zsh', '-f', '-c', code], cwd=self.path, env=self.env,
-                           capture_output=True, text=True, timeout=20)
+                           capture_output=True, text=True, timeout=20, check=False)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(p.stdout.split('\n')[0], "ll=eza -l --icons --git")
 
@@ -5387,7 +5408,7 @@ class CachedEval(Fixture):
     def load(self, *args):
         p = subprocess.run(['/bin/zsh', '-f', '-c', cached_eval_helper() + '_dotfiles_cached_eval fixture "$@"; '
                             'print -r -- "rc=$? loaded=${fixture_loaded:-none}"', 'zsh', 'fixture-tool', *args],
-                           cwd=self.path, env=self.env, capture_output=True, text=True, timeout=20)
+                           cwd=self.path, env=self.env, capture_output=True, text=True, timeout=20, check=False)
         self.assertEqual(p.stderr, '')
         return p.stdout.strip()
 
@@ -5405,7 +5426,7 @@ class CachedEval(Fixture):
         def load(value):
             p = subprocess.run(['/bin/zsh', '-f', '-c', cached_eval_helper() + 'FIXTURE_OPT=$1; '
                                 '_dotfiles_cached_eval fixture -e FIXTURE_OPT fixture-tool v1; print -r -- $?', 'zsh', value],
-                               cwd=self.path, env=self.env, capture_output=True, text=True, timeout=20)
+                               cwd=self.path, env=self.env, capture_output=True, text=True, timeout=20, check=False)
             self.assertEqual((p.stdout.strip(), p.stderr), ('0', ''))
         load('a')
         load('a')
@@ -5420,7 +5441,7 @@ class CachedEval(Fixture):
             env = dict(self.env, PATH=path, DOTFILES=str(self.path / 'no-dotfiles'))
             p = subprocess.run(['/bin/zsh', '-f', '-c', cached_eval_helper() + 'ZSH_REAL_SESSION=1; '
                                 f'source {ZSH_DIR / "60-functions.zsh"}; print -r -- $MISE_SAW_PATH'],
-                               cwd=self.path, env=env, capture_output=True, text=True, timeout=20)
+                               cwd=self.path, env=env, capture_output=True, text=True, timeout=20, check=False)
             return p.stdout.strip().splitlines()[-1]
         first, second = f'{self.bin}:/usr/bin:/bin', f'{self.path}:{self.bin}:/usr/bin:/bin'
         self.assertEqual(activated_with(first), first)
@@ -5452,7 +5473,7 @@ class DotfilesAgents(Fixture):
 
     def agents(self, command):
         return subprocess.run(['/bin/bash', str(ROOT / 'bin/dotfiles-agents'), command], cwd=self.path,
-                              env=self.env, capture_output=True, text=True, timeout=20)
+                              env=self.env, capture_output=True, text=True, timeout=20, check=False)
 
     def test_install_writes_both_configs_and_check_confirms_them(self):
         self.assertEqual(self.agents('check').returncode, 1)
@@ -5461,7 +5482,7 @@ class DotfilesAgents(Fixture):
         claude = json.loads(self.claude.read_text())
         self.assertIs(claude['attribution'], False, 'no Co-Authored-By trailer, PR line or session link')
         shell = claude['env']['CLAUDE_CODE_SHELL']
-        self.assertEqual(subprocess.run([shell, '-c', '(( BASH_VERSINFO[0] >= 4 ))']).returncode, 0)
+        self.assertEqual(subprocess.run([shell, '-c', '(( BASH_VERSINFO[0] >= 4 ))'], check=False).returncode, 0)
         self.assertEqual(claude['env']['CLAUDE_ENV_FILE'], f'{self.claude_home}/dotfiles-tool-shell.sh',
                          'the path on the system, without DOTFILES_SYSTEM_ROOT')
         self.assertEqual(set(claude['env']), {'CLAUDE_CODE_SHELL', 'CLAUDE_ENV_FILE'}, 'PATH stays inherited')
@@ -5502,11 +5523,11 @@ class DotfilesAgents(Fixture):
             with self.subTest(shell=shell):
                 p = subprocess.run([shell, '-c', hook['command']], input='{"hook_event_name":"SessionStart"}',
                                    env={'HOME': str(home), 'PATH': '/usr/bin:/bin'}, capture_output=True,
-                                   text=True, timeout=10)
+                                   text=True, timeout=10, check=False)
                 self.assertEqual((p.returncode, p.stdout, p.stderr), (0, self.POLICY.read_text(), ''))
         policy.unlink()
         p = subprocess.run(['/bin/sh', '-c', hook['command']], env={'HOME': str(home), 'PATH': '/usr/bin:/bin'},
-                           capture_output=True, text=True, timeout=10)
+                           capture_output=True, text=True, timeout=10, check=False)
         self.assertEqual((p.returncode, p.stdout), (0, ''), 'a home without the feature adds nothing')
 
     def test_the_tool_shell_keeps_a_pipeline_in_the_shells_process_group(self):
@@ -5516,7 +5537,7 @@ class DotfilesAgents(Fixture):
         # a process group of its own, which `timeout N cmd | tail` kills whole.
         command = 'set -m; . "$1"; echo "$-"; ps -o pgid= -p $$; sh -c \'ps -o pgid= -p $$\' | cat'
         p = subprocess.run([current_bash(), '-c', command, 'bash', str(self.tool_shell)], stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, timeout=10)
+                           capture_output=True, text=True, timeout=10, check=False)
         self.assertEqual((p.returncode, p.stderr), (0, ''))
         flags, shell_group, pipeline_group = p.stdout.split()
         self.assertNotIn('m', flags)
@@ -5543,7 +5564,7 @@ class DotfilesAgents(Fixture):
     def run_gate(self, command, stdin, shell='/bin/sh', path=None):
         env = {'HOME': str(self.path), 'PATH': path or os.environ['PATH']}
         return subprocess.run([shell, '-c', command], input=stdin, env=env, capture_output=True, text=True,
-                              timeout=10)
+                              timeout=10, check=False)
 
     def assert_gate(self, entry, allowed, refused):
         """The hook lets each allowed call run and refuses each refused one, naming the subagents."""
@@ -5649,7 +5670,7 @@ class DotfilesAgents(Fixture):
         self.agents('install')
         self.tool_shell.unlink()
         p = subprocess.run(['/bin/bash', str(ROOT / 'bin/dotfiles-agents'), 'check', 'claude', '--json'],
-                           env=self.env, capture_output=True, text=True, timeout=20)
+                           env=self.env, capture_output=True, text=True, timeout=20, check=False)
         self.assertEqual(json.loads(p.stdout), {'state': 'missing', 'detail': f'{self.tool_shell} is missing'})
 
     def test_a_config_it_did_not_write_is_left_alone(self):
@@ -5690,7 +5711,7 @@ class LocalNetwork(Fixture):
 
     def tool(self, *args):
         return subprocess.run(['/bin/bash', str(ROOT / 'bin/dotfiles-local-network'), *args], cwd=self.path,
-                              env=self.env, capture_output=True, text=True, timeout=20)
+                              env=self.env, capture_output=True, text=True, timeout=20, check=False)
 
     def check(self):
         p = self.tool('check', '--json')
@@ -5778,7 +5799,7 @@ class ClaudeStatusLine(Fixture):
     def line(self, **fields):
         status = json.dumps({'workspace': {'current_dir': str(self.path)}, 'model': {'display_name': 'Opus'}} | fields)
         p = subprocess.run(['bash', str(FEATURES / 'agents.claude/home/.claude/statusline-p10k.sh')], input=status,
-                           env=dict(self.env, TZ='UTC'), capture_output=True, text=True, timeout=20)
+                           env=dict(self.env, TZ='UTC'), capture_output=True, text=True, timeout=20, check=False)
         self.assertEqual((p.returncode, p.stderr), (0, ''))
         return re.sub(r'\x1b\[[0-9;]*m', '', p.stdout), p.stdout
 
@@ -5818,14 +5839,14 @@ class ClaudeLaunchers(Fixture):
     def launch(self, launcher, *args, **env):
         p = subprocess.run(['/bin/zsh', '-fc', f'source {FEATURES / "agents.claude/zshrc.zsh"}; "$@"', 'test',
                             launcher, *args], cwd=self.work, env=dict(self.env, **env),
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         argv = (self.out / 'argv').read_text().splitlines()
         environment = dict(line.split('=', 1) for line in (self.out / 'env').read_text().splitlines() if '=' in line)
         return p, argv, environment
 
     def test_sessions_get_no_connectors(self):
-        p, argv, env = self.launch('claudemore', '--resume', 'x')
+        _, argv, env = self.launch('claudemore', '--resume', 'x')
         self.assertEqual(argv[argv.index('--model') + 1], 'opus[1m]')
         self.assertNotIn('--append-system-prompt-file', argv, 'the managed SessionStart hook carries the policy')
         self.assertEqual(argv[-2:], ['--resume', 'x'], 'arguments pass through last')
@@ -5947,7 +5968,7 @@ class CodexLaunchers(Fixture):
     def launch(self, launcher, *args, **env):
         p = subprocess.run(['/bin/zsh', '-fc', f'source {FEATURES / "agents.codex/zshrc.zsh"}; "$@"', 'test',
                             launcher, *args], cwd=self.work, env=dict(self.env, **env),
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         return (self.path / 'argv').read_text().splitlines()
 
@@ -5995,7 +6016,7 @@ class GitsteadRouting(Fixture):
         fragments = ''.join(f'source {FEATURES / feature / "zshrc.zsh"}; '
                             for feature in ('tool.gitstead', 'agents.claude', 'agents.codex'))
         p = subprocess.run(['/bin/zsh', '-fc', fragments + '"$@"', 'test', launcher, *args], cwd=self.work,
-                           env=dict(self.env, **env), capture_output=True, text=True, timeout=30)
+                           env=dict(self.env, **env), capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         calls = self.out / 'gitstead'
         lines = calls.read_text().splitlines() if calls.exists() else []
@@ -6116,7 +6137,7 @@ class CodexAppServer(Fixture):
 
     def start(self):
         return subprocess.run([str(self.bin / 'codex-app-server')], env=dict(self.env, HOME=str(self.home)),
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True, timeout=30, check=False)
 
     def serve(self):
         p = self.start()
@@ -6137,7 +6158,7 @@ class CodexAppServer(Fixture):
             with self.subTest(home=home):
                 env = dict(self.env, HOME=str(self.home), CODEX_HOME=str(home))
                 p = subprocess.run([str(self.bin / 'codex-app-server'), '--print-endpoint'], env=env,
-                                   capture_output=True, text=True, timeout=30)
+                                   capture_output=True, text=True, timeout=30, check=False)
                 self.assertEqual((p.returncode, p.stdout, p.stderr),
                                  (0, f'unix://{home}/dotfiles-app-server.sock\n', ''))
                 self.assertFalse((self.path / 'argv').exists())
@@ -6344,9 +6365,9 @@ class CodexUpdate(CaskFlags, Fixture):
     """bin/codex-update: the codex cask from a stub brew, the app-server faked on a
     Unix socket, launchctl the suite's stub launchd."""
 
-    IDLE = {'type': 'idle'}
-    RUNNING = {'type': 'active', 'activeFlags': []}
-    ASKING = {'type': 'active', 'activeFlags': ['waitingOnUserInput']}
+    IDLE: Final = {'type': 'idle'}
+    RUNNING: Final = {'type': 'active', 'activeFlags': []}
+    ASKING: Final = {'type': 'active', 'activeFlags': ['waitingOnUserInput']}
 
     def setUp(self):
         super().setUp()
@@ -6395,7 +6416,7 @@ class CodexUpdate(CaskFlags, Fixture):
 
     def run_update(self, *args, **env):
         p = subprocess.run([str(ROOT / 'bin/codex-update'), *args], env=dict(self.env, **env),
-                           capture_output=True, text=True, timeout=60)
+                           capture_output=True, text=True, timeout=60, check=False)
         return p
 
     def kickstarts(self):
@@ -6721,14 +6742,15 @@ class CodexUpdate(CaskFlags, Fixture):
         release = codex.parent.parent
         if codex.parent.name == 'bin' and release.parent.name == 'codex' and release.parent.parent.name == 'Caskroom':
             clone = self.path / 'codex-release'
-            if subprocess.run(['cp', '-Rc', release, clone], capture_output=True, timeout=120).returncode != 0:
+            copied = subprocess.run(['cp', '-Rc', release, clone], capture_output=True, timeout=120, check=False)
+            if copied.returncode != 0:
                 self.skipTest(f'{release} cannot be cloned into {self.path}')
             cleared = subprocess.run(['/bin/zsh', '-f', str(ROOT / 'bin/unquarantine'), 'codex', str(clone)],
-                                     env=self.env, capture_output=True, text=True, timeout=300)
+                                     env=self.env, capture_output=True, text=True, timeout=300, check=False)
             if cleared.returncode != 0:
                 self.skipTest(f'{release} fails bin/unquarantine (offline?): {cleared.stderr.strip()}')
             codex = clone / 'bin/codex'
-        flagged = subprocess.run(['xattr', '-p', 'com.apple.quarantine', codex], capture_output=True)
+        flagged = subprocess.run(['xattr', '-p', 'com.apple.quarantine', codex], capture_output=True, check=False)
         if flagged.returncode == 0:
             self.skipTest(f'{codex} is quarantined')
         return codex
@@ -6819,7 +6841,7 @@ class SubagentEconomics(Fixture):
 
     def run_script(self, projects):
         return subprocess.run([sys.executable, '-I', str(self.SCRIPT), '--projects', str(projects), '--days', '7'],
-                              env=self.env, capture_output=True, text=True, timeout=30)
+                              env=self.env, capture_output=True, text=True, timeout=30, check=False)
 
     def test_prices_a_subagent_run_against_its_parent(self):
         session = self.path / 'projects/project/session'
@@ -6929,7 +6951,7 @@ esac''')
             with self.subTest(value=value):
                 self.env['GPG_AGENT_SUPERVISOR_SECONDS'] = value
                 p = subprocess.run(['/bin/bash', str(ROOT / self.SCRIPT)], cwd=self.path, env=self.env,
-                                   capture_output=True, text=True, timeout=20)
+                                   capture_output=True, text=True, timeout=20, check=False)
                 self.assertEqual(p.returncode, 64)
                 self.assertIn('GPG_AGENT_SUPERVISOR_SECONDS', p.stderr)
                 self.assertEqual(self.answering(), '777')
@@ -6974,7 +6996,7 @@ class OtelAgent(Fixture):
     def run_agent(self, *args, input=None):
         return subprocess.run(['/bin/zsh', '-f', str(self.SCRIPT), *args],
                               cwd=self.path, env=self.env, input=input,
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True, timeout=30, check=False)
 
     def calls(self, suffix=''):
         if suffix == '.curl':
@@ -7099,7 +7121,8 @@ class OtelAgent(Fixture):
                             ('OTEL_AGENT_HEALTH_TIMEOUT', '-1'), ('OTEL_AGENT_HEALTH_TIMEOUT', '1.5')):
             with self.subTest(name=name, value=value):
                 p = subprocess.run(['/bin/zsh', '-f', str(self.SCRIPT), 'check'], cwd=self.path,
-                                   env=dict(self.env, **{name: value}), capture_output=True, text=True, timeout=30)
+                                   env=dict(self.env, **{name: value}), capture_output=True, text=True, timeout=30,
+                                   check=False)
                 self.assertEqual(p.returncode, 78)
                 self.assertIn(f"otel-agent: {name} is '{value}', not a whole number of seconds", p.stderr)
 
@@ -7368,11 +7391,11 @@ class OtelAgent(Fixture):
         # must bind before the file's, or a full file also refuses the writes
         # that acknowledge delivered batches.
         text = self.CONFIG.read_text()
-        queues = [int(size) for size in re.findall(r'^\s+queue_size: (\d+)', text, re.M)]
+        queues = [int(size) for size in re.findall(r'^\s+queue_size: (\d+)', text, re.MULTILINE)]
         self.assertEqual(len(queues), 3, 'one queue per signal, and one for hardware metrics')
-        self.assertEqual(len(re.findall(r'^\s+storage: file_storage/queue$', text, re.M)), 3)
-        self.assertEqual(len(re.findall(r'^\s+sizer: bytes$', text, re.M)), 3)
-        max_size = int(re.search(r'^\s+max_size: (\d+)', text, re.M)[1])
+        self.assertEqual(len(re.findall(r'^\s+storage: file_storage/queue$', text, re.MULTILINE)), 3)
+        self.assertEqual(len(re.findall(r'^\s+sizer: bytes$', text, re.MULTILINE)), 3)
+        max_size = int(re.search(r'^\s+max_size: (\d+)', text, re.MULTILINE)[1])
         self.assertGreaterEqual(max_size, 1.4 * max(queues))
         self.assertRegex(text, r'(?m)^\s+on_rebound: true$')
 
@@ -7382,16 +7405,16 @@ class OtelAgent(Fixture):
         # collector is removing, and holds accepted data in memory.
         text = self.CONFIG.read_text()
         fragment = HostMetrics.FRAGMENT.read_text()
-        pipelines = re.findall(r'^\s+processors: \[(.*)\]$', text + fragment, re.M)
+        pipelines = re.findall(r'^\s+processors: \[(.*)\]$', text + fragment, re.MULTILINE)
         self.assertEqual(len(pipelines), 3, 'logs, metrics and hardware metrics')
         for processors in pipelines:
             self.assertNotIn('batch', processors.split(', '))
         self.assertNotRegex(text, r'(?m)^  batch:')
-        batch = re.search(r'^(\s+)batch: &batch\n((?:\1  .*\n)+)', text, re.M)
+        batch = re.search(r'^(\s+)batch: &batch\n((?:\1  .*\n)+)', text, re.MULTILINE)
         settings = dict(re.findall(r'(\w+): (\S+)', batch[2]))
         self.assertEqual(settings, {'enabled': 'true', 'sizer': 'items', 'min_size': '8192',
                                     'flush_timeout': '5s'})
-        self.assertEqual(len(re.findall(r'^\s+batch: \*batch$', text, re.M)), 2)
+        self.assertEqual(len(re.findall(r'^\s+batch: \*batch$', text, re.MULTILINE)), 2)
 
 @unittest.skipUnless(sys.platform == 'darwin', 'host-metrics reads macOS registries through plutil')
 class HostMetrics(Fixture):
@@ -7433,7 +7456,7 @@ class HostMetrics(Fixture):
 
     def run_metrics(self, *args):
         return subprocess.run(['/bin/bash', str(self.SCRIPT), *args], cwd=self.path, env=self.env,
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True, timeout=30, check=False)
 
     def disks(self, *disks):
         """diskutil's physical disks: each (name, bytes, smartctl's output, exit status),
@@ -7833,7 +7856,7 @@ class AgentMcp(Fixture):
 
     def run_mcp(self, *args):
         return subprocess.run(['/bin/sh', str(self.SCRIPT), *args], cwd=self.path, env=self.env,
-                              capture_output=True, text=True, timeout=20)
+                              capture_output=True, text=True, timeout=20, check=False)
 
     def fake(self, path, name='server'):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -7955,7 +7978,7 @@ def build_drive_exec(target, repo=ROOT):
     dotfiles-drive-access, and return target."""
     p = subprocess.run(['/bin/bash', str(DRIVE_ACCESS), 'install'],
                        env=dict(os.environ, DOTFILES_DIR=str(repo), DRIVE_EXEC_DIR=str(target)),
-                       capture_output=True, text=True, timeout=300)
+                       capture_output=True, text=True, timeout=300, check=False)
     if p.returncode != 0:
         raise AssertionError('dotfiles-drive-access install failed: ' + p.stdout + p.stderr)
     return target
@@ -8039,7 +8062,7 @@ class DriveAccess(Fixture):
 
     def access(self, *args, cwd=None):
         return subprocess.run(['/bin/bash', str(DRIVE_ACCESS), *args], env=self.env, cwd=cwd,
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, text=True, timeout=120, check=False)
 
     def check(self):
         p = self.access('check', '--json')
@@ -8060,7 +8083,7 @@ class DriveAccess(Fixture):
         marker = self.path / 'ran'
         marker.unlink(missing_ok=True)
         run = subprocess.run([str(self.exe), '/usr/bin/touch', str(marker)], env=self.env,
-                             capture_output=True, text=True, timeout=30)
+                             capture_output=True, text=True, timeout=30, check=False)
         self.assertIn(run.returncode, (0, 77), run.stderr)
         return marker.exists()
 
@@ -8080,7 +8103,8 @@ class DriveAccess(Fixture):
         p = self.access('install')
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(p.stdout, f'built      {exe}\n')
-        signature = subprocess.run(['codesign', '-dv', str(exe)], capture_output=True, text=True, timeout=30)
+        signature = subprocess.run(['codesign', '-dv', str(exe)], capture_output=True, text=True, timeout=30,
+                                   check=False)
         self.assertIn('Identifier=com.ashtonian.drive-exec', signature.stderr, 'its own name, not the linker\'s a.out')
         (fresh / 'granted').write_text(hashlib.sha256(exe.read_bytes()).hexdigest() + '\nremovable\n')
         self.assertEqual(self.check()['state'], 'ok', 'granted')
@@ -8181,7 +8205,7 @@ class DriveAccess(Fixture):
         # also with the grant job's name set in the environment.
         for env in (self.env, dict(self.env, XPC_SERVICE_NAME=self.LABEL)):
             p = subprocess.run([str(self.exe), '--probe', str(self.drive)], env=env,
-                               capture_output=True, text=True, timeout=30)
+                               capture_output=True, text=True, timeout=30, check=False)
             self.assertEqual(p.returncode, 64, p.stderr)
             self.assertIn(f'runs only as the main program of the launchd job {self.LABEL}', p.stderr)
             self.assertFalse((self.dir / 'granted').exists())
@@ -8194,7 +8218,7 @@ class DriveAccess(Fixture):
     def test_the_teardown_removes_drive_exec_and_its_grant(self):
         (self.dir / 'granted').write_text(self.build_sha() + '\nremovable\n')
         p = subprocess.run([str(ROOT / 'features/macos.drive-access/hooks/uninstall')], env=self.env,
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertFalse(self.dir.exists())
 
@@ -8333,7 +8357,7 @@ class GoCacheTrim(Fixture):
 
     def run_trim(self, *args):
         return subprocess.run(['/bin/bash', str(ROOT / 'bin/go-cache-trim'), *args],
-                              cwd=self.path, env=self.env, capture_output=True, text=True, timeout=20)
+                              cwd=self.path, env=self.env, capture_output=True, text=True, timeout=20, check=False)
 
     def test_drops_unused_entries_then_least_recently_used_down_to_the_cap(self):
         size = self.entry(self.cache, 'unused', 30)
@@ -8444,7 +8468,7 @@ class DisableAerials(Fixture):
     def run_script(self, *args, saver=None):
         return subprocess.run([str(self.SCRIPT), '--store', str(self.store), '--picture', str(self.picture),
                                '--saver', str(saver or self.saver), *args],
-                              env=self.env, capture_output=True, text=True, timeout=20)
+                              env=self.env, capture_output=True, text=True, timeout=20, check=False)
 
     def choice(self, entry, slot):
         choice = entry[slot]['Content']['Choices'][0]
@@ -8645,14 +8669,15 @@ class SpotlightExclusions(Fixture):
 
         def check():
             p = subprocess.run([sys.executable, str(tool), 'check', '--json'], env=env,
-                               capture_output=True, text=True, timeout=30)
+                               capture_output=True, text=True, timeout=30, check=False)
             self.assertEqual(p.returncode, 0, p.stderr)
             return json.loads(p.stdout)
 
         if sys.platform != 'darwin':
             self.skipTest('Spotlight exists only on macOS')
         self.assertEqual(check(), {'state': 'drift', 'detail': f'Spotlight indexes {new}'})
-        p = subprocess.run([sys.executable, str(tool), 'apply'], env=env, capture_output=True, text=True, timeout=30)
+        p = subprocess.run([sys.executable, str(tool), 'apply'], env=env, capture_output=True, text=True, timeout=30,
+                           check=False)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(json.loads(store.read_text()), [str(kept), str(new)])
         self.assertEqual(check(), {'state': 'ok', 'detail': ''})
@@ -8745,11 +8770,11 @@ class NightShift(Fixture):
 
     def night_shift(self, *args):
         return subprocess.run(['/bin/bash', str(NIGHT_SHIFT), *args], env=self.env,
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, text=True, timeout=120, check=False)
 
     def teardown(self):
         return subprocess.run(['/bin/sh', str(NIGHT_SHIFT_TEARDOWN)], env=self.env,
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=60, check=False)
 
     def check(self):
         p = self.night_shift('check', '--json')
@@ -8854,7 +8879,7 @@ class NightShift(Fixture):
         that supports Night Shift the check stops at the range. Without one the
         daemon reports no range to hold 1 K against, so the check reports the
         temperature pending, or the schedule's drift, and changes nothing."""
-        tools = subprocess.run(['xcode-select', '-p'], capture_output=True, timeout=30)
+        tools = subprocess.run(['xcode-select', '-p'], capture_output=True, timeout=30, check=False)
         if tools.returncode != 0:
             self.skipTest('the Command Line Tools are not installed')
         del self.env['NIGHT_SHIFT_CC']
@@ -8911,7 +8936,7 @@ class DiskHygiene(Fixture):
 
     def run_hygiene(self, *args):
         return subprocess.run([str(ROOT / 'bin/disk-hygiene'), *args], env=self.env,
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=60, check=False)
 
     def scratch(self, tmp, project, session):
         return tmp / f'claude-{os.getuid()}' / project / session
@@ -9186,7 +9211,8 @@ class SessionDrive(Fixture):
         helper = source[source.index('_claude_drive_env() {'):]
         helper = helper[:helper.index('\n}\n') + 3]
         p = subprocess.run(['/bin/zsh', '-fc', helper + '_claude_drive_env "$1"; print -rl -- $reply "scratch=$REPLY"',
-                            'test', str(volumes)], cwd=cwd, env=self.env, capture_output=True, text=True, timeout=20)
+                            'test', str(volumes)], cwd=cwd, env=self.env, capture_output=True, text=True, timeout=20,
+                           check=False)
         self.assertEqual(p.returncode, 0, p.stderr)
         return p.stdout.split()
 
@@ -9216,7 +9242,8 @@ class SessionDrive(Fixture):
                                      (str(self.path / 'missing'), ['', ''])):
             with self.subTest(cache_home=cache_home):
                 env = {'HOME': str(home), 'PATH': '/usr/bin:/bin', 'DOTFILES_CACHE_HOME': cache_home}
-                p = subprocess.run(['/bin/sh', '-c', code], env=env, capture_output=True, text=True, timeout=20)
+                p = subprocess.run(['/bin/sh', '-c', code], env=env, capture_output=True, text=True, timeout=20,
+                                   check=False)
                 self.assertEqual(p.returncode, 0, p.stderr)
                 self.assertEqual(p.stdout.split('\n')[:2], expected)
 
@@ -9235,7 +9262,7 @@ class PasskeysOff(Fixture):
 
     def run_tool(self, *args):
         return subprocess.run([sys.executable, str(self.TOOL), *args], env=self.env,
-                              capture_output=True, text=True, timeout=20)
+                              capture_output=True, text=True, timeout=20, check=False)
 
     def firefox_profiles(self):
         """One relative and one absolute profile, as profiles.ini lists them."""
@@ -9291,7 +9318,7 @@ process.stdout.write(JSON.stringify({
 }));
 """)
         env = dict(self.env, SCRIPT=str(self.EXTENSION / script['js'][0]))
-        p = subprocess.run(['node', str(harness)], env=env, capture_output=True, text=True, timeout=20)
+        p = subprocess.run(['node', str(harness)], env=env, capture_output=True, text=True, timeout=20, check=False)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(json.loads(p.stdout), {
             'uvpaa': False,
@@ -9406,12 +9433,12 @@ class MuxyReconcile(Fixture):
     WRAPPER = FEATURE / 'home/.local/bin/muxy'
     # Each destination's HostName, as `ssh -G` would print it. The desk has two
     # interfaces: its alias names one, its .local name answers with the other.
-    HOSTS = {'desk': '192.0.2.94', 'desk.local': '192.0.2.230', 'laptop': '192.0.2.91',
-             'tower': '192.0.2.93', 'tower.local': '192.0.2.93', 'devbox': '198.51.100.7',
-             'gone': 'nowhere.invalid'}
+    HOSTS: Final = {'desk': '192.0.2.94', 'desk.local': '192.0.2.230', 'laptop': '192.0.2.91',
+                    'tower': '192.0.2.93', 'tower.local': '192.0.2.93', 'devbox': '198.51.100.7',
+                    'gone': 'nowhere.invalid'}
     # Each machine's sshd host key answers on these addresses.
-    MACHINES = {'desk': ('192.0.2.94', '192.0.2.230'), 'laptop': ('192.0.2.91',),
-                'tower': ('192.0.2.93',), 'devbox': ('198.51.100.7',)}
+    MACHINES: Final = {'desk': ('192.0.2.94', '192.0.2.230'), 'laptop': ('192.0.2.91',),
+                       'tower': ('192.0.2.93',), 'devbox': ('198.51.100.7',)}
     # The tests run as the Laptop.
     SELF = '192.0.2.91 127.0.0.1'
 
@@ -9489,7 +9516,7 @@ fi''')
 
     def run_tool(self, *args):
         return subprocess.run([sys.executable, str(self.TOOL), *args], env=self.env,
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=60, check=False)
 
     def servers(self):
         return tomllib.loads(self.settings.read_text()).get('servers', [])
@@ -10053,9 +10080,10 @@ elif args[:2] == ['config', 'reload']:
 
     @needs_muxy
     def test_the_wrapper_runs_the_apps_own_tool(self):
-        p = subprocess.run([str(self.WRAPPER), '--version'], env=self.env, capture_output=True, text=True, timeout=20)
+        p = subprocess.run([str(self.WRAPPER), '--version'], env=self.env, capture_output=True, text=True, timeout=20,
+                           check=False)
         bundled = subprocess.run([str(MUXY_APP / 'Contents/MacOS/muxy'), '--version'],
-                                 capture_output=True, text=True, timeout=20)
+                                 capture_output=True, text=True, timeout=20, check=False)
         self.assertEqual((p.returncode, p.stdout), (0, bundled.stdout))
 
     def test_the_wrapper_prefers_a_per_user_app(self):
@@ -10065,15 +10093,18 @@ elif args[:2] == ['config', 'reload']:
         tool.write_text('#!/bin/sh\necho "per-user $*"\n')
         tool.chmod(0o755)
         env = dict(self.env, HOME=str(home))
-        p = subprocess.run([str(self.WRAPPER), '--version'], env=env, capture_output=True, text=True, timeout=20)
+        p = subprocess.run([str(self.WRAPPER), '--version'], env=env, capture_output=True, text=True, timeout=20,
+                           check=False)
         self.assertEqual((p.returncode, p.stdout), (0, 'per-user --version\n'))
         env['DOTFILES_MUXY_APP'] = str(self.path / 'no-such.app')
-        p = subprocess.run([str(self.WRAPPER), '--version'], env=env, capture_output=True, text=True, timeout=20)
+        p = subprocess.run([str(self.WRAPPER), '--version'], env=env, capture_output=True, text=True, timeout=20,
+                           check=False)
         self.assertEqual(p.returncode, 69, 'DOTFILES_MUXY_APP, when set, is the only app')
 
     def test_the_wrapper_names_a_missing_app(self):
         self.env['DOTFILES_MUXY_APP'] = str(self.path / 'no-such.app')
-        p = subprocess.run([str(self.WRAPPER), '--version'], env=self.env, capture_output=True, text=True, timeout=20)
+        p = subprocess.run([str(self.WRAPPER), '--version'], env=self.env, capture_output=True, text=True, timeout=20,
+                           check=False)
         self.assertEqual(p.returncode, 69)
         self.assertIn('no-such.app/Contents/MacOS/muxy is missing', p.stderr)
 
@@ -10088,7 +10119,7 @@ class HelmRegistryConfig(Fixture):
 
     def hook(self, name):
         return subprocess.run([str(FEATURES / 'tool.helm/hooks' / name)], cwd=self.path, env=self.env,
-                              capture_output=True, text=True, timeout=20)
+                              capture_output=True, text=True, timeout=20, check=False)
 
     def check(self):
         p = self.hook('check')

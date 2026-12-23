@@ -3,14 +3,13 @@
 import argparse
 import hashlib
 import os
-from pathlib import Path
 import plistlib
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
-
+from pathlib import Path
 
 NAME = 'Developer Tools'
 MENU = ('Open in VS Code', 'Open in Terminal', 'Copy absolute paths', 'Copy SHA-256',
@@ -72,7 +71,8 @@ def capture(*args):
 def report(*args):
     # A failing exit is often the answer: invalid JSON, or a folder du could
     # only partly read. Show what the tool printed along with the status.
-    result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+    result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace',
+                            check=False)
     if result.returncode:
         return f'{result.stdout}({args[0]} exited with status {result.returncode})\n'
     return result.stdout

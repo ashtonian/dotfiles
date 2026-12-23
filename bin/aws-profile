@@ -5,10 +5,10 @@ import contextlib
 import fcntl
 import json
 import os
-from pathlib import Path
 import re
 import sys
 import tempfile
+from pathlib import Path
 
 
 class ProfileError(Exception):
@@ -96,7 +96,7 @@ def rename(credentials, config, old, new):
                 raise ProfileError('Destination profile already exists; no files were changed')
             if parser.has_section(source):
                 pattern = r'(?m)^([ \t]*)\[' + re.escape(source) + r'\]'
-                updated = re.sub(pattern, lambda match: match.group(1) + '[' + target + ']', text)
+                updated = re.sub(pattern, lambda match, target=target: match.group(1) + '[' + target + ']', text)
                 updates.append((path, text, updated))
         if not updates:
             raise ProfileError('Source profile was not found; no files were changed')

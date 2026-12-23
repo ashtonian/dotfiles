@@ -1,12 +1,12 @@
 """CI's own tools: the lint driver, the suite runner and the workflow's pins."""
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LINT = ROOT / '.github/scripts/lint.py'
@@ -56,7 +56,7 @@ class Checkout(unittest.TestCase):
 
     def run_script(self, script, *args, cwd=None):
         return subprocess.run([sys.executable, '-B', str(script), *args], cwd=cwd or self.repo, env=self.env,
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, text=True, timeout=120, check=False)
 
 
 class Lint(Checkout):
@@ -183,7 +183,7 @@ class RunSuite(unittest.TestCase):
 
     def run_suite(self, *args):
         return subprocess.run([sys.executable, '-B', str(RUN_SUITE), *args], cwd=self.root, env=self.env,
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, text=True, timeout=120, check=False)
 
     def test_a_skip_nobody_allowed_fails_the_run(self):
         p = self.run_suite()
@@ -233,8 +233,7 @@ class Workflows(unittest.TestCase):
         for workflow in self.workflows():
             for line in workflow.read_text().splitlines():
                 step = line.strip()
-                if step.startswith('- '):
-                    step = step[2:]
+                step = step.removeprefix('- ')
                 if step.startswith('uses: '):
                     used.append((workflow.name, step[len('uses: '):]))
         self.assertTrue(used, 'no workflow uses an action')

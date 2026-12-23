@@ -9,7 +9,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-
 TOOL = Path(__file__).resolve().parents[1] / "features/agents.gascity/bin/fleet-plan"
 MAIN = runpy.run_path(str(TOOL))["main"]
 OWNER = 101

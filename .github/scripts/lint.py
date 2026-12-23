@@ -13,9 +13,10 @@ the current directory, so a new script is linted without joining a list. A
 file's first line names its interpreter; a file without one goes by its
 extension. Go is linted by golangci-lint.
 
-The linters come from PATH at the versions install-linters.sh pins. There is
-no list of accepted findings: fix what a linter reports, or silence the one
-line with the linter's own directive and say why.
+The linters come from PATH at the versions install-linters.sh pins. ruff.toml
+names the oldest Python the scripts run on and the width they are written to.
+There is no list of accepted findings: fix what a linter reports, or silence
+the one line with the linter's own directive and say why.
 
 Exit status: 0 clean, 1 findings, 64 usage, 69 a linter is not installed or
 this is not a git checkout.

@@ -2,7 +2,6 @@
 """Apply one part of the optional macOS desktop setup as the logged-in user."""
 import argparse
 import os
-from pathlib import Path
 import platform
 import plistlib
 import pwd
@@ -10,7 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-
+from pathlib import Path
 
 HOME = Path.home()
 APPS = Path('/Applications')
@@ -55,7 +54,7 @@ def dock():
             raise RuntimeError(f'Could not restore the Dock. Backup saved at {f.name}') from None
         raise
     # A future login loads the new tiles if the Dock is not running yet.
-    result = subprocess.run(['killall', '-u', pwd.getpwuid(os.getuid()).pw_name, 'Dock'])
+    result = subprocess.run(['killall', '-u', pwd.getpwuid(os.getuid()).pw_name, 'Dock'], check=False)
     if result.returncode not in (0, 1):
         result.check_returncode()
 
@@ -142,7 +141,8 @@ def finder():
     if (HOME / 'Library').is_dir():
         run('chflags', 'nohidden', HOME / 'Library')
         # A new account hides it with this attribute as well. It is absent once removed.
-        subprocess.run(['xattr', '-d', 'com.apple.FinderInfo', HOME / 'Library'], stderr=subprocess.DEVNULL)
+        subprocess.run(['xattr', '-d', 'com.apple.FinderInfo', HOME / 'Library'], stderr=subprocess.DEVNULL,
+                       check=False)
     print('Relaunch Finder after file transfers finish. Sign out and back in for SMB changes.')
 
 
