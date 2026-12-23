@@ -153,75 +153,120 @@ type runner struct {
 // as problems and leave the file untouched.
 func Run(ctx context.Context, p *plan.Plan, prev *State, env Env, dryRun bool) (*Report, *State, error) {
 	if len(env.Roots) == 0 {
-		return nil, nil, errors.New("apply: Env.Roots is required")
+		err := errors.New("apply: Env.Roots is required")
+		return nil, nil, err
 	}
 	for _, root := range env.Roots {
 		if root.Tracked == nil {
-			return nil, nil, fmt.Errorf("apply: root %s needs Tracked", root.Dir)
+			err := fmt.Errorf("apply: root %s needs Tracked", root.Dir)
+			return nil, nil, err
 		}
 	}
 	if env.Launchd == nil && !env.LeaveLaunchAgents && (len(p.LaunchAgents) > 0 || len(p.OffAgents) > 0 || len(prev.Agents) > 0) {
-		return nil, nil, errors.New("apply: LaunchAgents need Env.Launchd, and launchd runs only on macOS")
+		err := errors.New("apply: LaunchAgents need Env.Launchd, and launchd runs only on macOS")
+		return nil, nil, err
 	}
 	if env.Checkpoint == nil && !dryRun && len(p.Prefs) > 0 {
-		return nil, nil, errors.New("apply: app settings need Env.Checkpoint")
+		err := errors.New("apply: app settings need Env.Checkpoint")
+		return nil, nil, err
 	}
 	r := &runner{ctx: ctx, env: env, prev: prev, next: newState(), dryRun: dryRun,
 		sources: map[rootPath]bool{}, unfolded: map[string]bool{}, unrecorded: map[string]string{}}
 	for label, target := range p.OffAgents {
-		if _, recorded := prev.Agents[label]; !recorded {
+		_, recorded := prev.Agents[label]
+		if !recorded {
 			r.unrecorded[label] = target
 		}
 	}
 	for i, root := range env.Roots {
 		given := filepath.Clean(root.Dir)
 		r.spellings = append(r.spellings, spelling{dir: given, root: i})
-		if resolved, err := filepath.EvalSymlinks(given); err == nil && resolved != given {
+		resolved, err := filepath.EvalSymlinks(given)
+		if err == nil && resolved != given {
 			r.spellings = append(r.spellings, spelling{dir: resolved, root: i})
 		}
 	}
 	for _, l := range p.Links {
-		if at, ok := r.locate(l.Source); ok {
+		at, ok := r.locate(l.Source)
+		if ok {
 			r.sources[at] = true
 		}
 	}
 	for _, c := range p.Copies {
-		if at, ok := r.locate(c.Source); ok {
+		at, ok := r.locate(c.Source)
+		if ok {
 			r.sources[at] = true
 		}
 	}
 
-	agents, teardownAgents := func() error { return eachItem(r, p.LaunchAgents, r.launchAgent) }, r.teardownAgents
+	agents, teardownAgents := func() error {
+		err := eachItem(r, p.LaunchAgents, r.launchAgent)
+		return err
+	}, r.teardownAgents
 	if env.LeaveLaunchAgents {
 		maps.Copy(r.next.Agents, prev.Agents)
 		agents, teardownAgents = func() error { return nil }, func() error { return nil }
 	}
 	steps := []func() error{
-		func() error { return eachItem(r, p.Generated, r.generated) },
-		func() error { return eachItem(r, p.Links, r.link) },
-		func() error { return eachItem(r, p.Copies, r.copy) },
-		func() error { return eachItem(r, p.Stubs, r.stub) },
+		func() error {
+			err := eachItem(r, p.Generated, r.generated)
+			return err
+		},
+		func() error {
+			err := eachItem(r, p.Links, r.link)
+			return err
+		},
+		func() error {
+			err := eachItem(r, p.Copies, r.copy)
+			return err
+		},
+		func() error {
+			err := eachItem(r, p.Stubs, r.stub)
+			return err
+		},
 		// After the copies, so a setting can name a file a copy installs,
 		// such as a theme.
-		func() error { return eachItem(r, p.Prefs, r.pref) },
-		func() error { return eachItem(r, p.Retire, r.retire) },
+		func() error {
+			err := eachItem(r, p.Prefs, r.pref)
+			return err
+		},
+		func() error {
+			err := eachItem(r, p.Retire, r.retire)
+			return err
+		},
 		r.rescueStowTree,
 		// After what the features install, which a hook may use, and before
 		// their LaunchAgents start.
-		func() error { return eachItem(r, p.Hooks, r.hook) },
+		func() error {
+			err := eachItem(r, p.Hooks, r.hook)
+			return err
+		},
 		agents,
-		func() error { return r.teardown(p) },
-		func() error { return r.teardownPrefs(p) },
+		func() error {
+			err := r.teardown(p)
+			return err
+		},
+		func() error {
+			err := r.teardownPrefs(p)
+			return err
+		},
 		teardownAgents,
 		// Once a removed feature's jobs have stopped.
-		func() error { return r.teardownHooks(p) },
+		func() error {
+			err := r.teardownHooks(p)
+			return err
+		},
 	}
 	for _, step := range steps {
-		if err := step(); err != nil {
-			return &r.report, r.partial(), err
+		err := step()
+		if err != nil {
+			report := &r.report
+			partial := r.partial()
+			return report, partial, err
 		}
 	}
-	return &r.report, r.next, nil
+	report := &r.report
+	return report, r.next, nil
 }
 
 // partial is the state of a run that has not finished: what it recorded so
@@ -235,18 +280,22 @@ func (r *runner) partial() *State {
 
 // checkpoint saves partial through Env.Checkpoint.
 func (r *runner) checkpoint() error {
-	if err := r.env.Checkpoint(r.partial()); err != nil {
-		return fmt.Errorf("apply: saving the state before changing an app setting: %w", err)
+	err := r.env.Checkpoint(r.partial())
+	if err != nil {
+		err = fmt.Errorf("apply: saving the state before changing an app setting: %w", err)
+		return err
 	}
 	return nil
 }
 
 func eachItem[T any](r *runner, items []T, do func(T) error) error {
 	for _, item := range items {
-		if err := r.ctx.Err(); err != nil {
+		err := r.ctx.Err()
+		if err != nil {
 			return err
 		}
-		if err := do(item); err != nil {
+		err = do(item)
+		if err != nil {
 			return err
 		}
 	}
@@ -287,7 +336,9 @@ func (r *runner) locate(path string) (rootPath, bool) {
 	for _, s := range r.spellings {
 		if strings.HasPrefix(path, s.dir+string(filepath.Separator)) {
 			rel, err := filepath.Rel(s.dir, path)
-			return rootPath{root: s.root, rel: rel}, err == nil
+			found := rootPath{root: s.root, rel: rel}
+			inside := err == nil
+			return found, inside
 		}
 	}
 	return rootPath{}, false
@@ -295,7 +346,8 @@ func (r *runner) locate(path string) (rootPath, bool) {
 
 // tracked reports whether git tracks the file at at.
 func (r *runner) tracked(at rootPath) bool {
-	return r.env.Roots[at.root].Tracked(at.rel)
+	tracked := r.env.Roots[at.root].Tracked(at.rel)
+	return tracked
 }
 
 // foldedParents returns the directories between $HOME and target that are
@@ -306,10 +358,12 @@ func (r *runner) foldedParents(target string) []string {
 	var folded []string
 	for dir := filepath.Dir(target); dir != home && strings.HasPrefix(dir, home+string(filepath.Separator)); dir = filepath.Dir(dir) {
 		info, err := os.Lstat(dir)
-		if err != nil || info.Mode()&fs.ModeSymlink == 0 {
+		notLink := err != nil || info.Mode()&fs.ModeSymlink == 0
+		if notLink {
 			continue
 		}
-		if dest, err := os.Readlink(dir); err == nil && r.inRepo(dir, dest) {
+		dest, err := os.Readlink(dir)
+		if err == nil && r.inRepo(dir, dest) {
 			folded = append([]string{dir}, folded...)
 		}
 	}
@@ -321,8 +375,9 @@ func (r *runner) foldedParents(target string) []string {
 // whether target sits under a directory a dry run only pretended to unfold.
 func (r *runner) prepare(target string) (pretend bool, err error) {
 	for _, dir := range r.foldedParents(target) {
-		if err := r.unfold(dir); err != nil {
-			return false, err
+		unfoldErr := r.unfold(dir)
+		if unfoldErr != nil {
+			return false, unfoldErr
 		}
 	}
 	for dir := range r.unfolded {
@@ -345,7 +400,8 @@ func (r *runner) unfold(dir string) error {
 	r.unfolded[dir] = true
 	dest, err := os.Readlink(dir)
 	if err != nil {
-		return fmt.Errorf("read link %s: %w", dir, err)
+		err = fmt.Errorf("read link %s: %w", dir, err)
+		return err
 	}
 	if !filepath.IsAbs(dest) {
 		dest = filepath.Join(filepath.Dir(dir), dest)
@@ -364,7 +420,8 @@ func (r *runner) unfold(dir string) error {
 		if d.IsDir() {
 			return nil
 		}
-		if at, ok := r.locate(path); ok && (r.sources[at] || r.tracked(at)) {
+		at, ok := r.locate(path)
+		if ok && (r.sources[at] || r.tracked(at)) {
 			return nil
 		}
 		rel, err := filepath.Rel(dest, path)
@@ -375,7 +432,8 @@ func (r *runner) unfold(dir string) error {
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("list %s: %w", dest, err)
+		err = fmt.Errorf("list %s: %w", dest, err)
+		return err
 	}
 	if r.dryRun {
 		for _, rel := range local {
@@ -386,32 +444,44 @@ func (r *runner) unfold(dir string) error {
 
 	if len(local) == 0 {
 		// Nothing to keep; the plan creates the directories it needs.
-		if err := os.Remove(dir); err != nil {
-			return fmt.Errorf("unfold %s: %w", dir, err)
+		err = os.Remove(dir)
+		if err != nil {
+			err = fmt.Errorf("unfold %s: %w", dir, err)
+			return err
 		}
 		return nil
 	}
 	// The files gather in a sibling first, so the link is replaced in one
 	// rename. A crash in between leaves them in <dir>.dotfiles-unfold-<pid>.
 	staging := fmt.Sprintf("%s.dotfiles-unfold-%d", dir, os.Getpid())
-	if err := os.Mkdir(staging, 0o700); err != nil {
-		return fmt.Errorf("unfold %s: %w", dir, err)
+	err = os.Mkdir(staging, 0o700)
+	if err != nil {
+		err = fmt.Errorf("unfold %s: %w", dir, err)
+		return err
 	}
 	for _, rel := range local {
 		from, to := filepath.Join(dest, rel), filepath.Join(staging, rel)
-		if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
-			return fmt.Errorf("unfold %s: %w", dir, err)
+		err = os.MkdirAll(filepath.Dir(to), 0o700)
+		if err != nil {
+			err = fmt.Errorf("unfold %s: %w", dir, err)
+			return err
 		}
-		if err := move(from, to); err != nil {
-			return fmt.Errorf("unfold %s: move %s: %w", dir, from, err)
+		err = move(from, to)
+		if err != nil {
+			err = fmt.Errorf("unfold %s: move %s: %w", dir, from, err)
+			return err
 		}
 		r.act("move-home", filepath.Join(dir, rel), from)
 	}
-	if err := os.Remove(dir); err != nil {
-		return fmt.Errorf("unfold %s: %w", dir, err)
+	err = os.Remove(dir)
+	if err != nil {
+		err = fmt.Errorf("unfold %s: %w", dir, err)
+		return err
 	}
-	if err := os.Rename(staging, dir); err != nil {
-		return fmt.Errorf("unfold %s: %w", dir, err)
+	err = os.Rename(staging, dir)
+	if err != nil {
+		err = fmt.Errorf("unfold %s: %w", dir, err)
+		return err
 	}
 	r.removeEmptyDirs(dest)
 	return nil
@@ -432,7 +502,9 @@ func (r *runner) removeEmptyDirs(root string) {
 		_ = os.Remove(dirs[i]) // fails, as intended, unless the directory is empty
 	}
 	for dir := filepath.Dir(root); ; dir = filepath.Dir(dir) {
-		if _, inside := r.locate(dir); !inside || os.Remove(dir) != nil {
+		_, inside := r.locate(dir)
+		stop := !inside || os.Remove(dir) != nil
+		if stop {
 			return
 		}
 	}
@@ -440,31 +512,37 @@ func (r *runner) removeEmptyDirs(root string) {
 
 // move renames from to to, copying across file systems when it must.
 func move(from, to string) error {
-	if err := os.Rename(from, to); err == nil {
+	err := os.Rename(from, to)
+	if err == nil {
 		return nil
 	}
 	info, err := os.Lstat(from)
 	if err != nil {
 		return err
 	}
-	if info.Mode()&fs.ModeSymlink != 0 {
+	mode := info.Mode()
+	if mode&fs.ModeSymlink != 0 {
 		dest, err := os.Readlink(from)
 		if err != nil {
 			return err
 		}
-		if err := os.Symlink(dest, to); err != nil {
+		err = os.Symlink(dest, to)
+		if err != nil {
 			return err
 		}
-		return os.Remove(from)
+		err = os.Remove(from)
+		return err
 	}
 	data, err := os.ReadFile(from)
 	if err != nil {
 		return err
 	}
-	if err := atomicfile.Write(to, data, info.Mode().Perm()); err != nil {
+	err = atomicfile.Write(to, data, info.Mode().Perm())
+	if err != nil {
 		return err
 	}
-	return os.Remove(from)
+	err = os.Remove(from)
+	return err
 }
 
 // retire removes an old install path that is still a link into the repository,
@@ -475,7 +553,8 @@ func (r *runner) retire(target string) error {
 		return err
 	}
 	info, err := os.Lstat(target)
-	if err != nil || info.Mode()&fs.ModeSymlink == 0 {
+	notLink := err != nil || info.Mode()&fs.ModeSymlink == 0
+	if notLink {
 		return nil
 	}
 	dest, err := os.Readlink(target)
@@ -486,8 +565,10 @@ func (r *runner) retire(target string) error {
 	if r.dryRun {
 		return nil
 	}
-	if err := os.Remove(target); err != nil {
-		return fmt.Errorf("remove %s: %w", target, err)
+	err = os.Remove(target)
+	if err != nil {
+		err = fmt.Errorf("remove %s: %w", target, err)
+		return err
 	}
 	return nil
 }
@@ -500,7 +581,8 @@ func (r *runner) rescueStowTree() error {
 	if root == "" {
 		return nil
 	}
-	if _, err := os.Lstat(root); errors.Is(err, fs.ErrNotExist) {
+	_, lstatErr := os.Lstat(root)
+	if errors.Is(lstatErr, fs.ErrNotExist) {
 		return nil
 	}
 	var files []string
@@ -514,18 +596,21 @@ func (r *runner) rescueStowTree() error {
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("list %s: %w", root, err)
+		err = fmt.Errorf("list %s: %w", root, err)
+		return err
 	}
 	for _, file := range files {
-		if err := r.ctx.Err(); err != nil {
-			return err
+		ctxErr := r.ctx.Err()
+		if ctxErr != nil {
+			return ctxErr
 		}
 		rel, err := filepath.Rel(root, file)
 		if err != nil {
 			return err
 		}
 		_, under, found := strings.Cut(filepath.ToSlash(rel), "/")
-		if at, ok := r.locate(file); !found || (ok && r.tracked(at)) {
+		at, ok := r.locate(file)
+		if !found || (ok && r.tracked(at)) {
 			continue // a package's own README, or a file git still tracks
 		}
 		target := filepath.Join(r.env.Home, filepath.FromSlash(under))
@@ -536,24 +621,30 @@ func (r *runner) rescueStowTree() error {
 		if pretend {
 			continue // a dry run's unfold already listed it
 		}
-		if _, err := os.Lstat(file); errors.Is(err, fs.ErrNotExist) {
+		_, err = os.Lstat(file)
+		if errors.Is(err, fs.ErrNotExist) {
 			continue // unfolding moved it home
 		}
-		if dest, err := os.Readlink(target); err == nil && sameFile(target, dest, file) {
+		dest, err := os.Readlink(target)
+		if err == nil && sameFile(target, dest, file) {
 			r.act("move-home", target, file)
 			if !r.dryRun {
-				if err := moveOver(file, target); err != nil {
+				err = moveOver(file, target)
+				if err != nil {
 					return err
 				}
 			}
 			continue
 		}
-		if filepath.Base(file) == ".DS_Store" {
+		base := filepath.Base(file)
+		if base == ".DS_Store" {
 			// Finder's view settings for a directory it showed; nothing to keep.
 			r.act("remove", file, "")
 			if !r.dryRun {
-				if err := os.Remove(file); err != nil {
-					return fmt.Errorf("remove %s: %w", file, err)
+				err = os.Remove(file)
+				if err != nil {
+					err = fmt.Errorf("remove %s: %w", file, err)
+					return err
 				}
 			}
 			continue
@@ -573,18 +664,23 @@ func sameFile(link, dest, file string) bool {
 	if !filepath.IsAbs(dest) {
 		dest = filepath.Join(filepath.Dir(link), dest)
 	}
-	return filepath.Clean(dest) == filepath.Clean(file)
+	same := filepath.Clean(dest) == filepath.Clean(file)
+	return same
 }
 
 // moveOver replaces the link at target with file, in one rename once the
 // file is beside it.
 func moveOver(file, target string) error {
 	tmp := fmt.Sprintf("%s.dotfiles-home-%d", target, os.Getpid())
-	if err := move(file, tmp); err != nil {
-		return fmt.Errorf("move %s home: %w", file, err)
+	err := move(file, tmp)
+	if err != nil {
+		err = fmt.Errorf("move %s home: %w", file, err)
+		return err
 	}
-	if err := os.Rename(tmp, target); err != nil {
-		return fmt.Errorf("move %s home: %w", file, err)
+	err = os.Rename(tmp, target)
+	if err != nil {
+		err = fmt.Errorf("move %s home: %w", file, err)
+		return err
 	}
 	return nil
 }
@@ -593,26 +689,32 @@ func (r *runner) mkdirParent(path string) error {
 	if r.dryRun {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("create %s: %w", filepath.Dir(path), err)
+	err := os.MkdirAll(filepath.Dir(path), 0o700)
+	if err != nil {
+		err = fmt.Errorf("create %s: %w", filepath.Dir(path), err)
+		return err
 	}
 	return nil
 }
 
 func (r *runner) generated(f plan.File) error {
 	sum := hash(f.Content)
-	if existing, err := os.ReadFile(f.Path); err == nil && bytes.Equal(existing, f.Content) {
+	existing, err := os.ReadFile(f.Path)
+	if err == nil && bytes.Equal(existing, f.Content) {
 		r.next.Generated[f.Path] = sum
 		return nil
 	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("read %s: %w", f.Path, err)
+		err = fmt.Errorf("read %s: %w", f.Path, err)
+		return err
 	}
 	r.act("write", f.Path, "")
 	if !r.dryRun {
-		if err := r.mkdirParent(f.Path); err != nil {
+		err = r.mkdirParent(f.Path)
+		if err != nil {
 			return err
 		}
-		if err := atomicfile.Write(f.Path, f.Content, 0o644); err != nil {
+		err = atomicfile.Write(f.Path, f.Content, 0o644)
+		if err != nil {
 			return err
 		}
 	}
@@ -622,7 +724,8 @@ func (r *runner) generated(f plan.File) error {
 
 func (r *runner) link(l plan.Link) error {
 	keepPrevious := func() {
-		if src, ok := r.prev.Links[l.Target]; ok {
+		src, ok := r.prev.Links[l.Target]
+		if ok {
 			r.next.Links[l.Target] = src
 		}
 	}
@@ -652,20 +755,25 @@ func (r *runner) link(l plan.Link) error {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		r.act("link", l.Target, l.Source)
-		if err := r.mkdirParent(l.Target); err != nil {
-			return err
+		mkdirParentErr := r.mkdirParent(l.Target)
+		if mkdirParentErr != nil {
+			return mkdirParentErr
 		}
 		if !r.dryRun {
-			if err := os.Symlink(l.Source, l.Target); err != nil {
-				return fmt.Errorf("link %s: %w", l.Target, err)
+			symlinkErr := os.Symlink(l.Source, l.Target)
+			if symlinkErr != nil {
+				err = fmt.Errorf("link %s: %w", l.Target, symlinkErr)
+				return err
 			}
 		}
 	case err != nil:
-		return fmt.Errorf("inspect %s: %w", l.Target, err)
+		err = fmt.Errorf("inspect %s: %w", l.Target, err)
+		return err
 	case info.Mode()&fs.ModeSymlink != 0:
 		dest, err := os.Readlink(l.Target)
 		if err != nil {
-			return fmt.Errorf("read link %s: %w", l.Target, err)
+			err = fmt.Errorf("read link %s: %w", l.Target, err)
+			return err
 		}
 		if dest == l.Source {
 			break
@@ -677,7 +785,8 @@ func (r *runner) link(l plan.Link) error {
 		}
 		r.act("relink", l.Target, l.Source)
 		if !r.dryRun {
-			if err := replaceWithSymlink(l.Source, l.Target); err != nil {
+			err = replaceWithSymlink(l.Source, l.Target)
+			if err != nil {
 				return err
 			}
 		}
@@ -693,11 +802,13 @@ func (r *runner) link(l plan.Link) error {
 func (r *runner) copy(c plan.Copy) error {
 	content, err := os.ReadFile(c.Source)
 	if err != nil {
-		return fmt.Errorf("read %s: %w", c.Source, err)
+		err = fmt.Errorf("read %s: %w", c.Source, err)
+		return err
 	}
 	srcInfo, err := os.Stat(c.Source)
 	if err != nil {
-		return fmt.Errorf("inspect %s: %w", c.Source, err)
+		err = fmt.Errorf("inspect %s: %w", c.Source, err)
+		return err
 	}
 	want := hash(content)
 	prev, hadPrev := r.prev.Copies[c.Target]
@@ -713,10 +824,12 @@ func (r *runner) copy(c plan.Copy) error {
 		if r.dryRun {
 			return nil
 		}
-		if err := r.mkdirParent(c.Target); err != nil {
-			return err
+		mkdirParentErr := r.mkdirParent(c.Target)
+		if mkdirParentErr != nil {
+			return mkdirParentErr
 		}
-		return atomicfile.Write(c.Target, content, srcInfo.Mode().Perm())
+		writeErr := atomicfile.Write(c.Target, content, srcInfo.Mode().Perm())
+		return writeErr
 	}
 
 	info, err := os.Lstat(c.Target)
@@ -725,21 +838,25 @@ func (r *runner) copy(c plan.Copy) error {
 	}
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		if err := write("copy"); err != nil {
-			return err
+		writeErr := write("copy")
+		if writeErr != nil {
+			return writeErr
 		}
 	case err != nil:
-		return fmt.Errorf("inspect %s: %w", c.Target, err)
+		err = fmt.Errorf("inspect %s: %w", c.Target, err)
+		return err
 	case info.Mode()&fs.ModeSymlink != 0:
 		dest, err := os.Readlink(c.Target)
 		if err != nil {
-			return fmt.Errorf("read link %s: %w", c.Target, err)
+			err = fmt.Errorf("read link %s: %w", c.Target, err)
+			return err
 		}
 		if !r.inRepo(c.Target, dest) {
 			r.problem(c.Target, fmt.Sprintf("a link to %s is in the way of a managed copy", dest))
 			return nil
 		}
-		if err := write("copy"); err != nil {
+		err = write("copy")
+		if err != nil {
 			return err
 		}
 	case !info.Mode().IsRegular():
@@ -748,13 +865,16 @@ func (r *runner) copy(c plan.Copy) error {
 	default:
 		existing, err := os.ReadFile(c.Target)
 		if err != nil {
-			return fmt.Errorf("read %s: %w", c.Target, err)
+			err = fmt.Errorf("read %s: %w", c.Target, err)
+			return err
 		}
-		switch got := hash(existing); {
+		got := hash(existing)
+		switch {
 		case got == want:
 		case hadPrev && got == prev.SHA256:
 			// Unchanged since apply wrote it; the repository's version moved on.
-			if err := write("update-copy"); err != nil {
+			err = write("update-copy")
+			if err != nil {
 				return err
 			}
 		default:
@@ -783,20 +903,24 @@ func (r *runner) stub(s plan.Stub) error {
 	case errors.Is(err, fs.ErrNotExist):
 		r.act("stub", s.Path, s.Line)
 		if !r.dryRun {
-			if err := r.mkdirParent(s.Path); err != nil {
-				return err
+			mkdirParentErr := r.mkdirParent(s.Path)
+			if mkdirParentErr != nil {
+				return mkdirParentErr
 			}
-			if err := atomicfile.Write(s.Path, []byte(line), 0o644); err != nil {
-				return err
+			writeErr := atomicfile.Write(s.Path, []byte(line), 0o644)
+			if writeErr != nil {
+				return writeErr
 			}
 		}
 		r.next.Stubs[s.Path] = true
 	case err != nil:
-		return fmt.Errorf("inspect %s: %w", s.Path, err)
+		err = fmt.Errorf("inspect %s: %w", s.Path, err)
+		return err
 	case info.Mode()&fs.ModeSymlink != 0:
 		dest, err := os.Readlink(s.Path)
 		if err != nil {
-			return fmt.Errorf("read link %s: %w", s.Path, err)
+			err = fmt.Errorf("read link %s: %w", s.Path, err)
+			return err
 		}
 		if !r.inRepo(s.Path, dest) {
 			r.problem(s.Path, fmt.Sprintf("a link to %s is in the way of a local stub", dest))
@@ -806,7 +930,8 @@ func (r *runner) stub(s plan.Stub) error {
 		// its place, so installers that append write the local file.
 		r.act("stub", s.Path, s.Line)
 		if !r.dryRun {
-			if err := atomicfile.Write(s.Path, []byte(line), 0o644); err != nil {
+			err = atomicfile.Write(s.Path, []byte(line), 0o644)
+			if err != nil {
 				return err
 			}
 		}
@@ -817,9 +942,11 @@ func (r *runner) stub(s plan.Stub) error {
 		}
 		content, err := os.ReadFile(s.Path)
 		if err != nil {
-			return fmt.Errorf("read %s: %w", s.Path, err)
+			err = fmt.Errorf("read %s: %w", s.Path, err)
+			return err
 		}
-		if detail := stubProblem(content, s); detail != "" {
+		detail := stubProblem(content, s)
+		if detail != "" {
 			r.problem(s.Path, detail)
 			return nil
 		}
@@ -843,7 +970,8 @@ func stubProblem(content []byte, s plan.Stub) string {
 		line = strings.TrimSpace(line)
 		if line == s.Line {
 			if keyword >= 0 {
-				return "move this line" + where + ", or it applies only inside that block: " + s.Line
+				problem := "move this line" + where + ", or it applies only inside that block: " + s.Line
+				return problem
 			}
 			return ""
 		}
@@ -851,7 +979,8 @@ func stubProblem(content []byte, s plan.Stub) string {
 			keyword = i
 		}
 	}
-	return "add this line" + where + " so it loads the shared configuration: " + s.Line
+	problem := "add this line" + where + " so it loads the shared configuration: " + s.Line
+	return problem
 }
 
 // startsWithKeyword reports whether line's first word is one of keywords,
@@ -885,7 +1014,8 @@ func (r *runner) teardown(p *plan.Plan) error {
 		if want[target] {
 			continue
 		}
-		if err := r.ctx.Err(); err != nil {
+		err := r.ctx.Err()
+		if err != nil {
 			return err
 		}
 		dest, err := os.Readlink(target)
@@ -894,8 +1024,10 @@ func (r *runner) teardown(p *plan.Plan) error {
 		}
 		r.act("unlink", target, dest)
 		if !r.dryRun {
-			if err := os.Remove(target); err != nil {
-				return fmt.Errorf("remove %s: %w", target, err)
+			err = os.Remove(target)
+			if err != nil {
+				err = fmt.Errorf("remove %s: %w", target, err)
+				return err
 			}
 		}
 	}
@@ -907,16 +1039,20 @@ func (r *runner) teardown(p *plan.Plan) error {
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		} else if err != nil {
-			return fmt.Errorf("read %s: %w", target, err)
+			err = fmt.Errorf("read %s: %w", target, err)
+			return err
 		}
-		if hash(content) != r.prev.Copies[target].SHA256 {
+		got := hash(content)
+		if got != r.prev.Copies[target].SHA256 {
 			r.problem(target, "no longer managed, but edited since dotfiles wrote it, so it was left in place")
 			continue
 		}
 		r.act("remove-copy", target, "")
 		if !r.dryRun {
-			if err := os.Remove(target); err != nil {
-				return fmt.Errorf("remove %s: %w", target, err)
+			err = os.Remove(target)
+			if err != nil {
+				err = fmt.Errorf("remove %s: %w", target, err)
+				return err
 			}
 		}
 	}
@@ -925,13 +1061,16 @@ func (r *runner) teardown(p *plan.Plan) error {
 			continue
 		}
 		content, err := os.ReadFile(path)
-		if err != nil || hash(content) != r.prev.Generated[path] {
+		failed := err != nil || hash(content) != r.prev.Generated[path]
+		if failed {
 			continue
 		}
 		r.act("remove", path, "")
 		if !r.dryRun {
-			if err := os.Remove(path); err != nil {
-				return fmt.Errorf("remove %s: %w", path, err)
+			err = os.Remove(path)
+			if err != nil {
+				err = fmt.Errorf("remove %s: %w", path, err)
+				return err
 			}
 		}
 	}
@@ -940,7 +1079,8 @@ func (r *runner) teardown(p *plan.Plan) error {
 
 func hash(b []byte) string {
 	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
+	digest := hex.EncodeToString(sum[:])
+	return digest
 }
 
 func sortedKeys[V any](m map[string]V) []string {
@@ -957,12 +1097,16 @@ func sortedKeys[V any](m map[string]V) []string {
 func replaceWithSymlink(source, target string) error {
 	tmp := fmt.Sprintf("%s.dotfiles-link-%d", target, os.Getpid())
 	_ = os.Remove(tmp)
-	if err := os.Symlink(source, tmp); err != nil {
-		return fmt.Errorf("link %s: %w", target, err)
+	err := os.Symlink(source, tmp)
+	if err != nil {
+		err = fmt.Errorf("link %s: %w", target, err)
+		return err
 	}
-	if err := os.Rename(tmp, target); err != nil {
+	err = os.Rename(tmp, target)
+	if err != nil {
 		_ = os.Remove(tmp)
-		return fmt.Errorf("link %s: %w", target, err)
+		err = fmt.Errorf("link %s: %w", target, err)
+		return err
 	}
 	return nil
 }
