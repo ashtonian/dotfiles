@@ -40,7 +40,8 @@ func claudeHome(t *testing.T, content string) (*Claude, string) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 		require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 	}
-	return NewClaude(home), path
+	claude := NewClaude(home)
+	return claude, path
 }
 
 func TestClaudeSetChangesOnlyTheKey(t *testing.T) {
