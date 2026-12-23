@@ -18,6 +18,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib_sh/private-names.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/lib_sh/machine-setting.sh"
 # shellcheck source=lib_sh/run-caches.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib_sh/run-caches.sh"
+# shellcheck source=lib_sh/agent-logs.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib_sh/agent-logs.sh"
+# shellcheck source=lib_sh/trusted-signers.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib_sh/trusted-signers.sh"
 
 DOTFILES_DIR=$(cd "${DOTFILES_DIR:-$HOME/.dotfiles}" && pwd -P)
 SYNC_DIR="${SYNC_DIR:-$HOME/.sync}"
@@ -35,6 +39,20 @@ SYNC_CONNECTIVITY_TIMEOUT="${SYNC_CONNECTIVITY_TIMEOUT:-15}"
 MACHINE_FILE="$HOME/.config/dotfiles/machine.toml"
 DOTFILES_BIN="${DOTFILES_BIN:-$HOME/.local/bin/dotfiles}"
 GENERATED_DIR="$HOME/.config/dotfiles/generated"
+# The keys whose commits this machine merges into the checkouts apply reads
+# (lib_sh/trusted-signers.sh). It is the machine's own file, like the manifest
+# beside it, so no incoming commit decides who is trusted.
+TRUSTED_SIGNERS="$HOME/.config/dotfiles/trusted-signers"
+# The engine's state: what apply installed, and beside it what a full sync
+# leaves for the terminal notice and the host's metrics (record_run).
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles"
+APPLY_STATE="$STATE_DIR/applied.json"
+# Past this size a LaunchAgent's stdout or stderr log is cut to its newest half
+# (cap_agent_logs).
+SYNC_AGENT_LOG_MAX_BYTES="${SYNC_AGENT_LOG_MAX_BYTES:-1048576}"
+# How many of a failed run's errors record_run keeps, and how much of each.
+SYNC_RECORDED_ERRORS=20
+SYNC_RECORDED_ERROR_BYTES=500
 # Claude Code comes from Anthropic's native installer, never Homebrew: the cask
 # trails the releases, and the native install in ~/.local/bin updates itself.
 CLAUDE_CODE_INSTALLER_URL="${CLAUDE_CODE_INSTALLER_URL:-https://claude.ai/install.sh}"
@@ -55,7 +73,6 @@ SYNC_BUILD_TIMEOUT="${SYNC_BUILD_TIMEOUT:-600}"
 
 log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" | tee -a "$LOG_FILE"; }
 run_logged() { "$@" 2>&1 | tee -a "$LOG_FILE"; }
-stable_host() { scutil --get LocalHostName 2>/dev/null || hostname -s; }
 
 # acquire_lock: take the sync lock without waiting (lib_sh/sync-lock.sh). A
 # scheduled sync that finds a run in progress has nothing to add to it.
@@ -70,10 +87,16 @@ acquire_lock() {
     return "$status"
 }
 
+# check_connectivity's status when nothing answers. A run that stops there did
+# no work: main exits 0 for it and records neither a completed sync nor a
+# failed one, so a machine off the network shows as one whose last completed
+# sync grows old.
+SYNC_NO_NETWORK=69
+
 check_connectivity() {
     if ! curl -sfI -o /dev/null --connect-timeout 5 -m "$SYNC_CONNECTIVITY_TIMEOUT" "$SYNC_CONNECTIVITY_URL" 2>/dev/null; then
         log "WARN: No network connectivity ($SYNC_CONNECTIVITY_URL did not answer within ${SYNC_CONNECTIVITY_TIMEOUT}s), skipping sync"
-        return 1
+        return "$SYNC_NO_NETWORK"
     fi
 }
 
@@ -111,7 +134,7 @@ PACKAGES_INSTALLED=false
 # from trying sudo for anything the list missed.
 sync_brewfile() {
     if ! command -v brew >/dev/null; then
-        log "WARN: Homebrew is not installed"
+        log "ERROR: Homebrew is not installed"
         return 1
     fi
     local file result=0 unattended=false
@@ -292,7 +315,8 @@ commit_tracked_edits() (
         *) return "$status" ;;
     esac
     scan_dotfiles --staged || return
-    run_logged git commit -S -m "auto: sync $(date '+%Y-%m-%d %H:%M') from $(stable_host)" || return
+    # The subject names no machine: the public checkout publishes it.
+    run_logged git commit -S -m "auto: sync $(date '+%Y-%m-%d %H:%M')" || return
 
     # Once HEAD has moved the prepared index belongs with it. Leave the lock
     # for recovery if the rename fails, and never unlink a subsequent owner's.
@@ -326,21 +350,26 @@ syncs_aux_repos() {
     [[ "${DOTFILES_SYNC_AUX_REPOS-$(machine_setting DOTFILES_SYNC_AUX_REPOS)}" != false ]]
 }
 
-# receive_only REPO_DIR BRANCH HAS_REMOTE GATE NEED: sync a repository that
-# publishes nothing from this machine, for want of NEED: a signing identity, or
-# sync.publish for the dotfiles checkout. Receiving needs no identity, and a
-# machine whose identity comes from an overlay gets it only by receiving that
-# overlay first: a fast-forward brings it, and the apply after the merges
-# installs it. Whatever needs a commit (local edits, local commits, a branch
-# that diverged) waits for NEED and fails the run. GATE is sync_git_repo's.
+# receive_only REPO_DIR BRANCH HAS_REMOTE GATE DEPLOYED NEED: sync a repository
+# that publishes nothing from this machine, for want of NEED: a signing
+# identity, or sync.publish for the dotfiles checkout. Receiving needs no
+# identity, and a machine whose identity comes from an overlay gets it only by
+# receiving that overlay first: a fast-forward brings it, and the apply after
+# the merges installs it. Whatever needs a commit (local edits, local commits,
+# a branch that diverged) waits for NEED and fails the run. GATE and DEPLOYED
+# are sync_git_repo's.
 receive_only() {
-    local repo_dir="$1" branch="$2" has_remote="$3" gate="$4" need="$5" result=0
+    local repo_dir="$1" branch="$2" has_remote="$3" gate="$4" deployed="$5" need="$6" result=0 incoming
     if [[ "$has_remote" == true ]]; then
-        if [[ -n "$gate" ]] && ! "$gate" "$repo_dir" "origin/$branch"; then return "$SYNC_HELD_BACK"; fi
-        if ! run_logged git merge --ff-only "origin/$branch"; then
+        incoming=$(incoming_commit "$branch") || return
+        if [[ "$deployed" == true ]]; then
+            incoming_trusted "$repo_dir" "$incoming" "origin/$branch" || return
+        fi
+        if [[ -n "$gate" ]] && ! "$gate" "$repo_dir" "$incoming" "origin/$branch"; then return "$SYNC_HELD_BACK"; fi
+        if ! run_logged git merge --ff-only "$incoming"; then
             log "ERROR: ${repo_dir##*/} cannot fast-forward to origin/$branch; merging needs $need"
             result=1
-        elif [[ -n "$(git rev-list --max-count=1 "origin/$branch..HEAD")" ]]; then
+        elif [[ -n "$(git rev-list --max-count=1 "$incoming..HEAD")" ]]; then
             log "ERROR: ${repo_dir##*/} has local commits; publishing them needs $need"
             result=1
         fi
@@ -352,43 +381,87 @@ receive_only() {
     return "$result"
 }
 
+# scan_dotfiles --staged | --commits BASE TIP: scan what the public checkout is
+# about to publish, for secrets and for the names an overlay keeps private:
+# the index a commit is made from, or every commit in BASE..TIP with its
+# message, which is what pushing TIP publishes. Other repositories are not
+# scanned.
 scan_dotfiles() {
     [[ "$PWD" == "$DOTFILES_DIR" ]] || return 0
+    local what="$1" found status=0 leaks=(--staged)
+    [[ "$what" == --staged ]] || leaks=("--log-opts=$2..$3")
     if ! command -v gitleaks >/dev/null; then
         log "ERROR: Install gitleaks before automatically publishing dotfiles"
         return 1
     fi
-    if ! run_logged gitleaks git --no-banner --redact=100 --ignore-gitleaks-allow "$@" .; then
+    if ! run_logged gitleaks git --no-banner --redact=100 --ignore-gitleaks-allow "${leaks[@]}" .; then
         log "ERROR: Secret scan failed; no commit or push will be attempted"
         return 1
     fi
     # The public repository names nothing an overlay keeps private.
-    local found status=0
     [[ -f "$MACHINE_FILE" ]] || return 0
-    found=$(private_names_found . "$DOTFILES_BIN") || status=$?
+    if [[ "$what" == --staged ]]; then
+        found=$(private_names_found . "$DOTFILES_BIN" --cached) || status=$?
+    else
+        found=$(private_names_in_commits . "$DOTFILES_BIN" "$2" "$3") || status=$?
+    fi
     case $status in
-        0) log "ERROR: Tracked files name what an overlay keeps private; no commit or push will be attempted. Reword them or move them to the overlay:"
+        0) if [[ "$what" == --staged ]]; then
+               log "ERROR: Tracked files name what an overlay keeps private; no commit or push will be attempted. Reword them or move them to the overlay:"
+           else
+               log "ERROR: Outgoing commits name what an overlay keeps private; nothing is pushed. Each line starts with its commit, and one marked \`message\` is that commit's message. Reword the commits (git rebase -i), or move what they name to the overlay:"
+           fi
            printf '%s\n' "$found" | tee -a "$LOG_FILE"
            return 1 ;;
         1) ;;
-        *) log "ERROR: Cannot list the overlays in $MACHINE_FILE for the private-name check; no commit or push will be attempted"; return 1 ;;
+        *) log "ERROR: The private-name check could not run (the overlays in $MACHINE_FILE could not be listed, or git could not read the checkout); no commit or push will be attempted"; return 1 ;;
     esac
 }
 
+# incoming_commit BRANCH: the commit the last fetch left at origin/BRANCH. A
+# run reads the ref once and works with that commit from then on, so what it
+# checks is what it merges, whatever fetches in the meantime.
+incoming_commit() {
+    local branch="$1" rev
+    if ! rev=$(git rev-parse --quiet --verify "refs/remotes/origin/$branch^{commit}"); then
+        log "ERROR: ${PWD##*/} has no origin/$branch to sync with" >&2
+        return 1
+    fi
+    printf '%s\n' "$rev"
+}
+
+# incoming_trusted DIR REV NAME: REV, the commit fetched as NAME into the
+# checkout at DIR, which apply reads, may be merged: the checkout already has
+# it, or a key this machine trusts signed it (lib_sh/trusted-signers.sh). Sync
+# builds and runs what such a checkout holds, as this user and unattended, so
+# the check comes before anything reads REV's tree: no engine is built from
+# it and no manifest is planned with it. One signature is enough: REV names
+# every commit behind it, so whoever signed REV published them all.
+incoming_trusted() {
+    local dir="$1" rev="$2" name="$3" new why
+    if ! new=$(git -C "$dir" rev-list --max-count=1 "HEAD..$rev"); then
+        log "ERROR: ${dir##*/} stays at its current commit: cannot tell what $name (${rev:0:12}) would bring; skipping merge and push"
+        return 1
+    fi
+    [[ -n "$new" ]] || return 0
+    why=$(commit_trusted "$dir" "$rev" "$TRUSTED_SIGNERS") && return 0
+    log "ERROR: ${dir##*/} stays at its current commit: $name (${rev:0:12}) $why; skipping merge and push"
+    return 1
+}
+
+# integrate_remote REV NAME AUTO_RESOLVE: merge REV, the commit fetched as NAME.
 integrate_remote() {
-    local branch="$1" auto_resolve="$2" before after remote
-    remote="refs/remotes/origin/$branch"
-    git rev-parse --verify "$remote" >/dev/null || return
+    local rev="$1" name="$2" auto_resolve="$3" before after
     before=$(git rev-parse HEAD) || return
-    local options=(--no-edit --gpg-sign)
+    local options=(--no-edit --gpg-sign -m "Merge remote-tracking branch '$name'")
     [[ "$auto_resolve" == true ]] && options+=(-X ours)
-    if ! run_logged git merge "${options[@]}" "$remote"; then
+    if ! run_logged git merge "${options[@]}" "$rev"; then
         log "ERROR: Remote integration failed; aborting merge and skipping push"
         git merge --abort 2>/dev/null || true
         return 1
     fi
     after=$(git rev-parse HEAD) || return
-    if [[ "$after" != "$before" && "$after" != "$(git rev-parse "$remote")" ]]; then
+    if [[ "$after" != "$before" && "$after" != "$rev" ]]; then
         run_logged git verify-commit "$after" || return
     fi
 }
@@ -436,23 +509,24 @@ plans_machine() {
     return "$status"
 }
 
-# upstream_ready DIR REF: merging REF into the dotfiles checkout at DIR must
-# leave this machine installable. When REF uses the feature engine, this
-# machine needs its manifest, and REF's own engine has to build here and plan
-# that manifest, before the merge. A merge that brought a layout the engine
-# cannot install would leave every link the current layout made pointing at
-# moved or changed files, with nothing to replace them: no shell config, no
-# git identity for the next sync. The plan reads the overlays as they are on
-# disk; when that fails and overlay_ready held some back this run, it is tried
-# with their incoming commits too, since a change made in both (a feature
-# renamed in dotfiles and in the profile that enables it) needs both merges.
-# Those overlays follow in this run, once dotfiles has moved.
+# upstream_ready DIR REV NAME: merging REV, the commit fetched as NAME, into
+# the dotfiles checkout at DIR must leave this machine installable. When REV
+# uses the feature engine, this machine needs its manifest, and REV's own
+# engine has to build here and plan that manifest, before the merge. A merge
+# that brought a layout the engine cannot install would leave every link the
+# current layout made pointing at moved or changed files, with nothing to
+# replace them: no shell config, no git identity for the next sync. The plan
+# reads the overlays as they are on disk; when that fails and overlay_ready
+# held some back this run, it is tried with their incoming commits too, since a
+# change made in both (a feature renamed in dotfiles and in the profile that
+# enables it) needs both merges. Those overlays follow in this run, once
+# dotfiles has moved.
 upstream_ready() {
-    local dir="$1" ref="$2" profiles tree overlay incoming held=() status=0
-    git -C "$dir" cat-file -e "$ref:features" 2>/dev/null || return 0
-    [[ -n "$(git -C "$dir" rev-list --max-count=1 "HEAD..$ref")" ]] || return 0
+    local dir="$1" rev="$2" ref="$3" profiles tree overlay incoming held=() status=0
+    git -C "$dir" cat-file -e "$rev:features" 2>/dev/null || return 0
+    [[ -n "$(git -C "$dir" rev-list --max-count=1 "HEAD..$rev")" ]] || return 0
     if [[ ! -f "$MACHINE_FILE" ]]; then
-        profiles=$(git -C "$dir" ls-tree --name-only "$ref:profiles" 2>/dev/null | sed 's/\.toml$//' | tr '\n' ' ')
+        profiles=$(git -C "$dir" ls-tree --name-only "$rev:profiles" 2>/dev/null | sed 's/\.toml$//' | tr '\n' ' ')
         log "ERROR: $ref installs machine features and this machine has no $MACHINE_FILE; skipping merge and push until it lists this machine's profiles, such as: profiles = [\"base\", \"dev\"] (available: ${profiles% })"
         return 1
     fi
@@ -461,15 +535,18 @@ upstream_ready() {
         return 1
     fi
     tree=$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-upstream.XXXXXX") || return
-    if ! { git -C "$dir" archive --format=tar "$ref" | tar -x -f - -C "$tree" &&
+    if ! { git -C "$dir" archive --format=tar "$rev" | tar -x -f - -C "$tree" &&
         go_build_engine "$tree" "$tree/.dotfiles-check"; }; then
         log "ERROR: $ref's engine does not build with this machine's Go (see above); skipping merge and push"
         rm -rf -- "$tree"
         return 1
     fi
+    # A held overlay's commit passed incoming_trusted when it was held. Its
+    # ref is read again here, and a fetch may have moved it since.
     while IFS= read -r overlay; do
         [[ -n "$overlay" ]] || continue
-        if incoming=$(git -C "$overlay" rev-parse -q --verify '@{upstream}'); then
+        if incoming=$(git -C "$overlay" rev-parse -q --verify '@{upstream}^{commit}') &&
+            incoming_trusted "$overlay" "$incoming" "its upstream"; then
             held+=("$overlay" "$incoming")
         fi
     done <<< "$HELD_OVERLAYS"
@@ -486,18 +563,60 @@ upstream_ready() {
     return "$status"
 }
 
-# overlay_ready DIR REF: merging REF into the overlay at DIR must leave this
-# machine installable as well. The engine and features this run leaves on
-# disk (the dotfiles checkout as it is, merged or held back) plan machine.toml
-# with REF's tree in DIR's place. Otherwise the overlay keeps its commit:
-# a commit that enables a feature this checkout of dotfiles lacks waits for
-# dotfiles to have it, and sync_overlays tries it again once dotfiles moves.
+# overlay_ready DIR REV: merging the commit REV into the overlay at DIR must
+# leave this machine installable as well. The engine and features this run
+# leaves on disk (the dotfiles checkout as it is, merged or held back) plan
+# machine.toml with REV's tree in DIR's place. Otherwise the overlay keeps its
+# commit: a commit that enables a feature this checkout of dotfiles lacks waits
+# for dotfiles to have it, and sync_overlays tries it again once dotfiles moves.
 overlay_ready() {
-    local dir="$1" ref="$2"
-    [[ -n "$(git -C "$dir" rev-list --max-count=1 "HEAD..$ref")" ]] || return 0
-    plans_machine "$DOTFILES_BIN" "$DOTFILES_DIR" "$dir" "$ref" && return 0
+    local dir="$1" rev="$2"
+    [[ -n "$(git -C "$dir" rev-list --max-count=1 "HEAD..$rev")" ]] || return 0
+    plans_machine "$DOTFILES_BIN" "$DOTFILES_DIR" "$dir" "$rev" && return 0
     log "INFO: ${dir##*/}'s incoming commits cannot be planned with this checkout of dotfiles (see above); holding them back until dotfiles has synced"
     return 1
+}
+
+# sync_git_repo's status for a checkout `dotfiles apply` reads that is not on
+# its remote's default branch: nothing in it was changed.
+SYNC_OFF_BRANCH=77
+
+# The checkouts this run found off their default branch, one per line. While
+# there is one, the run applies nothing (converge_features).
+OFF_BRANCH_CHECKOUTS=''
+
+# default_branch: the branch origin calls its default, as this clone recorded
+# it (refs/remotes/origin/HEAD). A clone with no record asks the remote once.
+default_branch() {
+    local ref
+    if ! ref=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null); then
+        git remote set-head origin --auto >/dev/null 2>&1 || return 1
+        ref=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || return 1
+    fi
+    printf '%s\n' "${ref#origin/}"
+}
+
+# on_default_branch: the checkout in the current directory, one `dotfiles
+# apply` reads, is on its remote's default branch. A branch left checked out
+# there would otherwise be what an unattended run commits to, merges, pushes
+# and installs, on this machine only. Anywhere else it names the branch and
+# the way back, and the caller changes nothing.
+on_default_branch() {
+    local name="${PWD##*/}" default current
+    git remote get-url origin >/dev/null 2>&1 || return 0
+    if ! default=$(default_branch); then
+        log "ERROR: Cannot tell which branch $name's remote calls its default, so sync changes nothing in $name; record it with: git -C $PWD remote set-head origin --auto"
+        return "$SYNC_OFF_BRANCH"
+    fi
+    current=$(git symbolic-ref --quiet --short HEAD) || current=''
+    [[ "$current" != "$default" ]] || return 0
+    if [[ -n "$current" ]]; then
+        current="on branch $current"
+    else
+        current="on no branch (a detached HEAD)"
+    fi
+    log "ERROR: $name is $current, and sync follows only $default, its remote's default branch, so it changes nothing in $name; return with: git -C $PWD switch $default"
+    return "$SYNC_OFF_BRANCH"
 }
 
 github_repo() {
@@ -532,15 +651,24 @@ verify_github_commits() {
     done <<< "$commits"
 }
 
-# sync_git_repo REPO_DIR [AUTO_RESOLVE] [GATE]: publish the repository's tracked
-# edits and merge its remote. GATE, a function given REPO_DIR and the incoming
-# ref, runs before each merge, so a commit fetched for a retried push is
-# checked too; when it refuses, nothing is merged or pushed and the status is
-# SYNC_HELD_BACK.
+# sync_git_repo REPO_DIR [AUTO_RESOLVE] [GATE] [DEPLOYED]: publish the
+# repository's tracked edits and merge its remote. GATE, a function given
+# REPO_DIR, the incoming commit and the name of the ref it was fetched as, runs
+# before each merge, so a commit fetched for a retried push is checked too;
+# when it refuses, nothing is merged or pushed and the status is
+# SYNC_HELD_BACK. DEPLOYED is true for a checkout `dotfiles apply` reads. It
+# syncs only on its remote's default branch (SYNC_OFF_BRANCH otherwise), and
+# merges only a commit a key this machine trusts signed (incoming_trusted),
+# checked before GATE reads the commit. Any other repository syncs the branch
+# it is on, and nothing runs what it holds.
 sync_git_repo() (
-    local repo_dir="$1" auto_resolve="${2:-false}" gate="${3:-}" branch changes untracked sha commits repo attempt status=0
+    local repo_dir="$1" auto_resolve="${2:-false}" gate="${3:-}" deployed="${4:-false}"
+    local branch changes untracked sha commits repo attempt incoming tip status=0
     cd "$repo_dir" || return
-    git rev-parse --git-dir >/dev/null 2>&1 || { log "WARN: Not a Git repository: $repo_dir"; return 1; }
+    git rev-parse --git-dir >/dev/null 2>&1 || { log "ERROR: Not a Git repository: $repo_dir"; return 1; }
+    if [[ "$deployed" == true ]]; then
+        on_default_branch || return
+    fi
     repo_idle || return
     if repo_busy; then return 0; fi
     require_clean_index || status=$?
@@ -560,12 +688,12 @@ sync_git_repo() (
     fi
     if [[ "$repo_dir" == "$DOTFILES_DIR" ]] && ! publishes_dotfiles; then
         log "INFO: ${repo_dir##*/} publishes nothing from this machine (sync.publish is false); receiving only"
-        receive_only "$repo_dir" "$branch" "$has_remote" "$gate" 'sync.publish on this machine'
+        receive_only "$repo_dir" "$branch" "$has_remote" "$gate" "$deployed" 'sync.publish on this machine'
         return
     fi
     if ! signing_ready; then
         log "WARN: ${repo_dir##*/} has no signing identity (Git user.name, user.email, user.signingkey and a working gpg.program); receiving only"
-        receive_only "$repo_dir" "$branch" "$has_remote" "$gate" 'a signing identity'
+        receive_only "$repo_dir" "$branch" "$has_remote" "$gate" "$deployed" 'a signing identity'
         return
     fi
     changes=$(git status --porcelain --untracked-files=no) || return
@@ -588,14 +716,24 @@ sync_git_repo() (
         log "ERROR: Install gh to verify GitHub commit signatures before publishing"
         return 1
     fi
+    # Each attempt names its range once: the commit fetched and the commit to
+    # publish. The signature checks, the scans, the push and GitHub's
+    # verification all read those two, so what is pushed is exactly what
+    # passed, whatever moves the branch or the remote-tracking ref meanwhile. A
+    # retry fetches, and so checks its own range.
     for attempt in 1 2 3; do
-        if [[ -n "$gate" ]] && ! "$gate" "$repo_dir" "origin/$branch"; then return "$SYNC_HELD_BACK"; fi
-        integrate_remote "$branch" "$auto_resolve" || return
-        commits=$(git rev-list "origin/$branch..HEAD") || return
+        incoming=$(incoming_commit "$branch") || return
+        if [[ "$deployed" == true ]]; then
+            incoming_trusted "$repo_dir" "$incoming" "origin/$branch" || return
+        fi
+        if [[ -n "$gate" ]] && ! "$gate" "$repo_dir" "$incoming" "origin/$branch"; then return "$SYNC_HELD_BACK"; fi
+        integrate_remote "$incoming" "origin/$branch" "$auto_resolve" || return
+        tip=$(git rev-parse --verify 'HEAD^{commit}') || return
+        commits=$(git rev-list "$incoming..$tip") || return
         [[ -n "$commits" ]] || return 0
         while IFS= read -r sha; do run_logged git verify-commit "$sha" || return; done <<< "$commits"
-        scan_dotfiles "--log-opts=origin/$branch..HEAD" || return
-        if run_logged git push origin "HEAD:refs/heads/$branch"; then
+        scan_dotfiles --commits "$incoming" "$tip" || return
+        if run_logged git push origin "$tip:refs/heads/$branch"; then
             verify_github_commits "$repo" "$commits" || return
             log "INFO: Pushed verified commits for ${repo_dir##*/}"
             return 0
@@ -620,7 +758,16 @@ sync_auxiliary_repos() {
     done
     return "$result"
 }
-sync_dotfiles() { sync_git_repo "$DOTFILES_DIR" false upstream_ready; }
+
+# sync_dotfiles: the public checkout, which apply reads.
+sync_dotfiles() {
+    local status=0
+    sync_git_repo "$DOTFILES_DIR" false upstream_ready true || status=$?
+    if [[ $status -eq $SYNC_OFF_BRANCH ]]; then
+        OFF_BRANCH_CHECKOUTS+="$DOTFILES_DIR"$'\n'
+    fi
+    return "$status"
+}
 
 # The overlay checkouts this run has handled, one per line.
 SYNCED_OVERLAYS=''
@@ -657,9 +804,12 @@ sync_overlays() {
             continue
         fi
         status=0
-        sync_git_repo "$dir" false overlay_ready || status=$?
+        sync_git_repo "$dir" false overlay_ready true || status=$?
         if [[ $status -eq $SYNC_HELD_BACK ]]; then
             HELD_OVERLAYS+="$dir"$'\n'
+        elif [[ $status -eq $SYNC_OFF_BRANCH ]]; then
+            OFF_BRANCH_CHECKOUTS+="$dir"$'\n'
+            result=1
         elif [[ $status -ne 0 ]]; then
             result=1
         fi
@@ -737,8 +887,25 @@ go_build_engine() {
     return "$status"
 }
 
+# converge_features: apply_features, unless a checkout apply reads is off its
+# default branch: an unattended run installs only what every machine follows.
+converge_features() {
+    local dir names=''
+    if [[ -z "$OFF_BRANCH_CHECKOUTS" ]]; then
+        apply_features
+        return
+    fi
+    while IFS= read -r dir; do
+        [[ -z "$dir" ]] || names+=", ${dir##*/}"
+    done <<< "$OFF_BRANCH_CHECKOUTS"
+    log "ERROR: Not applying this machine's features: ${names#, } is not on its default branch (see above); \`$DOTFILES_BIN apply\` installs what is checked out when that is what you want"
+    return 1
+}
+
 # apply_features: converge this machine on its features. The engine's own
-# lock serializes it with a manual `dotfiles apply`.
+# lock serializes it with a manual `dotfiles apply`. What apply could not do
+# without the owner (exit 1) is not a failed sync: apply wrote each item to the
+# attention file, which every new terminal shows and bin/host-metrics counts.
 apply_features() {
     if [[ ! -f "$MACHINE_FILE" ]]; then
         log "ERROR: No machine manifest at $MACHINE_FILE; run: $DOTFILES_BIN init --profiles <names>"
@@ -749,9 +916,12 @@ apply_features() {
     run_logged "$DOTFILES_BIN" apply --repo "$DOTFILES_DIR" || status=$?
     case $status in
         0) return 0 ;;
-        1) log "WARN: dotfiles apply left problems to resolve; see above, or run: $DOTFILES_BIN doctor" ;;
-        *) log "ERROR: dotfiles apply failed (exit $status)" ;;
+        1)
+            log "WARN: dotfiles apply left problems only you can resolve; see above, or run: $DOTFILES_BIN doctor"
+            return 0
+            ;;
     esac
+    log "ERROR: dotfiles apply failed (exit $status)"
     return 1
 }
 
@@ -824,7 +994,7 @@ run_mode() {
     case "${1:-sync}" in
         check) log "INFO: Sync lock is available" ;;
         sync|all)
-            check_connectivity || return 0
+            check_connectivity || return "$SYNC_NO_NETWORK"
             # Apply right after the merges: a pull that moves tracked files
             # leaves links to their old paths until it runs, and apply reads
             # the overlays too. The telemetry collector converges on the files
@@ -835,13 +1005,13 @@ run_mode() {
             # its programs now, not at the next sync. Then Claude Code where
             # it is missing (jq, which reads the features, is a package).
             sync_checkouts || status=1
-            apply_features || status=1
+            converge_features || status=1
             sync_otel_agent || status=1
             sync_brewfile || status=1
             sync_mise_tools || status=1
             if [[ "$PACKAGES_INSTALLED" == true ]]; then
                 log "INFO: Applying again for the packages this run installed"
-                apply_features || status=1
+                converge_features || status=1
                 sync_otel_agent || status=1
             fi
             sync_claude_code || status=1
@@ -849,31 +1019,86 @@ run_mode() {
             sync_auxiliary_repos || status=1
             if [[ $status -eq 0 ]]; then log "INFO: Sync complete"; else log "ERROR: Sync completed with failures"; fi
             ;;
-        dotfiles) check_connectivity || return 0; sync_dotfiles || status=$? ;;
-        overlays) check_connectivity || return 0; sync_overlays || status=$?; report_held_overlays || status=1 ;;
-        repos) check_connectivity || return 0; sync_auxiliary_repos || status=$? ;;
+        dotfiles) check_connectivity || return "$SYNC_NO_NETWORK"; sync_dotfiles || status=$? ;;
+        overlays) check_connectivity || return "$SYNC_NO_NETWORK"; sync_overlays || status=$?; report_held_overlays || status=1 ;;
+        repos) check_connectivity || return "$SYNC_NO_NETWORK"; sync_auxiliary_repos || status=$? ;;
         build) build_engine || status=$? ;;
         apply) apply_features || status=$? ;;
         github-mcp) sync_github_mcp || status=$? ;;
         otel-agent) sync_otel_agent || status=$? ;;
         brewfile) sync_brewfile || status=$? ;;
         mise) sync_mise_tools || status=$? ;;
-        claude-code) check_connectivity || return 0; sync_claude_code || status=$? ;;
+        claude-code) check_connectivity || return "$SYNC_NO_NETWORK"; sync_claude_code || status=$? ;;
         *) printf 'Usage: %s {sync|dotfiles|overlays|repos|build|apply|otel-agent|github-mcp|brewfile|mise|claude-code|all|check}\n' "$0"; return 1 ;;
     esac
     return "$status"
 }
 
-main() {
-    mkdir -p "$LOG_DIR"
-    local status=0 name
-    for name in SYNC_RUN_TIMEOUT SYNC_AGENT_CLI_TIMEOUT SYNC_BUILD_TIMEOUT CLAUDE_CODE_INSTALL_TIMEOUT; do
-        require_seconds "$name" || return 1
-    done
-    acquire_lock || status=$?
-    [[ $status -ne 75 ]] || return 0
-    [[ $status -eq 0 ]] || return "$status"
-    rotate_log "$LOG_FILE"
+# cap_agent_logs: cut the stdout and stderr log of each LaunchAgent apply
+# installed to its newest half once it is over SYNC_AGENT_LOG_MAX_BYTES
+# (lib_sh/agent-logs.sh). launchd appends to them for as long as a job is
+# loaded and nothing else trims them. The cap needs neither the network nor
+# another job, so a full run does it before anything that can fail.
+cap_agent_logs() {
+    local logs file line status=0
+    if ! logs=$(agent_logs "$APPLY_STATE"); then
+        log "ERROR: Cannot read the installed LaunchAgents from $APPLY_STATE (jq), so their logs are not capped; \`$DOTFILES_BIN apply\` writes the file again"
+        return 1
+    fi
+    while IFS= read -r file; do
+        [[ -n "$file" ]] || continue
+        if line=$(cap_log "$file" "$SYNC_AGENT_LOG_MAX_BYTES"); then
+            [[ -z "$line" ]] || log "INFO: $line"
+        else
+            log "ERROR: Cannot cap the LaunchAgent log $file"
+            status=1
+        fi
+    done <<< "$logs"
+    return "$status"
+}
+
+# log_bytes: the size of the log, which tells a run's own lines from the ones
+# before it.
+log_bytes() {
+    local bytes=0
+    if [[ -f "$LOG_FILE" ]]; then
+        bytes=$(wc -c < "$LOG_FILE") || return
+    fi
+    printf '%d\n' "$bytes"
+}
+
+# record_run STATUS LOG_START: leave a full sync's end where a new terminal
+# (features/dotfiles.sync/zshrc.zsh) and the host's metrics (bin/host-metrics)
+# read it. A run that completed writes its time, in seconds since the epoch, to
+# sync-completed. One that failed writes its time to sync-failed, then the
+# errors it logged after the log's byte LOG_START. Each file is replaced whole
+# and holds at most 1 + SYNC_RECORDED_ERRORS lines, so neither grows.
+record_run() {
+    local status=$1 log_start=$2 file="$STATE_DIR/sync-completed" tmp
+    [[ $status -eq 0 ]] || file="$STATE_DIR/sync-failed"
+    if ! mkdir -p "$STATE_DIR" || ! tmp=$(mktemp "$file.XXXXXX"); then
+        log "ERROR: Cannot record this run in $file"
+        return 1
+    fi
+    {
+        date +%s
+        if [[ $status -ne 0 ]]; then
+            # awk reads to the end: stopping at the last line it keeps would
+            # end tail with a signal.
+            tail -c "+$((log_start + 1))" "$LOG_FILE" | awk -v keep="$SYNC_RECORDED_ERRORS" -v width="$SYNC_RECORDED_ERROR_BYTES" '
+                sub(/^\[[^]]*\] ERROR: /, "") && kept < keep { print substr($0, 1, width); kept++ }'
+        fi
+    } > "$tmp"
+    if ! mv -f "$tmp" "$file"; then
+        rm -f "$tmp"
+        log "ERROR: Cannot record this run in $file"
+        return 1
+    fi
+}
+
+# run_under_lock MODE: the work of a run that holds the sync lock.
+run_under_lock() {
+    local status=0
     # Go, mise and uv cache in a directory of this run's own, never on an
     # external drive launchd's jobs cannot read (lib_sh/run-caches.sh).
     if ! run_caches_open "$LOG_DIR"; then
@@ -886,6 +1111,40 @@ main() {
     supervise_with_deadline "$SYNC_RUN_TIMEOUT" without_sync_lock closing_run_caches run_mode "$@" || status=$?
     if [[ $status -eq 124 ]]; then
         log "ERROR: the run did not finish within ${SYNC_RUN_TIMEOUT}s and was stopped with everything it started; the next sync starts over"
+    fi
+    return "$status"
+}
+
+main() {
+    mkdir -p "$LOG_DIR"
+    local status=0 ran=0 name full=false log_start
+    for name in SYNC_RUN_TIMEOUT SYNC_AGENT_CLI_TIMEOUT SYNC_BUILD_TIMEOUT CLAUDE_CODE_INSTALL_TIMEOUT; do
+        require_seconds "$name" || return 1
+    done
+    if [[ ! $SYNC_AGENT_LOG_MAX_BYTES =~ ^[1-9][0-9]*$ ]]; then
+        log "ERROR: SYNC_AGENT_LOG_MAX_BYTES must be a whole number of bytes, at least 1, not '$SYNC_AGENT_LOG_MAX_BYTES'"
+        return 1
+    fi
+    acquire_lock || status=$?
+    [[ $status -ne 75 ]] || return 0
+    [[ $status -eq 0 ]] || return "$status"
+    rotate_log "$LOG_FILE"
+    case "${1:-sync}" in
+        sync|all) full=true ;;
+    esac
+    if [[ $full == true ]]; then
+        log_start=$(log_bytes) || return 1
+        cap_agent_logs || status=1
+    fi
+    run_under_lock "$@" || ran=$?
+    if [[ $ran -eq $SYNC_NO_NETWORK ]]; then
+        # Nothing ran, so there is no sync to record unless the cap failed.
+        [[ $status -ne 0 ]] || return 0
+    elif [[ $ran -ne 0 ]]; then
+        status=$ran
+    fi
+    if [[ $full == true ]]; then
+        record_run "$status" "$log_start" || status=1
     fi
     return "$status"
 }

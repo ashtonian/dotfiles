@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
 #===============================================================================
-# disk-hygiene - delete unused agent scratch and caches; cap LaunchAgent logs
+# disk-hygiene - delete unused agent scratch and caches
 #===============================================================================
 #
 # USAGE:
-#   disk-hygiene            delete and cap
-#   disk-hygiene --dry-run  report what a run would delete or cap, change nothing
+#   disk-hygiene            delete
+#   disk-hygiene --dry-run  report what a run would delete, change nothing
 #
-# Agent sessions leave scratch directories, repository scripts leave
-# per-branch caches, and LaunchAgents append to their logs; nothing else
-# removes any of them. The LaunchAgent com.ashtonian.disk-hygiene runs this
-# daily over:
+# Agent sessions leave scratch directories and repository scripts leave
+# per-branch caches; nothing else removes either. The LaunchAgent
+# com.ashtonian.disk-hygiene runs this daily over:
 #
 #   <tmp>/claude-<uid>/<project>/<session>  a session's scratch, unused for DISK_HYGIENE_SCRATCH_DAYS (7)
 #   <tmp>/claude-<uid>/s/<id>               a session's scratchpad, unused for the same window
@@ -26,9 +25,6 @@
 #                                           linked from its usual place, while the drive named
 #                                           by DISK_HYGIENE_CACHE_DRIVE (setting
 #                                           disk_hygiene.cache_drive) is mounted
-#   each LaunchAgent dotfiles apply installed (its state file under
-#   XDG_STATE_HOME), its stdout and stderr log, cut to its newest half
-#                                           once over DISK_HYGIENE_LOG_MAX_BYTES (1 MiB)
 #
 # <tmp> is DISK_HYGIENE_TMP (/private/tmp) and <drive>/tmp; <cache> is ~/.cache
 # and <drive>/cache/xdg, where claudemore keeps a session that works on a drive
@@ -60,8 +56,6 @@ relocate=${DISK_HYGIENE_RELOCATE-"Library/Caches/go-build Library/Caches/gopls
     .cache/codebase-memory-mcp .npm/_cacache=npm .terraform.d/plugin-cache=terraform-plugin-cache"}
 tmp_root=${DISK_HYGIENE_TMP:-/private/tmp}
 volumes=${DISK_HYGIENE_VOLUMES:-/Volumes}
-log_max_bytes=${DISK_HYGIENE_LOG_MAX_BYTES:-1048576}
-apply_state=${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/applied.json
 
 dry_run=false
 case "${1:-}" in
@@ -70,7 +64,7 @@ case "${1:-}" in
     *) echo "usage: disk-hygiene [--dry-run]" >&2; exit 2 ;;
 esac
 for setting in DISK_HYGIENE_SCRATCH_DAYS:$scratch_days DISK_HYGIENE_CACHE_DAYS:$cache_days \
-    DISK_HYGIENE_TRANSCRIPT_DAYS:$transcript_days DISK_HYGIENE_LOG_MAX_BYTES:$log_max_bytes; do
+    DISK_HYGIENE_TRANSCRIPT_DAYS:$transcript_days; do
     if [[ ! ${setting#*:} =~ ^[0-9]+$ ]] || (( ${setting#*:} < 1 )); then
         echo "disk-hygiene: ${setting%%:*}=${setting#*:}: want a whole number, at least 1" >&2
         exit 2
@@ -366,45 +360,6 @@ prune_pnpm_stores() {
     done
 }
 
-# agent_logs prints the stdout and stderr paths of each LaunchAgent dotfiles
-# apply installed, from the plist launchd reads. Before the first apply there
-# are none.
-agent_logs() {
-    local installed key value
-    [[ -f $apply_state ]] || return 0
-    jq -r '(.agents // {})[].path' "$apply_state" | while IFS= read -r installed; do
-        [[ -f $installed ]] || continue
-        for key in StandardOutPath StandardErrorPath; do
-            if value=$(plutil -extract "$key" raw -o - "$installed" 2>/dev/null); then
-                printf '%s\n' "$value"
-            fi
-        done
-    done | sort -u
-}
-
-# cap_log FILE: cut a log over the limit to its newest half, from a line
-# boundary. launchd keeps the file open for appending, so it is rewritten in
-# place; moved aside, the agent would go on writing to the moved file.
-cap_log() {
-    local file=$1 size tmp
-    [[ -f $file && ! -L $file ]] || return 0
-    size=$(wc -c <"$file" | tr -d ' ')
-    (( size > log_max_bytes )) || return 0
-    if $dry_run; then
-        echo "$(now) would cap log $file ($(( size / 1024 )) KiB)"
-        return 0
-    fi
-    if tmp=$(mktemp "$file.XXXXXX") &&
-        tail -c $(( log_max_bytes / 2 )) "$file" | tail -n +2 >"$tmp" &&
-        cat "$tmp" >"$file"; then
-        echo "$(now) capped log $file ($(( size / 1024 )) KiB to $(( $(wc -c <"$file") / 1024 )) KiB)"
-    else
-        echo "$(now) could not cap log $file"
-        failures=$(( failures + 1 ))
-    fi
-    rm -f -- "${tmp:-}"
-}
-
 # Stores first: the pnpm that prunes them may live in a cache pruned below.
 prune_pnpm_stores
 prune_scratch "$tmp_root"
@@ -417,7 +372,6 @@ relocate_caches
 prune_files "$HOME/Library/Caches/goimports"
 prune_files "$HOME/Library/Caches/pnpm"
 prune_codex_sessions
-while IFS= read -r log; do cap_log "$log"; done < <(agent_logs)
 
 verb=removed
 $dry_run && verb="would remove"

@@ -1,18 +1,29 @@
 #!/usr/bin/env bash
-# check-private-names [CHECKOUT]: fail when a tracked file in the public
-# dotfiles checkout (default $DOTFILES_DIR, else ~/.dotfiles) names something
-# an overlay keeps private (its denylist.txt). Run it before pushing a branch;
+# check-private-names [CHECKOUT [BASE TIP]]: fail when the public dotfiles
+# checkout (default $DOTFILES_DIR, else ~/.dotfiles) names something an overlay
+# keeps private (its denylist.txt). With no range it reads the tracked files as
+# they are in the working tree. With BASE and TIP it reads every commit in
+# BASE..TIP, files and message: what pushing TIP would publish. Run it with the
+# range before pushing a branch (`check-private-names . origin/master HEAD`);
 # sync runs the same check before it publishes.
 set -euo pipefail
 # shellcheck source=lib_sh/private-names.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../lib_sh/private-names.sh"
 
+if [[ $# -ne 0 && $# -ne 1 && $# -ne 3 ]]; then
+    echo "usage: check-private-names [CHECKOUT [BASE TIP]]" >&2
+    exit 64
+fi
 checkout=${1:-${DOTFILES_DIR:-$HOME/.dotfiles}}
 engine=${DOTFILES_BIN:-$HOME/.local/bin/dotfiles}
 status=0
-private_names_found "$checkout" "$engine" || status=$?
+if [[ $# -eq 3 ]]; then
+    private_names_in_commits "$checkout" "$engine" "$2" "$3" || status=$?
+else
+    private_names_found "$checkout" "$engine" || status=$?
+fi
 case $status in
-    0) echo "check-private-names: the lines above name what an overlay keeps private; reword them, or move them to that overlay" >&2; exit 1 ;;
+    0) echo "check-private-names: the lines above name what an overlay keeps private; reword them, or move them to that overlay. One marked \`message\` is a commit's message: reword that commit" >&2; exit 1 ;;
     1) exit 0 ;;
-    *) echo "check-private-names: cannot list this machine's overlays with $engine" >&2; exit 2 ;;
+    *) echo "check-private-names: the check could not run: $engine cannot list this machine's overlays, or git cannot read $checkout" >&2; exit 2 ;;
 esac

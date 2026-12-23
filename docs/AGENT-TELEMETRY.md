@@ -207,7 +207,7 @@ and reloads the collector on the new release.
   (`otelcol_process_memory_rss`) as file-backed pages the system can reclaim;
   the Go heap (`otelcol_process_runtime_heap_alloc_bytes`) stays small.
 - **Logs:** `~/Library/Logs/otel-agent/collector.{stdout,stderr}.log`, capped
-  daily by `bin/disk-hygiene`. Each retry while the gateway is unreachable logs
+  by every full sync (`SYNC_AGENT_LOG_MAX_BYTES`). Each retry while the gateway is unreachable logs
   `Exporting failed. Will retry the request after interval.` at info.
 - **Sync:** `~/.dotfiles/logs/sync.log` logs `the telemetry collector did not
   converge` when converge fails; run `~/.dotfiles/bin/otel-agent converge` to

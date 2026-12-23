@@ -20,9 +20,13 @@ relocate the installer or rewrite LaunchAgent templates.
 | `DOTFILES_MUXY_APP` | Directory path | unset: `~/Applications/Muxy.app` if it holds the tool, else `/Applications/Muxy.app` | The Muxy app whose `Contents/MacOS/muxy` the engine runs to read and set Muxy settings; when set, the only one tried |
 | `XPC_SERVICE_NAME` | launchd label | set by launchd in a job's processes | The job a `dotfiles apply` runs in. apply never reloads or unloads that job, which would stop the run; a later apply outside it does ([LaunchAgents](#launchagents)). drive-exec's `--probe` reads drives and records a grant only when it names `com.ashtonian.drive-access-grant` and launchd is its parent ([Drive access](#drive-access)) |
 | `DOTFILES_PROFILES` | Comma-separated names | unset | `install.sh`: first-install profiles, as for `--profiles`. An existing manifest takes precedence |
+| `XCODE_INSTALL_TIMEOUT` | Whole seconds | `3600` | `install.sh`: how long the `xcode` stage waits for the Command Line Tools installer before it fails; run `install.sh` again once the tools are in |
+| `SUDOERS_FILE` | File path | `/etc/sudoers` | `install.sh`: the file the optional passwordless-sudo step adds its `#includedir` line to; tests point it at a stand-in |
+| `SUDOERS_DIR` | Directory path | `/private/etc/sudoers.d` | `install.sh`: where that step installs its rule, as `<user>`; tests point it at a stand-in |
 | `SYNC_QUIET_MINUTES` | Minutes | `30` | Sync skips a repository whose newest tracked edit is younger than this, so half-finished work is not committed |
 | `SYNC_CONNECTIVITY_URL` | URL | `https://github.com` | Sync's reachability check, a HEAD request before any network step; set it in the `dotfiles.sync` template's `EnvironmentVariables` to probe another host |
 | `SYNC_CONNECTIVITY_TIMEOUT` | Seconds | `15` | How long that HEAD request may take (connecting is capped at 5 s) before sync logs "No network connectivity" and skips the run |
+| `SYNC_AGENT_LOG_MAX_BYTES` | Whole bytes, at least 1 | `1048576` | `sync.sh`: at the start of every full sync, each LaunchAgent `dotfiles apply` installed has its stdout and stderr log cut to its newest half once larger than this |
 | `CLAUDE_CODE_INSTALLER_URL` | URL | `https://claude.ai/install.sh` | Anthropic's native Claude Code installer, which sync downloads and runs on a machine with `agents.claude` when `~/.local/bin/claude` is missing; set it in the `dotfiles.sync` template's `EnvironmentVariables` |
 | `CLAUDE_CODE_INSTALL_TIMEOUT` | Whole seconds | `900` | How long that installer may run before sync stops it, with everything it started, and fails the step; its own downloads have no timeout. Like every sync and update deadline, it bounds a run outside a terminal's foreground (launchd's); a run in the foreground of a terminal has none ([Deadlines](#deadlines)) |
 | `SYNC_RUN_TIMEOUT` | Whole seconds | `7200` | How long one sync run outside a terminal's foreground may take before sync stops it, with everything it started, and releases the sync lock; the next run starts over. launchd starts no second sync while one is running, so without this bound a run that never returned would stop every later sync. Keep it below the job's 4-hour interval |
@@ -36,7 +40,7 @@ relocate the installer or rewrite LaunchAgent templates.
 | `UPDATE_LOCK_WAIT` | Whole seconds | `1800` | How long `dotfiles-update.sh` waits for a sync (or another update) in progress to release the sync lock, `logs/sync.flock`, before it fails without updating anything. `0` fails at once. A scheduled sync never waits: one that finds the lock held skips its run |
 | `UPDATE_RUN_TIMEOUT` | Whole seconds | `14400` | How long one `dotfiles-update.sh` run outside a terminal's foreground may take, its own sync included, before it stops the run with everything it started and releases the sync lock. Without it, a stage that never returned would hold the lock, and stop every scheduled sync, until someone ended it |
 | `GOCACHE`, `GOMODCACHE`, `GOTMPDIR`, `MISE_CACHE_DIR`, `UV_CACHE_DIR` | Directory paths | unset in a sync or update run: a directory of the run's own, `$TMPDIR/dotfiles-run-caches.<lock>.XXXXXX` | Where the Go, mise and uv that sync and update start cache. A run makes the directory once it holds the sync lock, passes it to the sync an update starts (`DOTFILES_RUN_CACHES`), and removes it as its work ends; the next run under the same lock removes one a KILL left. So no run reads caches `go env -w` or `bin/disk-hygiene` put on an external drive, which launchd's jobs cannot read until someone allows it on the screen ([Run caches](#run-caches)). A value set in the environment is kept |
-| `XDG_STATE_HOME` | Directory path | `~/.local/state` | `dotfiles/applied.json` is what `dotfiles apply` installed, LaunchAgents included (`bin/disk-hygiene` reads their log paths from it), plus a copy of each enabled feature's `teardown` hook; `dotfiles/apply.lock` serialises runs; `dotfiles/attention` holds the problems the last apply reported, for the [shell notice](#shell-notice) |
+| `XDG_STATE_HOME` | Directory path | `~/.local/state` | `dotfiles/applied.json` is what `dotfiles apply` installed, LaunchAgents included (`sync.sh` reads their log paths from it, and `host-metrics collect` their labels), plus a copy of each enabled feature's `teardown` hook; `dotfiles/apply.lock` serialises runs; `dotfiles/attention` holds the problems the last apply reported, for the [shell notice](#shell-notice); `dotfiles/sync-completed` and `dotfiles/sync-failed` record how full sync runs ended ([Sync outcome](#sync-outcome)) |
 | `XDG_CONFIG_HOME` | Directory path | `~/.config` | Not followed: the engine, sync and the installer always use `~/.config` (the stubs and the shared git and ssh configs name it), with `~/.config/dotfiles/machine.toml` as this machine's manifest and `~/.config/dotfiles/generated/` for the generated outputs. `zshrc.zsh` loads its modules from its own directory. git reads `$XDG_CONFIG_HOME/git/config`, so `dotfiles doctor` reports a value other than `~/.config` |
 | `DOTFILES` | Directory path | `~/.dotfiles` | Zsh's shell-library source directory |
 | `XDG_DATA_HOME` | Directory path | `~/.local/share` | Zinit installation and weekly update lookup; mise's tools and shims (`mise/`) |
@@ -62,7 +66,6 @@ relocate the installer or rewrite LaunchAgent templates.
 | `DISK_HYGIENE_KEEP` | Space-separated names | empty | Cache directories `bin/disk-hygiene` never deletes, for a cache that is expensive to rebuild and used less often than the window |
 | `DISK_HYGIENE_CACHE_DRIVE` | Directory path (a drive under `/Volumes`) | setting `disk_hygiene.cache_drive`: unset; the `studio` profile sets `/Volumes/E2TB`, other machines set it in their manifest | `bin/disk-hygiene` moves each cache in `DISK_HYGIENE_RELOCATE` to `<drive>/cache/xdg/<name>` and leaves a link in its usual place, while this drive is mounted. Unset: caches stay where their tools put them; the environment wins over the setting |
 | `DISK_HYGIENE_RELOCATE` | Space-separated `<path under HOME>[=<name>]` | `Library/Caches/{go-build,gopls,goimports,golangci-lint,staticcheck,grype,mise}`, `.cache/{uv,puppeteer,zig,codebase-memory-mcp}`, `.npm/_cacache=npm`, `.terraform.d/plugin-cache=terraform-plugin-cache` | The caches `DISK_HYGIENE_CACHE_DRIVE` takes. `<name>` defaults to the path's last part; caches with the same name share one directory, as they should when one tool caches under both `~/Library/Caches` and `XDG_CACHE_HOME`. Only caches that rebuild on their own belong here |
-| `DISK_HYGIENE_LOG_MAX_BYTES` | Whole bytes, at least 1 | `1048576` | Each LaunchAgent `dotfiles apply` installed has its stdout and stderr log cut to its newest half once larger than this |
 | `DISK_HYGIENE_TMP` | Directory path | `/private/tmp` | Where sessions started without `CLAUDE_CODE_TMPDIR` keep their scratch |
 | `DISK_HYGIENE_VOLUMES` | Directory path | `/Volumes` | Its directories are the drives whose `tmp`, `cache/xdg` and `.pnpm-store` `bin/disk-hygiene` prunes |
 | `GPG_AGENT_SUPERVISOR_SECONDS` | Whole seconds, at least 1 | `10` | `bin/gpg-agent-supervisor`: how often it checks that the running gpg-agent is the one it started in the GUI login, and replaces it if not; set in the `tool.gpg-agent` feature's template |
@@ -192,6 +195,165 @@ outside this repo; the engine installs gh's settings file by file, so
 sessions can't read while it is locked. To add a scope later, run
 `gh auth refresh -h github.com -s <scope>`, which keeps the existing ones.
 Running `gh auth login` again issues a token with only the defaults.
+
+## Trusted signers
+
+Sync merges an incoming commit into the dotfiles checkout or an overlay, and
+so builds the engine from it and runs its hooks and scripts on this machine.
+Before it does, the keys this machine lists in
+`~/.config/dotfiles/trusted-signers` must vouch for every commit the merge
+would bring. The check runs before anything reads the incoming tree: no engine
+is built from it and no manifest is planned with it. A commit that fails
+leaves the checkout at its current commit, nothing is merged or pushed, the
+run fails, and `dotfiles apply` goes on with what is on disk.
+
+| | |
+| --- | --- |
+| File | `~/.config/dotfiles/trusted-signers`, this machine's own, like `machine.toml` beside it. Never tracked, and it has to be a regular file: a link into a checkout would let an incoming commit choose who is trusted |
+| Default | Absent. A machine without the file, or with one that lists no key, installs no commit it receives |
+| Checked | The dotfiles checkout and each overlay `machine.toml` lists, on both paths that receive: a machine that only receives, and the fetch and merge a publishing machine makes before it pushes. A checkout with nothing new to receive needs no list |
+| Not checked | Repositories under `~/.sync`: nothing is built or run from them |
+| Needs | Git 2.38 or later (`git merge-tree --write-tree`). For an OpenPGP signature, the signer's public key in this machine's keyring. For an SSH signature, `gpg.ssh.allowedSignersFile` in Git's configuration |
+| Cost | One signature check when a publisher signed the incoming tip. For merges a `merges` key signed, one signature check and one `git merge-tree` per merge, and the walk stops at what the checkout already has, so it grows with the merges since the last sync and not with the history |
+
+### The list
+
+One key per line: its fingerprint, optionally followed by the word `merges`.
+Blank lines and `#` comments are skipped.
+
+```text
+# ~/.config/dotfiles/trusted-signers
+0123 4567 89AB CDEF 0123  4567 89AB CDEF 0123 4567           # the laptop's key
+89ABCDEF0123456789ABCDEF0123456789ABCDEF                     # the desktop's key
+SHA256:AbCdEf0123+/xyzAbCdEf0123+/xyzAbCdEf0123+/x           # an SSH signing key
+9684 79A1 AFF9 27E3 7D1A  566B B569 0EEE BB95 2194  merges   # GitHub, for pull requests merged there
+```
+
+- **A fingerprint** is an OpenPGP key's 40 hex digits (64 for a version 5 or 6
+  key), the signing key's or its primary key's, with or without spaces, in
+  either case; or an SSH key's `SHA256:...`. A 16-digit key ID is refused: it
+  names a key without identifying it. A line that holds anything else stops
+  the check and is named in the log, so a slip never shortens the list in
+  silence.
+- **A key listed alone** vouches for a commit it signed and for every commit
+  behind that one. List the keys you sign and publish with, one per machine
+  that publishes.
+- **A key listed with `merges`** vouches only for a merge that adds nothing of
+  its own: a merge of exactly two commits whose tree is what `git merge-tree`
+  makes of them, each of the two vouched for in turn. This is the level for
+  the key a Git host signs with when a pull request is merged there. The host
+  joins what your keys signed; whoever controls the account there still
+  publishes nothing of their own.
+
+GitHub signs the merges it makes with its `web-flow` key and publishes it at
+`https://github.com/web-flow.gpg`; the fingerprint above is the current key
+there as of 2026-12-23. The same file still carries the key it replaced, which
+expired in January 2024; list only the current one. Check the fingerprint
+yourself before listing it (`gpg --show-keys --fingerprint`), and expect it to
+change again.
+
+### Setting a machine up
+
+On each machine that publishes, print the fingerprint of the key it signs
+with:
+
+```sh
+gpg --fingerprint "$(git -C ~/.dotfiles config user.signingkey)"
+```
+
+On every machine, import the public keys and write the list:
+
+```sh
+# The keys your account has registered, and the key GitHub merges with
+curl -fsS https://github.com/<account>.gpg | gpg --import
+curl -fsS https://github.com/web-flow.gpg | gpg --import
+gpg --fingerprint                      # compare with what each machine printed
+
+$EDITOR ~/.config/dotfiles/trusted-signers
+~/.dotfiles/sync.sh dotfiles           # the log says which key is still missing
+```
+
+Compare each fingerprint with the one its own machine printed before listing
+it. The account's page is a convenient way to fetch a key, not evidence of
+whose it is: someone who controlled the account could add a key there.
+
+A machine that only receives (`sync.publish` false, the `work` profile) needs
+the list as much as one that publishes; it needs no secret key.
+
+### What a `merges` key refuses
+
+With GitHub's key listed as `merges`, merge pull requests with **Create a
+merge commit**. These are signed by the same key and refused, because each is
+content the host wrote:
+
+- a squash merge or a rebase merge;
+- a file edited or a commit made in GitHub's web editor;
+- a merge whose conflicts were resolved on GitHub;
+- a commit Dependabot made, and so the merge of its pull request.
+
+To take one in deliberately, review it on a machine that publishes, merge it
+there by hand and put a commit of your own on top. Your key, listed alone,
+vouches for everything behind it, so every other machine then takes it:
+
+```sh
+git -C ~/.dotfiles fetch origin
+git -C ~/.dotfiles log -p --show-signature HEAD..origin/master    # read what it is
+git -C ~/.dotfiles merge --ff-only origin/master
+git -C ~/.dotfiles commit --allow-empty -S -m "Vouch for $(git -C ~/.dotfiles rev-parse --short HEAD)"
+git -C ~/.dotfiles push origin master
+```
+
+Until that commit is pushed, every machine that syncs refuses the merge and
+notifies. A Dependabot pull request avoids that when you sign its commits
+before merging it: read the change, sign each commit with your own key from a
+clone that is not a deployed checkout, then merge it with **Create a merge
+commit**.
+
+```sh
+gh pr checkout <number>
+git log -p origin/master..HEAD                                      # read what it is
+git rebase --exec 'git commit --amend --no-edit -S' origin/master
+git push --force-with-lease
+```
+
+### Limits
+
+- **A signature says who made a commit, not where it was meant to go.** A
+  commit one of your keys signed on another branch of the same repository
+  passes if someone with push access puts it on the default branch. Unsigned
+  commits and other people's never pass.
+- **A key listed alone is trusted completely.** Whoever holds it can publish
+  anything to every machine that lists it. Give `merges` to any key a service
+  holds.
+- **The check is part of what it guards.** `sync.sh` and
+  `lib_sh/trusted-signers.sh` live in the checkout, so they change only
+  through commits that passed the check on this machine.
+- **Expired and revoked keys are refused**, good signature or not. Extend a
+  key's expiry before it lapses and import the updated public key on every
+  machine.
+
+### When a commit is refused
+
+`logs/sync.log` has `ERROR: <checkout> stays at its current commit:
+origin/<branch> (<commit>) <reason>; skipping merge and push`, the terminal
+notice repeats it, and `sync-failed` records it. `git -C <checkout> log
+--show-signature HEAD..origin/<branch>` shows what is waiting.
+
+| Reason | Meaning | Then |
+| --- | --- | --- |
+| `cannot be trusted: this machine has no <file>` | The list does not exist | Write it ([Setting a machine up](#setting-a-machine-up)) |
+| `cannot be trusted: <file> is a link` | The list is a symbolic link | Replace it with a regular file holding the same lines |
+| `cannot be trusted: <file> lists no key` | Only comments and blank lines | Add the fingerprints |
+| `cannot be trusted: <file> line N holds '...', which is not a key's fingerprint` | A key ID, an email, a truncated fingerprint | `gpg --fingerprint <key id>` prints the full fingerprint; replace the line |
+| `is not signed` | The commit has no signature | If it is yours, sign and push from a machine that publishes ([What a `merges` key refuses](#what-a-merges-key-refuses) has the commands). If you do not recognise it, treat the remote as compromised: do not merge, and check the account's sessions and tokens |
+| `is signed with <key>, and this machine cannot check that signature: the key is not in its keyring` | An OpenPGP signature by a key this machine has no public key for; only the key ID is known | Import the public key (`gpg --import`), then list its fingerprint |
+| `has a signature Git could not check: an SSH signature needs gpg.ssh.allowedSignersFile` | An SSH signature, and Git has no allowed-signers file | Set `gpg.ssh.allowedSignersFile` in `~/.gitconfig.local`, and list the key's `SHA256:` fingerprint (`ssh-keygen -lf <key>.pub`) |
+| `is signed with <fingerprint>, a key <file> does not list` | A good signature by a key that is not on the list | Yours from another machine: add the fingerprint. GitHub's: add it with `merges`, after checking it. Anyone else's: do not add it |
+| `is signed with <key>, a key that has expired` or `that is revoked`, `has a signature that has expired`, `has a bad signature` | Git's verdict on the signature | For your own expired key, extend it and import the updated public key here. A bad signature is a corrupted or forged commit: do not merge |
+| `is signed with a key <file> trusts for merges only, and is not a merge of two commits` | A squash or rebase merge, or a commit made on the host | [What a `merges` key refuses](#what-a-merges-key-refuses) |
+| `is a merge signed with a key <file> trusts for merges only, and is not the plain merge of the two commits it joins` | The merge holds changes neither side has: conflicts resolved on the host, or a Git older than 2.38 here (`git --version`) | The same section; upgrade Git if that is the cause |
+| `brings <commit>, which <reason>` | The tip is a host's merge, and the commit it names, one of those the merge joins, fails for the reason given | Read the reason as above, for that commit |
+| `cannot be read`, `cannot be compared with what the checkout has`, `cannot tell what ... would bring` | Git could not read the commit or the checkout's history | `git -C <checkout> fsck`, then `git -C <checkout> fetch origin` |
 
 ## LaunchAgents
 
@@ -367,12 +529,6 @@ entry in the window; the internal disk and the external drives record access
 times, so a cache that is only read stays. A directory holding a socket stays,
 and so does one the job cannot read all of.
 
-It also cuts the stdout and stderr log of each LaunchAgent `dotfiles apply`
-installed (the agents in `applied.json`, at the paths in their installed
-plists) to the newest half once over `DISK_HYGIENE_LOG_MAX_BYTES` (1 MiB).
-launchd holds those files open for appending, so the cut rewrites the file in
-place; moving it aside would leave the agent writing to the moved file.
-
 Each run logs what it removed and a total line to
 `~/Library/Logs/disk-hygiene/disk-hygiene.log`; `bin/disk-hygiene --dry-run`
 reports what a run would remove. A run that could not remove something exits 1
@@ -422,10 +578,57 @@ Idle scheduled jobs usually have no PID; check their last exit status and log.
 `sync.sh check` tests the lock, but also creates runtime directories and may
 rotate an oversized sync log. Busy locks and failed connectivity checks return
 success; operation errors return nonzero. Other repositories may still sync
-when one fails. The sync and update logs (`logs/sync.log`, `logs/update.log`)
-rotate above 1 MiB and keep three archives each (`lib_sh/rotate-log.sh`).
-LaunchAgent stdout and stderr logs are capped daily by `bin/disk-hygiene`.
-There is no metrics endpoint for sync or updates.
+when one fails. The sync and update logs (`logs/sync.log`, `logs/update.log`,
+both mode 0600) rotate above 1 MiB and keep three archives each
+(`lib_sh/rotate-log.sh`). launchd's own capture of the two jobs goes to
+`~/Library/Logs/dotfiles/{sync,update}.{out,err}`.
+
+Every full sync starts by cutting the stdout and stderr log of each
+LaunchAgent `dotfiles apply` installed (the agents in `applied.json`, at the
+paths in their installed plists) to its newest half once over
+`SYNC_AGENT_LOG_MAX_BYTES` (1 MiB), with or without a network and before
+anything that can fail (`lib_sh/agent-logs.sh`). launchd holds those files
+open for appending, so the cut rewrites the file in place; moving it aside
+would leave the agent writing to the moved file. Each log is therefore bounded
+by the cap plus what its job writes in the four hours between syncs. An
+`applied.json` the cap cannot read fails the run instead of capping nothing.
+
+### Sync outcome
+
+A full sync (`sync.sh`, `sync.sh sync` or `all`) records how it ended in the
+engine's state directory, `~/.local/state/dotfiles/`:
+
+| File | Written when | Holds |
+| --- | --- | --- |
+| `sync-completed` | The run ended with nothing failed | One line: the time, in seconds since the epoch |
+| `sync-failed` | The run failed | The time, then up to 20 of the `ERROR:` lines the run logged, each cut to 500 bytes |
+
+Each file is replaced whole, so neither grows. Three kinds of run record
+nothing: one that finds the sync lock held, one that finds no network (it does
+no work and exits 0), and a single step such as `sync.sh apply`. A machine
+that stays off the network therefore shows as one whose last completed sync
+grows old, not as one that fails.
+
+Items `dotfiles apply` leaves for the owner (its exit 1: a file in the way, a
+root-owned copy waiting for `--sudo`) are not a failed sync. They go to the
+attention file, and the run completes. An apply that could not finish (any
+other status) fails the run.
+
+Three things read the records:
+
+- **A new terminal.** The `dotfiles.sync` zshrc fragment prints, when the last
+  failed run is newer than the last completed one, `dotfiles: the last sync
+  failed (<when>); its first error: <error>` and where the log is
+  ([Shell notice](#shell-notice)).
+- **The host's metrics.** `host-metrics collect` exports
+  `dotfiles_sync_last_completed_timestamp_seconds`,
+  `dotfiles_sync_last_failed_timestamp_seconds`, `dotfiles_attention_items`
+  and `dotfiles_launch_agent_last_exit_status{label}` on machines with the
+  `macos.host-metrics` feature
+  ([the dotfiles series](HOST-METRICS.md#dotfiles-series), with the rules to
+  alert on them).
+- **You.** `cat ~/.local/state/dotfiles/sync-failed`, then
+  `date -r "$(head -1 ~/.local/state/dotfiles/sync-failed)"` for the time.
 
 ### Deadlines
 
@@ -650,7 +853,7 @@ minutes and at load:
 The restart follows whatever installed codex: this agent, the weekly update,
 Codex's own update prompt (`brew upgrade --cask codex`) or a hand upgrade. A
 run with nothing to do logs nothing; each action, deferral or problem is one
-line in `~/Library/Logs/CodexHomebrew/update.log`, which `bin/disk-hygiene`
+line in `~/Library/Logs/CodexHomebrew/update.log`, which sync
 caps with the other LaunchAgent logs. Each command it runs (brew,
 `bin/unquarantine`, launchctl) runs in a process group of its own: when the
 command's timeout passes, launchd stops the job, or the run reaches
@@ -760,7 +963,7 @@ did not. A config file that is the wrong one for this Mac makes gitstead mark
 repos stale; with the default `cleanup.policy: mark_stale` it deletes nothing.
 
 Output and errors go to `~/.local/share/gitstead/gitstead.log`, gitstead's
-usual scheduled-sync log; with `--quiet` it holds only problems. `bin/disk-hygiene`
+usual scheduled-sync log; with `--quiet` it holds only problems. Sync
 caps it with the other LaunchAgent logs.
 
 | Symptom | Check | Then |
@@ -994,7 +1197,13 @@ Start with `git -C ~/.dotfiles status` and `logs/sync.log`. Preserve Git state f
 
 - **Git operation in progress.** Finish or deliberately abort the merge, rebase, cherry-pick, revert, or bisect; then rerun sync.
 
-- **Detached HEAD / missing tracking branch.** Check out the intended branch and set its same-named origin upstream after fetching.
+- **`<checkout> is on branch <name>, and sync follows only <default>, its remote's default branch, so it changes nothing in <checkout>`** (or `on no branch (a detached HEAD)`). The dotfiles checkout or an overlay was left off its default branch, usually after working on a task branch in place. Sync commits, merges and pushes nothing there, the run fails, and `Not applying this machine's features` follows: an unattended run installs only what every machine follows. Return with the command the line gives (`git -C <checkout> switch <default>`); do task work in a separate worktree or clone. `dotfiles apply` by hand still installs what is checked out. `sync.sh dotfiles` alone exits 77 for this.
+
+- **`Cannot tell which branch <checkout>'s remote calls its default`.** The clone has no `origin/HEAD` and asking the remote failed. Record it with the command the line gives (`git -C <checkout> remote set-head origin --auto`), which needs the network once.
+
+- **`<checkout> stays at its current commit: origin/<branch> (<commit>) ...; skipping merge and push`.** The keys in `~/.config/dotfiles/trusted-signers` do not vouch for an incoming commit, so it was not merged, built or planned. [When a commit is refused](#when-a-commit-is-refused) has each reason.
+
+- **Missing tracking branch.** In a repository under `~/.sync`, check out the intended branch and set its same-named origin upstream after fetching.
 
 - **Gitleaks fails.** Review the tracked edits or the outgoing commit identified by the scan. Rotate/revoke an exposed secret; deleting the current file does not remove Git history.
 
@@ -1034,7 +1243,19 @@ Start with `git -C ~/.dotfiles status` and `logs/sync.log`. Preserve Git state f
 
 - **`Building ~/.local/bin/dotfiles failed` / `Go is not installed`.** Sync builds the engine with the installed Go and `GOTOOLCHAIN=local`, so it never downloads a toolchain. Install or upgrade Go to the version in `go.mod` (`brew install go`), then rerun `sync.sh apply`.
 
-- **`dotfiles apply left problems to resolve`.** The log above lists them; see [Feature engine troubleshooting](#feature-engine-troubleshooting). Sync carries on with packages and the other repositories.
+- **`WARN: dotfiles apply left problems only you can resolve`.** The log above lists them, and so does `dotfiles doctor`; see [Feature engine troubleshooting](#feature-engine-troubleshooting). This is not a failed sync: the items go to the attention file and the [shell notice](#shell-notice), and the run carries on with packages and the other repositories.
+
+- **`dotfiles apply failed (exit <n>)`.** Apply could not finish (exit 2 is a manifest it cannot plan, 70 an internal failure); its own message is above the line. The run fails and the next sync applies again.
+
+- **`Not applying this machine's features: <checkout> is not on its default branch`.** See the off-branch entry under [Git and signing](#git-and-signing).
+
+- **`Cannot read the installed LaunchAgents from .../applied.json (jq), so their logs are not capped`.** The engine's state is unreadable, or `jq` is missing from the job's PATH. `~/.local/bin/dotfiles apply` writes the state again; `brew install jq` restores the tool. The run fails until then, so the logs are never left uncapped in silence.
+
+- **`Cannot cap the LaunchAgent log <file>`.** The log could not be rewritten in place: check its owner and mode, and `df -h ~/Library/Logs`.
+
+- **`Cannot record this run in .../sync-completed`** (or `sync-failed`). The state directory is not writable or the disk is full: `ls -ld ~/.local/state/dotfiles`, `df -h ~`. The run fails, since a run nothing records would read as a machine that stopped syncing.
+
+- **`SYNC_AGENT_LOG_MAX_BYTES must be a whole number of bytes, at least 1`.** Fix the value in the `dotfiles.sync` template's `EnvironmentVariables` or the environment the run was started with.
 
 - **`the telemetry collector did not converge`.** The line above it is `otel-agent converge`'s reason: `no host name configured` means the Mac was enrolled before per-host tokens, so enroll the affected Mac with its assigned source name; a download or checksum error is retried by the next sync. See [Agent telemetry](AGENT-TELEMETRY.md#operations). Sync carries on with the other steps.
 
@@ -1166,9 +1387,18 @@ dotfiles: 2 problem(s) need you; the first: agents.claude.bash: drift: … run `
 dotfiles: see all with: dotfiles doctor
 ```
 
-It reads one small file and runs nothing, so it adds no measurable startup
-time. The notice stops once an apply reports no problems; deleting the file
-silences it until the next apply.
+The same fragment reports a failed sync. When `sync-failed` holds a later time
+than `sync-completed` ([Sync outcome](#sync-outcome)), it prints:
+
+```text
+dotfiles: the last sync failed (2026-03-02 09:14); its first error: Push failed after three attempts
+dotfiles: see the rest in: ~/.dotfiles/logs/sync.log
+```
+
+It reads at most three small files with shell builtins and runs nothing, so it
+adds no measurable startup time. The first notice stops once an apply reports
+no problems, and the second once a sync completes; deleting a file silences
+its notice until the next run writes it.
 
 ## Feature engine troubleshooting
 
@@ -1205,6 +1435,8 @@ Run `dotfiles doctor`; it changes nothing and lists each problem with its path.
 | `<feature>: left as it is until <other>, which it requires, can run` | A feature this one requires is held (the row above), so this one is held with it. Fix the other feature's setting. |
 | `no machine manifest at ...` (exit 2) | This machine has no `~/.config/dotfiles/machine.toml`. Run `dotfiles init --profiles <names>` with this machine's profiles (see the README's machine table); apply refuses to guess, since no profiles would remove everything they install. |
 | `Tracked files name what an overlay keeps private` in `logs/sync.log` | A tracked line in dotfiles names something on an overlay's `denylist.txt`; the lines follow the message. Reword it generically or move it into that overlay (a feature, profile setting or `docs/` there), commit, and let the next sync publish. Nothing was committed or pushed. `bin/check-private-names` runs the same check by hand. |
+| `Outgoing commits name what an overlay keeps private; nothing is pushed` in `logs/sync.log` | A commit sync was about to push names something on an overlay's `denylist.txt`, in a file or in its message; each line that follows starts with the commit, and one marked `message` is that commit's message. The working tree can be clean: pushing publishes every commit, the ones a later commit undid included. Reword the commits (`git rebase -i origin/master`, signing each), or move what they name to that overlay. Nothing was pushed. `bin/check-private-names . origin/master HEAD` runs the same check by hand. |
+| `The private-name check could not run` in `logs/sync.log` | The engine could not list this machine's overlays, or git could not read the checkout. `~/.local/bin/dotfiles check` shows the engine's reason. Nothing was committed or pushed. |
 | `overlay not cloned: <name> is not at ...` (exit 2) | `machine.toml` lists an overlay that has no checkout. Clone that context's overlay repository to the path named, or remove the overlay from `overlays` if this machine left the context. Apply stops rather than run without it, which would remove what its features install. Sync logs the same as `lists overlay <name>, which is not cloned`. |
 | `... is in overlay <name>, so its name must be ...` or `... in the repository starts with the name of overlay <name>` (exit 2) | A feature or profile is in the wrong checkout. An overlay's feature IDs and profile names start with the overlay's name and a dot (or are the name), and the repository's never do. Rename the directory and its `id`. |
 | `a link to ... is in the way` | A link that points outside the repository sits where a link, copy or stub goes. Check what it points at, remove it if it is stale, and run `dotfiles apply`. |

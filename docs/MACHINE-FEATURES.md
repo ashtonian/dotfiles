@@ -530,7 +530,7 @@ never stops the steps after it.
 
 | Feature | Default schedule | Step |
 | --- | --- | --- |
-| `sync.pull` | every 4 h, at load | Fetch and merge the repo; stop on conflict and notify |
+| `sync.pull` | every 4 h, at load | Fetch the default branch and merge it when a key in the machine's `trusted-signers` vouches for every incoming commit ([Trusted signers](OPERATIONS.md#trusted-signers)); stop on a refused commit or a conflict and notify |
 | `sync.apply` | after every pull that changed something | `dotfiles apply` |
 | `sync.packages` | after apply, only when a generated package file changed or the last install failed | `brew bundle install --no-upgrade` under `umask 022`; `winget configure` on Windows |
 | `sync.publish` | after apply | `git add -u` (tracked files only), gitleaks, signed commit, check the signing key is on GitHub, push. Skips a repository with staged work, an index lock or an edit inside the quiet window |
@@ -1075,7 +1075,11 @@ key is registered on the account and its UID email matches the commit email.
 | The account's other public keys and GitHub's web-flow key are in the local keyring | drift; `git log --show-signature` reports `E` (cannot check) for commits signed on other machines and for merges made on GitHub |
 
 `apply` imports the account's published keys and the web-flow key so local
-verification works. Registering a new machine's key needs the `admin:gpg_key`
+verification works. Sync depends on it: a commit whose signature it cannot
+check is one it does not merge. Importing a key does not trust it; which keys
+a machine installs commits from is its own `~/.config/dotfiles/trusted-signers`
+([Trusted signers](OPERATIONS.md#trusted-signers)), which no feature writes.
+Registering a new machine's key needs the `admin:gpg_key`
 scope (`gh auth refresh -s admin:gpg_key`), then `gh gpg-key add`; the status
 page lists it as a manual step until done.
 

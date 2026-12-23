@@ -214,7 +214,7 @@ the LaunchAgent.
 | Record | Bound |
 | --- | --- |
 | `muxy-reconcile.log` and `.1` | At most twice `MUXY_RECONCILE_LOG_MAX_BYTES` (512 KiB by default); a run writes one line, plus one per server, plus, in `report` with a change pending, one per changed line of `settings.toml` (about seven per server) |
-| `launchd.out`, `launchd.err` | One line per run; `bin/disk-hygiene` (base profile) cuts each LaunchAgent log to its newest half past `DISK_HYGIENE_LOG_MAX_BYTES` (1 MiB) |
+| `launchd.out`, `launchd.err` | One line per run; `sync.sh` cuts each LaunchAgent log to its newest half past `SYNC_AGENT_LOG_MAX_BYTES` (1 MiB) at the start of every full sync |
 | `managed.json` | One record per managed server per Muxy profile (its `ssh`, and whether it was adopted); profiles whose `settings.toml` is gone are dropped on every save; written in `apply` only |
 | `settings.toml` | One entry per declared server, other Macs only, plus the entries added by hand |
 

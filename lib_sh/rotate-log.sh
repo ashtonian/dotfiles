@@ -1,8 +1,8 @@
 # shellcheck shell=bash
 # Log rotation for scripts that append to their own log file (sync.sh,
 # bin/dotfiles-update.sh). A log a running process holds open, such as a
-# LaunchAgent's StandardOutPath, cannot be moved aside; bin/disk-hygiene caps
-# those in place.
+# LaunchAgent's StandardOutPath, cannot be moved aside; sync.sh caps those in
+# place (lib_sh/agent-logs.sh).
 
 # rotate_log FILE [MAX_BYTES] [KEEP]: once FILE is larger than MAX_BYTES
 # (1 MiB), move it to FILE.<epoch>.old, and keep only the newest KEEP (3) of

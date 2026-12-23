@@ -60,7 +60,18 @@ bootstrap) job=$dir/$(basename "$3" .plist)
        [ ! -f "$job" ] || { echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; }; cp "$3" "$job" ;;
 bootout) job=$dir/${2##*/}; [ -f "$job" ] || { echo "Boot-out failed: 3: No such process" >&2; exit 3; }; rm "$job" ;;
 kickstart) [ -f "$dir/${3##*/}" ] || exit 113 ;;
-list) [ -f "$dir/$2" ] || exit 113; [ ! -e "$dir/$2.running" ] || echo '{ "PID" = 42; }' ;;
+list) if [ -n "${2-}" ]; then
+         [ -f "$dir/$2" ] || exit 113; [ ! -e "$dir/$2.running" ] || echo '{ "PID" = 42; }'
+       else
+         # Every loaded job: its PID, the exit status of its last run (LABEL.status) and its label.
+         printf 'PID\tStatus\tLabel\n'
+         for job in "$dir"/*; do
+           case $job in *.running|*.status|"$dir/*") continue ;; esac
+           pid=-; [ ! -e "$job.running" ] || pid=42
+           status=0; [ ! -f "$job.status" ] || status=$(cat "$job.status")
+           printf '%s\t%s\t%s\n' "$pid" "$status" "${job##*/}"
+         done
+       fi ;;
 esac'''
 
 
@@ -90,6 +101,8 @@ class Fixture(unittest.TestCase):
             self.env.pop(name, None)
         # Nor a run's caches, when the suite runs inside a sync or update.
         self.env.pop('DOTFILES_RUN_CACHES', None)
+        # Nor this computer's state: a script finds its own under the test's HOME.
+        self.env.pop('XDG_STATE_HOME', None)
         # No test reaches the real sudo; one that needs root to be available stubs it again.
         self.cli('sudo', 'exit 1')
         # Nor the real launchd: a GUI domain kept as one file per loaded label,
@@ -380,6 +393,17 @@ exit 0""")
         self.assertEqual(p.returncode, 0, p.stderr + log)
         self.assertIn('WARN: Left nordvpn for a terminal', log)
         self.assertIn('Homebrew update complete', log)
+
+    def test_only_the_owner_reads_the_update_log(self):
+        self.addCleanup(os.umask, os.umask(0o022))
+        log = self.path / 'logs/update.log'
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                if existing:
+                    log.chmod(0o644)
+                p, _, _ = self.update_brew_unattended('exit 0')
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(stat.S_IMODE(log.stat().st_mode), 0o600)
 
     def test_update_with_passwordless_sudo_lets_homebrew_use_it(self):
         self.cli('sudo', 'exit 0')
@@ -1168,8 +1192,11 @@ printf '#!/bin/sh\\n' > "$out" && chmod +x "$out"''')
         self.assertIn('git commit -S ', audit)
         self.assertIn('git verify-commit ', audit)
         self.assertIn('git merge --no-edit --gpg-sign', audit)
-        self.assertIn('git push origin HEAD:refs/heads/master', audit)
-        self.assertIn('gh api repos/example/dotfiles/commits/', audit)
+        # The commit that was checked, by name: HEAD may have moved since.
+        self.assertIn('git verify-commit fixture-new', audit)
+        self.assertIn('git push origin fixture-new:refs/heads/master', audit)
+        self.assertNotIn('git push origin HEAD', audit)
+        self.assertIn('gh api repos/example/dotfiles/commits/fixture-new', audit)
 
     def test_github_bad_email_is_reported_as_failure(self):
         p = self.mock_sync('github')
@@ -1201,6 +1228,10 @@ class SignedRepo(Fixture):
         self.signing = {'user.name': 'Fixture', 'user.email': 'fixture@example.com',
                         'user.signingkey': str(key), 'gpg.format': 'ssh', 'gpg.program': '/usr/bin/true',
                         'gpg.ssh.allowedSignersFile': str(signers), 'commit.gpgsign': 'true'}
+        # This machine installs what the fixture's key signed.
+        self.trusted = home / '.config/dotfiles/trusted-signers'
+        self.trusted.parent.mkdir(parents=True)
+        self.trusted.write_text(self.fingerprint(key) + '\n')
         self.repo = self.path / 'repo'
         subprocess.run(['git', 'init', '-q', '-b', 'master', str(self.repo)], check=True, env=self.env)
         self.configure_signing(self.repo)
@@ -1213,6 +1244,24 @@ class SignedRepo(Fixture):
     def configure_signing(self, repo):
         for name, value in self.signing.items():
             subprocess.run(['git', '-C', str(repo), 'config', name, value], check=True, env=self.env)
+
+    def fingerprint(self, key):
+        """The fingerprint of the SSH key pair at KEY, as Git names it."""
+        listed = subprocess.run(['ssh-keygen', '-lf', f'{key}.pub'], check=True, env=self.env,
+                                capture_output=True, text=True).stdout
+        return listed.split()[1]
+
+    def key(self, name):
+        """Another SSH key, NAME's, which this machine does not list until a test does."""
+        key = self.path / name
+        if not key.exists():
+            subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', name, '-f', str(key)],
+                           check=True, env=self.env)
+        return key
+
+    def stranger(self):
+        """An SSH key this machine does not trust."""
+        return self.key('stranger')
 
     def git(self, *args):
         return subprocess.run(['git', '-C', str(self.repo), *args], env=self.env, check=True,
@@ -1237,7 +1286,8 @@ class SyncGit(SignedRepo):
         (self.repo / 'new-file').write_text('dropped here by a tool\n')
         p = self.sync()
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertTrue(self.git('log', '-1', '--format=%s').startswith('auto: sync'))
+        self.assertRegex(self.git('log', '-1', '--format=%B'), r'\Aauto: sync \d{4}-\d{2}-\d{2} \d{2}:\d{2}\n+\Z',
+                         'the message names no machine')
         self.assertEqual(self.git('show', '--name-only', '--format=', 'HEAD').split(), ['tracked'])
         self.assertIn('?? new-file', self.git('status', '--porcelain'))
         self.assertIn('1 untracked file', p.stdout)
@@ -1315,7 +1365,7 @@ class SyncOverlays(SignedRepo):
         self.git('push', '-q', '-u', 'origin', 'master')
         self.origin = origin
         machine = Path(self.env['HOME']) / '.config/dotfiles/machine.toml'
-        machine.parent.mkdir(parents=True)
+        machine.parent.mkdir(parents=True, exist_ok=True)
         machine.write_text('overlays = ["repo", "missing"]\nprofiles = ["base"]\n')
         self.missing = self.path / 'missing'
         engine_calls = self.stub_engine()
@@ -1351,12 +1401,17 @@ class ReceivingRepo(SignedRepo):
         self.git('push', '-q', '-u', 'origin', 'master')
         self.other = self.path / 'other'
         subprocess.run(['git', 'clone', '-q', str(origin), str(self.other)], check=True, env=self.env)
+        self.configure_signing(self.other)
 
-    def upstream_commit(self, name):
-        """Another machine publishes NAME, a new file."""
+    def upstream_commit(self, name, signer='fixture'):
+        """Another machine publishes NAME, a new file, signed with the key this machine
+        trusts, with one it does not ('stranger'), or unsigned (None)."""
+        (self.other / name).parent.mkdir(parents=True, exist_ok=True)
         (self.other / name).write_text('upstream\n')
+        signing = {'fixture': [], 'stranger': ['-c', f'user.signingkey={self.stranger()}'],
+                   None: ['-c', 'commit.gpgsign=false']}[signer]
         for args in (['add', name],
-                     ['-c', 'user.name=Other', '-c', 'user.email=other@example.com', '-c', 'commit.gpgsign=false',
+                     ['-c', 'user.name=Other', '-c', 'user.email=other@example.com', *signing,
                       'commit', '-q', '-m', 'upstream ' + name],
                      ['push', '-q', 'origin', 'master']):
             subprocess.run(['git', '-C', str(self.other), *args], check=True, env=self.env)
@@ -1486,7 +1541,7 @@ class PrivateNames(SignedRepo):
         overlay.mkdir(parents=True)
         (overlay / 'denylist.txt').write_text('# private repositories\nsecret-repo\n\nclient-org  # a client\n')
         machine = Path(self.env['HOME']) / '.config/dotfiles/machine.toml'
-        machine.parent.mkdir(parents=True)
+        machine.parent.mkdir(parents=True, exist_ok=True)
         machine.write_text('overlays = ["personal"]\nprofiles = ["base"]\n')
         self.cli('dotfiles', f'[ "$1" = overlays ] && echo {overlay} && echo {self.path / "overlays/unlisted"}\nexit 0')
         self.env['DOTFILES_BIN'] = str(self.bin / 'dotfiles')
@@ -1515,6 +1570,175 @@ class PrivateNames(SignedRepo):
         self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn('name what an overlay keeps private', p.stdout)
         self.assertEqual(self.git('log', '-1', '--format=%s'), 'initial\n')
+
+
+class WholeSync(ReceivingRepo):
+    """`sync.sh sync` as the LaunchAgent starts it, in a dotfiles checkout of its
+    own with a stand-in engine, network and package managers."""
+
+    def setUp(self):
+        super().setUp()
+        (self.repo / 'logs').mkdir()
+        # Not enrolled with a cluster: nothing for the collector to do.
+        (self.repo / 'bin').mkdir()
+        (self.repo / 'bin/otel-agent').write_text('#!/bin/sh\nexit 0\n')
+        (self.repo / 'bin/otel-agent').chmod(0o755)
+        self.git('add', 'bin/otel-agent')
+        self.git('commit', '-q', '-m', 'collector')
+        self.git('push', '-q', 'origin', 'master')
+        subprocess.run(['git', '-C', str(self.other), 'pull', '-q'], check=True, env=self.env)
+        self.engine_calls = self.stub_engine()
+        machine = Path(self.env['HOME']) / '.config/dotfiles/machine.toml'
+        machine.parent.mkdir(parents=True, exist_ok=True)
+        machine.write_text('profiles = ["base"]\n')
+        self.env['DOTFILES_DIR'] = str(self.repo)
+        for tool in ('gitleaks', 'curl', 'brew', 'mise'):
+            self.cli(tool, 'exit 0')
+        self.apply = f'apply --repo {self.repo.resolve()}'
+
+    def run_sync(self, **env):
+        return subprocess.run(['/bin/bash', str(ROOT / 'sync.sh'), 'sync'], cwd=self.path, env=dict(self.env, **env),
+                              capture_output=True, text=True, timeout=120, start_new_session=True)
+
+
+class SyncDefaultBranch(WholeSync):
+    """A checkout apply reads syncs only on its remote's default branch."""
+
+    def on_a_pushed_branch(self):
+        self.git('switch', '-q', '-c', 'feature')
+        self.git('push', '-q', '-u', 'origin', 'feature')
+
+    def remote_branches(self):
+        return self.git('ls-remote', '--heads', 'origin')
+
+    def test_the_default_branch_syncs_and_applies(self):
+        upstream = self.upstream_commit('incoming')
+        self.edit('tracked')
+        p = self.run_sync()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.git('rev-parse', 'HEAD^2'), upstream)
+        self.assertEqual(self.origin_head(), self.git('rev-parse', 'HEAD'))
+        self.assertIn(self.apply, self.engine_calls())
+
+    def test_another_branch_is_left_alone_and_nothing_is_applied(self):
+        self.on_a_pushed_branch()
+        self.upstream_commit('incoming')
+        self.edit('tracked')
+        head, remote, edits = self.git('rev-parse', 'HEAD'), self.remote_branches(), self.git('diff')
+        p = self.run_sync()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('repo is on branch feature, and sync follows only master', p.stdout)
+        self.assertIn(f'git -C {self.repo.resolve()} switch master', p.stdout)
+        self.assertEqual(self.git('symbolic-ref', '--short', 'HEAD'), 'feature\n')
+        self.assertEqual((self.git('rev-parse', 'HEAD'), self.remote_branches(), self.git('diff')),
+                         (head, remote, edits), 'the branch, the remote and the edits are as they were')
+        self.assertNotIn(self.apply, self.engine_calls(), 'nothing is applied')
+        self.assertIn("Not applying this machine's features: repo is not on its default branch", p.stdout)
+
+    def test_a_detached_head_is_left_alone(self):
+        self.git('switch', '-q', '--detach')
+        p = self.run_sync()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('repo is on no branch (a detached HEAD), and sync follows only master', p.stdout)
+        self.assertNotIn(self.apply, self.engine_calls())
+
+    def test_an_overlay_on_another_branch_stops_the_apply_too(self):
+        overlay = self.path / 'overlays/personal'
+        subprocess.run(['git', 'clone', '-q', str(self.path / 'origin.git'), str(overlay)], check=True, env=self.env)
+        self.configure_signing(overlay)
+        subprocess.run(['git', '-C', str(overlay), 'switch', '-q', '-c', 'feature'], check=True, env=self.env)
+        self.cli('dotfiles', f'printf "%s\\n" "$*" >> {self.path / "engine-audit"}\n'
+                             f'[ "$1" = overlays ] && echo {overlay}\nexit 0')
+        p = self.run_sync()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('personal is on branch feature, and sync follows only master', p.stdout)
+        self.assertNotIn(self.apply, self.engine_calls())
+
+    def test_other_repositories_sync_the_branch_they_are_on(self):
+        self.env['DOTFILES_DIR'] = str(self.path)
+        self.on_a_pushed_branch()
+        self.edit('tracked')
+        p = self.bash('sync_git_repo "$1" true', str(self.repo))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn(self.git('rev-parse', 'HEAD').strip() + '\trefs/heads/feature', self.remote_branches())
+
+
+class SyncPublishedRange(ReceivingRepo):
+    """sync_dotfiles checks the commits it is about to push, and pushes those."""
+
+    def setUp(self):
+        super().setUp()
+        overlay = self.path / 'overlays/personal'
+        overlay.mkdir(parents=True)
+        (overlay / 'denylist.txt').write_text('secret-repo\n')
+        machine = Path(self.env['HOME']) / '.config/dotfiles/machine.toml'
+        machine.parent.mkdir(parents=True, exist_ok=True)
+        machine.write_text('overlays = ["personal"]\nprofiles = ["base"]\n')
+        self.cli('dotfiles', f'[ "$1" = overlays ] && echo {overlay}\nexit 0')
+        (self.repo / 'logs').mkdir()
+        self.scans = self.path / 'scans'
+        self.env.update(DOTFILES_BIN=str(self.bin / 'dotfiles'), DOTFILES_DIR=str(self.repo),
+                        FIXTURE_SCANS=str(self.scans), FIXTURE_REPO=str(self.repo), FIXTURE_OTHER=str(self.other))
+        # The secret scan passes, records the range it was given, and runs
+        # FIXTURE_DURING_SCAN on its first call: what happens while a run checks.
+        self.cli('gitleaks', '\n'.join([
+            'for arg in "$@"; do case $arg in --log-opts=*) range=${arg#--log-opts=} ;; esac; done',
+            '[ -n "${range:-}" ] || exit 0',
+            'first=true; [ ! -e "$FIXTURE_SCANS" ] || first=false',
+            'printf "%s\\n" "$range" >> "$FIXTURE_SCANS"',
+            'if $first && [ -n "${FIXTURE_DURING_SCAN:-}" ]; then eval "$FIXTURE_DURING_SCAN" >/dev/null 2>&1 || exit 3; fi']))
+
+    def sync(self):
+        # No waiting between a refused push and its retry.
+        return self.bash('sleep() { :; }; sync_dotfiles')
+
+    def commit(self, text, message):
+        (self.repo / 'tracked').write_text(text)
+        self.git('commit', '-q', '-am', message)
+        return self.git('rev-parse', 'HEAD')
+
+    def test_a_name_in_a_commit_a_later_one_removes_is_not_published(self):
+        published = self.origin_head()
+        named = self.commit('moved to secret-repo\n', 'note where it moved').strip()
+        self.commit('moved\n', 'drop the note')
+        p = self.sync()
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('Outgoing commits name what an overlay keeps private', p.stdout)
+        self.assertIn(f'{named}:tracked:1:moved to secret-repo', p.stdout)
+        self.assertEqual(self.origin_head(), published, 'nothing was pushed')
+
+    def test_a_name_in_a_commit_message_is_not_published(self):
+        published = self.origin_head()
+        named = self.commit('moved\n', 'tidy\n\nIt lives in Secret-Repo now.').strip()
+        p = self.sync()
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn(f'{named}:message:3:It lives in Secret-Repo now.', p.stdout)
+        self.assertEqual(self.origin_head(), published, 'nothing was pushed')
+
+    def test_the_remote_receives_the_commit_that_was_checked(self):
+        published = self.origin_head().strip()
+        checked = self.commit('two\n', 'an edit')
+        self.env['FIXTURE_DURING_SCAN'] = 'git -C "$FIXTURE_REPO" commit -q --allow-empty -m "made during the scan"'
+        p = self.sync()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.scans.read_text(), f'{published}..{checked}')
+        self.assertEqual(self.git('log', '-1', '--format=%s'), 'made during the scan\n')
+        self.assertEqual(self.origin_head(), checked, 'the commit made during the scan waits for a run that checks it')
+
+    def test_a_retried_push_checks_what_it_fetched(self):
+        published = self.origin_head().strip()
+        first = self.commit('two\n', 'an edit').strip()
+        self.env['FIXTURE_DURING_SCAN'] = (
+            'cd "$FIXTURE_OTHER" && echo upstream > arrived && git add arrived && '
+            'git commit -q -m "arrived during the scan" && git push -q origin master')
+        p = self.sync()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        arrived = subprocess.run(['git', '-C', str(self.other), 'rev-parse', 'HEAD'], env=self.env, check=True,
+                                 capture_output=True, text=True).stdout.strip()
+        merged = self.git('rev-parse', 'HEAD')
+        self.assertEqual(self.scans.read_text().split(), [f'{published}..{first}', f'{arrived}..{merged.strip()}'])
+        self.assertEqual(self.git('rev-list', '--parents', '-1', 'HEAD').split()[1:], [first, arrived])
+        self.assertEqual(self.origin_head(), merged)
 
 
 MISE_PIN = 'features/tool.mise/home/.config/mise/conf.d/dotfiles.toml'
@@ -1683,7 +1907,7 @@ class SyncFeaturesLayout(SignedRepo):
         self.upstream = self.git('rev-parse', 'origin/master').strip()
 
     def write_machine(self):
-        self.machine.parent.mkdir(parents=True)
+        self.machine.parent.mkdir(parents=True, exist_ok=True)
         self.machine.write_text('profiles = ["base"]\n')
 
     def run_sync(self):
@@ -1765,6 +1989,527 @@ func main() {
 """
 
 
+class SyncTrustedSigners(WholeSync):
+    """A checkout apply reads takes only what a key this machine trusts signed, on the path
+    that publishes and on the one that only receives, and nothing reads a commit before
+    that is known: no engine is built from it and no manifest is planned with it."""
+
+    PATHS = (('publishing', {}), ('receiving', {'DOTFILES_SYNC_PUBLISH': 'false'}))
+
+    def setUp(self):
+        super().setUp()
+        # Go, building the engine a commit brings: the stand-in one.
+        self.builds = self.path / 'go-audit'
+        self.cli('go', f'printf "%s\\n" "$*" >> {self.builds}\n'
+                       'while [ $# -gt 0 ]; do [ "$1" != -o ] || cp "$DOTFILES_BIN" "$2"; shift; done')
+
+    def planned(self):
+        return [call for call in self.engine_calls() if call.startswith('check ')]
+
+    def refused(self, why, signer='fixture', upstream=None):
+        """A commit that brings an engine, UPSTREAM or a new one SIGNER signed, is left
+        where it is, unread, and the machine keeps converging on what it has."""
+        before = self.git('rev-parse', 'HEAD')
+        upstream = upstream or self.upstream_commit('features/pkg/feature.toml', signer)
+        for path, env in self.PATHS:
+            with self.subTest(path):
+                p = self.run_sync(**env)
+                self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                self.assertIn(f'ERROR: repo stays at its current commit: origin/master ({upstream[:12]}) {why}; '
+                              'skipping merge and push\n', p.stdout)
+                self.assertEqual(self.git('rev-parse', 'HEAD'), before)
+                self.assertEqual(self.git('status', '--porcelain', '--untracked-files=no'), '')
+                self.assertFalse(self.builds.exists(), 'no engine was built from it')
+                self.assertEqual(self.planned(), [], 'no manifest was planned with it')
+                self.assertIn(self.apply, self.engine_calls())
+
+    def test_a_commit_a_trusted_key_signed_is_planned_and_merged(self):
+        for number, (path, env) in enumerate(self.PATHS, 1):
+            with self.subTest(path):
+                upstream = self.upstream_commit(f'features/pkg{number}/feature.toml')
+                p = self.run_sync(**env)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertEqual(self.git('rev-parse', 'HEAD'), upstream)
+                self.assertEqual(len(self.builds.read_text().splitlines()), number, 'its engine was built')
+                self.assertEqual(len(self.planned()), number, 'and planned this machine')
+
+    def test_an_unsigned_commit_is_refused_before_anything_reads_it(self):
+        self.refused('is not signed', signer=None)
+
+    def test_a_commit_signed_with_a_key_this_machine_does_not_list_is_refused(self):
+        stranger = self.fingerprint(self.stranger())
+        self.refused(f'is signed with {stranger}, a key {self.trusted} does not list', signer='stranger')
+
+    def test_a_machine_without_the_list_installs_nothing_new(self):
+        self.trusted.unlink()
+        self.refused(f'cannot be trusted: this machine has no {self.trusted}, the list of the keys whose commits it installs')
+
+    def test_a_list_that_names_no_key_trusts_none(self):
+        self.trusted.write_text('# nobody yet\n\n')
+        self.refused(f'cannot be trusted: {self.trusted} lists no key')
+
+    def test_a_list_with_a_line_that_is_no_fingerprint_trusts_none(self):
+        """Read past the slip, the list would trust fewer keys than it says, and never say so."""
+        self.trusted.write_text(self.trusted.read_text() + '0123456789ABCDEF\n')
+        self.refused(f"cannot be trusted: {self.trusted} line 2 holds '0123456789ABCDEF', which is not a key's "
+                     "fingerprint: 40 hex digits, or an SSH key's SHA256:... (gpg --fingerprint, ssh-keygen -lf)")
+
+    def test_the_list_cannot_be_a_file_a_commit_could_change(self):
+        """Linked into the checkout, the list would be whatever the next commit says."""
+        tracked = self.repo / 'tracked'
+        tracked.write_text(self.trusted.read_text())
+        self.git('commit', '-q', '-am', 'a list in the checkout')
+        self.git('push', '-q', 'origin', 'master')
+        subprocess.run(['git', '-C', str(self.other), 'pull', '-q'], check=True, env=self.env)
+        self.trusted.unlink()
+        self.trusted.symlink_to(tracked)
+        self.refused(f"cannot be trusted: {self.trusted} is a link, and the list of trusted keys has to be a file of this machine's own")
+
+    def merged_on_the_host(self, name, slip_in=False):
+        """Another machine's signed branch NAME, merged into master on the host, which signs
+        the merge; with SLIP_IN, the merge also changes a file of its own."""
+        host = self.key('host')
+        self.trusted.write_text(f'{self.fingerprint(self.path / "signing")}\n{self.fingerprint(host)} merges\n')
+        git = lambda *args: subprocess.run(['git', '-C', str(self.other), *args], check=True, env=self.env,
+                                           capture_output=True, text=True).stdout
+        git('checkout', '-q', '-b', name)
+        (self.other / 'features' / name).mkdir(parents=True)
+        (self.other / 'features' / name / 'feature.toml').write_text('upstream\n')
+        git('add', 'features')
+        git('commit', '-q', '-m', name)
+        git('checkout', '-q', 'master')
+        git('-c', f'user.signingkey={host}', 'merge', '-q', '-S', '--no-ff', '-m', f'Merge pull request from {name}', name)
+        if slip_in:
+            (self.other / 'tracked').write_text('by whoever holds the account\n')
+            git('-c', f'user.signingkey={host}', 'commit', '-q', '-a', '--amend', '--no-edit')
+        git('push', '-q', 'origin', 'master')
+        return git('rev-parse', 'HEAD')
+
+    def test_a_pull_request_merged_on_the_host_is_planned_and_merged(self):
+        upstream = self.merged_on_the_host('pkg')
+        p = self.run_sync()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), upstream)
+        self.assertEqual(len(self.planned()), 1)
+
+    def test_a_merge_on_the_host_that_holds_changes_of_its_own_is_refused(self):
+        upstream = self.merged_on_the_host('pkg', slip_in=True)
+        self.refused(f'is a merge signed with a key {self.trusted} trusts for merges only, '
+                     'and is not the plain merge of the two commits it joins', upstream=upstream)
+
+    def test_nothing_is_published_past_a_commit_that_is_refused(self):
+        before = self.git('rev-parse', 'HEAD')
+        upstream = self.upstream_commit('incoming', signer=None)
+        self.edit('tracked')
+        p = self.run_sync()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual(self.git('rev-parse', 'HEAD~1'), before, 'the edit was committed here, on what the checkout had')
+        self.assertEqual(self.git('show', '--name-only', '--format=', 'HEAD'), 'tracked\n')
+        self.assertEqual(self.origin_head(), upstream, 'and waits: nothing was pushed')
+
+    def test_a_machine_with_nothing_to_receive_needs_no_list(self):
+        """The list decides what comes in; a machine that is up to date still publishes its own edits."""
+        self.trusted.unlink()
+        self.edit('tracked')
+        p = self.run_sync()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.origin_head(), self.git('rev-parse', 'HEAD'))
+
+    def test_a_repository_nothing_runs_is_not_checked(self):
+        """An auxiliary repository holds no code sync runs: it syncs whoever signed, or nobody."""
+        upstream = self.upstream_commit('incoming', signer=None)
+        self.env['DOTFILES_DIR'] = str(self.path)
+        p = self.bash('sync_git_repo "$1" true', str(self.repo))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), upstream)
+
+
+class TrustedSignersList(Fixture):
+    """lib_sh/trusted-signers.sh reading the list."""
+
+    SSH = 'SHA256:AbCdEf0123+/xyzAbCdEf0123+/xyzAbCdEf0123+/x'
+    VERSION_5 = '0123456789abcdef' * 4
+
+    def listed(self, text):
+        listed = self.path / 'trusted-signers'
+        listed.write_text(text)
+        return self.bash('trusted_signers "$1"', str(listed), source='lib_sh/trusted-signers.sh')
+
+    def test_reads_one_fingerprint_a_line_however_it_was_typed(self):
+        p = self.listed('# the laptop\n'
+                        'abcd ef01 2345 6789 abcd  ef01 2345 6789 abcd ef01\n'
+                        '\n'
+                        '  0123456789ABCDEF0123456789ABCDEF01234567  # the desktop\n'
+                        '9684 79a1 aff9 27e3 7d1a  566b b569 0eee bb95 2194   merges  # the host, for pull requests\n'
+                        f'{self.SSH} merges\n'
+                        f'{self.VERSION_5}\n'
+                        f'{self.SSH[:-1]}y')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(p.stdout.splitlines(), ['all ABCDEF0123456789ABCDEF0123456789ABCDEF01',
+                                                 'all 0123456789ABCDEF0123456789ABCDEF01234567',
+                                                 'merges 968479A1AFF927E37D1A566BB5690EEEBB952194',
+                                                 f'merges {self.SSH}', f'all {self.VERSION_5.upper()}',
+                                                 f'all {self.SSH[:-1]}y'])
+
+    def test_names_the_line_that_is_not_a_fingerprint(self):
+        for entry, shown in (('B5690EEEBB952194', 'B5690EEEBB952194'), ('0x968479A1AFF927E37D1A566BB5690EEEBB952194',) * 2,
+                             ('968479A1AFF927E37D1A566BB5690EEEBB95219', ) * 2, ('SHA256:short', ) * 2,
+                             ('someone@example.com', ) * 2, ('merges', ) * 2,
+                             ('9684 79a1 aff9 27e3 7d1a  566b b569 0eee bb95 2194 merge',
+                              '968479a1aff927e37d1a566bb5690eeebb952194merge')):
+            with self.subTest(entry):
+                p = self.listed(f'0123456789ABCDEF0123456789ABCDEF01234567\n# a comment\n{entry}\n')
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                self.assertEqual(p.stdout, f"line 3 holds '{shown}', which is not a key's fingerprint: 40 hex digits, "
+                                           "or an SSH key's SHA256:... (gpg --fingerprint, ssh-keygen -lf)\n")
+
+class TrustedMerges(SignedRepo):
+    """A key trusted for merges only, as the one a Git host signs with when a pull request is
+    merged there: it vouches for a merge that adds nothing to the two commits it joins."""
+
+    def setUp(self):
+        super().setUp()
+        self.host = self.key('host')
+        self.trusted.write_text(f'{self.fingerprint(self.path / "signing")}\n{self.fingerprint(self.host)} merges\n')
+        # What every machine follows; this checkout stays where it is.
+        self.git('branch', 'upstream')
+
+    def signed_by(self, signer):
+        if signer == 'fixture':
+            return []
+        if signer is None:
+            return ['-c', 'commit.gpgsign=false']
+        return ['-c', f'user.signingkey={self.key(signer)}']
+
+    def change(self, branch, name, signer='fixture', start='master'):
+        """A commit on BRANCH, which starts at START, that adds the file NAME."""
+        if self.git('branch', '--list', branch):
+            self.git('checkout', '-q', branch)
+        else:
+            self.git('checkout', '-q', '-b', branch, start)
+        (self.repo / name).write_text(name + '\n')
+        self.git('add', name)
+        self.git(*self.signed_by(signer), 'commit', '-q', '-m', name)
+        return self.git('rev-parse', 'HEAD').strip()
+
+    def host_merge(self, branch, into='upstream'):
+        """The host merges BRANCH into INTO, as it merges a pull request, and signs the merge."""
+        self.git('checkout', '-q', into)
+        self.git('-c', f'user.signingkey={self.host}', 'merge', '-q', '-S', '--no-ff', '-m', f'Merge pull request from {branch}',
+                 branch)
+        return self.git('rev-parse', 'HEAD').strip()
+
+    def judge(self, rev):
+        self.git('checkout', '-q', 'master')
+        return self.bash('commit_trusted "$1" "$2" "$3"', str(self.repo), rev, str(self.trusted),
+                         source='lib_sh/trusted-signers.sh')
+
+    def verdict(self, rev):
+        p = self.judge(rev)
+        return p.returncode, p.stdout + p.stderr
+
+    MERGES_ONLY = 'a key {} trusts for merges only'
+
+    def test_a_merge_of_a_publishers_commits_is_trusted(self):
+        self.change('feature', 'feature')
+        self.assertEqual(self.verdict(self.host_merge('feature')), (0, ''))
+
+    def test_merges_are_followed_back_to_what_the_checkout_has(self):
+        self.change('first', 'first')
+        self.host_merge('first')
+        self.change('second', 'second')
+        # The host brings the pull request up to date, then merges it.
+        self.host_merge('upstream', into='second')
+        self.assertEqual(self.verdict(self.host_merge('second')), (0, ''))
+
+    def test_a_merge_that_holds_changes_of_its_own_is_refused(self):
+        self.change('feature', 'feature')
+        self.host_merge('feature')
+        (self.repo / 'slipped-in').write_text('by whoever holds the account\n')
+        self.git('add', 'slipped-in')
+        self.git('-c', f'user.signingkey={self.host}', 'commit', '-q', '--amend', '--no-edit')
+        evil = self.git('rev-parse', 'HEAD').strip()
+        self.assertEqual(self.verdict(evil), (1, f'is a merge signed with {self.MERGES_ONLY.format(self.trusted)}, '
+                                                 'and is not the plain merge of the two commits it joins\n'))
+
+    def test_a_commit_the_host_made_itself_is_refused(self):
+        """An edit made on the host, or a pull request it squashed: content only the host signed."""
+        edit = self.change('upstream', 'edited-there', signer='host')
+        self.assertEqual(self.verdict(edit), (1, f'is signed with {self.MERGES_ONLY.format(self.trusted)}, '
+                                                 'and is not a merge of two commits\n'))
+
+    def test_a_merge_vouches_for_nothing_it_joins(self):
+        stranger = self.fingerprint(self.stranger())
+        for signer, why in ((None, 'is not signed'),
+                            ('stranger', f'is signed with {stranger}, a key {self.trusted} does not list')):
+            with self.subTest(signer=signer):
+                joined = self.change(f'by-{signer}', f'by-{signer}', signer=signer)
+                merge = self.host_merge(f'by-{signer}')
+                self.assertEqual(self.verdict(merge), (1, f'brings {joined[:12]}, which {why}\n'))
+                self.git('branch', '-f', 'upstream', 'master')
+
+    def test_a_signature_git_has_no_way_to_check_is_not_called_missing(self):
+        signed = self.change('upstream', 'signed')
+        self.git('config', '--unset', 'gpg.ssh.allowedSignersFile')
+        p = self.judge(signed)
+        # Git writes its own account of the missing setting to stderr.
+        self.assertEqual((p.returncode, p.stdout),
+                         (1, 'has a signature Git could not check: an SSH signature needs '
+                             "gpg.ssh.allowedSignersFile in Git's configuration\n"))
+
+    def test_a_publishers_commit_vouches_for_everything_behind_it(self):
+        """How a publisher accepts what the host did: a signed commit on top of it."""
+        self.change('upstream', 'edited-there', signer='host')
+        accepted = self.change('upstream', 'accepted')
+        self.assertEqual(self.verdict(accepted), (0, ''))
+
+    def test_a_host_key_listed_alone_is_trusted_like_a_publishers(self):
+        self.trusted.write_text(self.trusted.read_text().replace(' merges', ''))
+        edit = self.change('upstream', 'edited-there', signer='host')
+        self.assertEqual(self.verdict(edit), (0, ''))
+
+
+@unittest.skipUnless(shutil.which('gpg'), 'GnuPG required')
+class TrustedOpenPGPSigners(Fixture):
+    """commit_trusted on OpenPGP signatures, made by throwaway keys in a keyring of their own."""
+
+    def setUp(self):
+        super().setUp()
+        # Short: gpg-agent's socket path has to fit in a sockaddr.
+        self.gnupg = Path(tempfile.mkdtemp(prefix='gpg-', dir='/tmp'))
+        self.gnupg.chmod(0o700)
+        self.addCleanup(shutil.rmtree, self.gnupg, ignore_errors=True)
+        self.addCleanup(self.gpgconf, '--kill', 'all')
+        self.env.update(GNUPGHOME=str(self.gnupg), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+        self.repo = self.path / 'repo'
+        subprocess.run(['git', 'init', '-q', '-b', 'master', str(self.repo)], check=True, env=self.env)
+        self.listed = self.path / 'trusted-signers'
+        self.commit('installed')
+
+    def gpgconf(self, *args):
+        subprocess.run(['gpgconf', '--homedir', str(self.gnupg), *args], env=self.env, capture_output=True)
+
+    def gpg(self, *args):
+        return subprocess.run(['gpg', '--batch', '--quiet', '--pinentry-mode', 'loopback', '--passphrase', '', *args],
+                              env=self.env, check=True, capture_output=True, text=True).stdout
+
+    def key(self, name):
+        """A new key for NAME: its primary key's fingerprint and its signing subkey's."""
+        self.gpg('--quick-generate-key', f'{name} <{name}@example.com>', 'ed25519', 'cert', 'never')
+        listed = self.gpg('--list-keys', '--with-colons', f'{name}@example.com')
+        primary = [line.split(':')[9] for line in listed.splitlines() if line.startswith('fpr:')][0]
+        self.gpg('--quick-add-key', primary, 'ed25519', 'sign', 'never')
+        listed = self.gpg('--list-keys', '--with-colons', f'{name}@example.com')
+        subkey = [line.split(':')[9] for line in listed.splitlines() if line.startswith('fpr:')][1]
+        return primary, subkey
+
+    def commit(self, name, signer=None):
+        """A commit by NAME, signed with the key SIGNER when given, and its id."""
+        signing = ['-c', f'user.signingkey={signer}', 'commit', '-S'] if signer else ['commit']
+        subprocess.run(['git', '-C', str(self.repo), '-c', f'user.name={name}', '-c', f'user.email={name}@example.com',
+                        *signing, '-q', '--allow-empty', '-m', name], check=True, env=self.env)
+        return subprocess.run(['git', '-C', str(self.repo), 'rev-parse', 'HEAD'], check=True, env=self.env,
+                              capture_output=True, text=True).stdout.strip()
+
+    def incoming(self, name, signer=None):
+        """A commit by NAME that the checkout does not have yet."""
+        commit = self.commit(name, signer)
+        subprocess.run(['git', '-C', str(self.repo), 'reset', '-q', '--soft', 'HEAD~1'], check=True, env=self.env)
+        return commit
+
+    def trusted(self, commit, keyring=None):
+        """commit_trusted's verdict on COMMIT, with the fixture's keyring or KEYRING."""
+        self.env['GNUPGHOME'] = str(keyring or self.gnupg)
+        return self.bash('commit_trusted "$1" "$2" "$3"', str(self.repo), commit, str(self.listed),
+                         source='lib_sh/trusted-signers.sh')
+
+    def test_a_signature_counts_when_the_list_names_its_key(self):
+        primary, subkey = self.key('laptop')
+        other, _ = self.key('desktop')
+        signed = self.incoming('laptop', primary)
+        spaced = ' '.join(primary[i:i + 4] for i in range(0, 40, 4)).lower()
+        empty = Path(tempfile.mkdtemp(prefix='gpg-', dir='/tmp'))
+        self.addCleanup(shutil.rmtree, empty, ignore_errors=True)
+        empty.chmod(0o700)
+        cases = (
+            ('its primary key', primary + '\n', None, None),
+            ('its signing subkey', subkey + '\n', None, None),
+            ('as gpg prints a fingerprint', spaced + '\n', None, None),
+            ('another key', other + '\n', None, f'is signed with {primary}, a key {self.listed} does not list\n'),
+            ('a key this keyring lacks', primary + '\n', empty,
+             f'is signed with {subkey[-16:]}, and this machine cannot check that signature: '
+             'the key is not in its keyring (gpg --import)\n'),
+        )
+        for name, listed, keyring, refusal in cases:
+            with self.subTest(name):
+                self.listed.write_text(listed)
+                p = self.trusted(signed, keyring)
+                self.assertEqual((p.returncode, p.stdout), (1, refusal) if refusal else (0, ''), p.stderr)
+
+    def test_an_unsigned_commit_is_never_trusted(self):
+        primary, _ = self.key('laptop')
+        self.listed.write_text(primary + '\n')
+        p = self.trusted(self.incoming('nobody'))
+        self.assertEqual((p.returncode, p.stdout), (1, 'is not signed\n'), p.stderr)
+
+
+class SyncOutcome(WholeSync):
+    """What a full sync leaves for a new terminal and the host's metrics: when
+    it last completed, and when it last failed, with the errors."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = Path(self.env['HOME'])
+        self.state = self.home / '.local/state/dotfiles'
+        self.agents = self.home / 'Library/LaunchAgents'
+        self.agents.mkdir(parents=True)
+
+    def record(self, name):
+        file = self.state / name
+        return file.read_text().splitlines() if file.exists() else None
+
+    def apply_exits(self, status):
+        self.cli('dotfiles', f'case "$1" in apply) exit {status} ;; esac')
+
+    def unreachable_origin(self):
+        self.git('remote', 'set-url', 'origin', str(self.path / 'moved.git'))
+
+    def agent(self, label, log, applied):
+        """An installed LaunchAgent logging to LOG; APPLIED records it as dotfiles apply's."""
+        plist = (f'<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>'
+                 f'<key>Label</key><string>{label}</string>'
+                 f'<key>StandardOutPath</key><string>{log}</string>'
+                 f'<key>StandardErrorPath</key><string>{log}</string></dict></plist>\n')
+        installed = self.agents / f'{label}.plist'
+        installed.write_text(plist)
+        if applied:
+            applied_json = self.state / 'applied.json'
+            state = json.loads(applied_json.read_text()) if applied_json.exists() else {'version': 1}
+            state.setdefault('agents', {})[label] = {'path': str(installed), 'sha256': '', 'loaded': ''}
+            self.state.mkdir(parents=True, exist_ok=True)
+            applied_json.write_text(json.dumps(state))
+
+    def notice(self):
+        """What a new terminal says."""
+        return subprocess.run(['/bin/zsh', '-fc', f'source {ROOT}/features/dotfiles.sync/zshrc.zsh'],
+                              env=dict(self.env, DOTFILES_DIR=str(self.repo)), capture_output=True, text=True,
+                              timeout=20).stderr
+
+    def test_a_run_that_completes_records_when(self):
+        before = int(time.time())
+        p = self.run_sync()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        completed = self.record('sync-completed')
+        self.assertEqual(len(completed), 1)
+        self.assertGreaterEqual(int(completed[0]), before)
+        self.assertIsNone(self.record('sync-failed'))
+        self.assertEqual(self.notice(), '')
+
+    def test_what_apply_leaves_for_the_owner_does_not_fail_the_run(self):
+        self.apply_exits(1)
+        p = self.run_sync()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('WARN: dotfiles apply left problems only you can resolve', p.stdout)
+        self.assertIn('Sync complete', p.stdout)
+        self.assertIsNotNone(self.record('sync-completed'))
+        self.assertIsNone(self.record('sync-failed'))
+
+    def test_an_apply_that_fails_fails_the_run(self):
+        self.apply_exits(70)
+        p = self.run_sync()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        failed = self.record('sync-failed')
+        self.assertEqual(failed[1:], ['dotfiles apply failed (exit 70)', 'Sync completed with failures'])
+        self.assertIsNone(self.record('sync-completed'))
+
+    def test_a_fetch_that_fails_is_recorded_until_a_run_completes(self):
+        origin = self.git('remote', 'get-url', 'origin').strip()
+        self.unreachable_origin()
+        p = self.run_sync()
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        failed = self.record('sync-failed')
+        self.assertRegex(failed[0], r'^\d+$')
+        self.assertGreaterEqual(len(failed), 2, 'the time, then what failed')
+        self.assertTrue(all(line and not line.startswith('[') for line in failed[1:]), failed)
+        self.assertIn(failed[1], p.stdout)
+        self.assertIsNone(self.record('sync-completed'))
+        notice = self.notice()
+        self.assertIn(f'its first error: {failed[1]}', notice)
+        self.assertIn(f'see the rest in: {self.repo}/logs/sync.log', notice)
+
+        # The next run completes: the failure stays on record, and is no longer the news.
+        self.git('remote', 'set-url', 'origin', origin)
+        (self.state / 'sync-failed').write_text('\n'.join([str(int(failed[0]) - 60), *failed[1:]]) + '\n')
+        p = self.run_sync()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertGreater(int(self.record('sync-completed')[0]), int(self.record('sync-failed')[0]))
+        self.assertEqual(self.notice(), '')
+
+    def test_a_run_without_a_network_is_neither(self):
+        self.cli('curl', 'exit 7')
+        self.agent('com.example.ours', self.path / 'ours.log', applied=True)
+        (self.path / 'ours.log').write_text('line\n' * 400)
+        p = self.run_sync(SYNC_AGENT_LOG_MAX_BYTES='1000')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('No network connectivity', p.stdout)
+        self.assertIsNone(self.record('sync-completed'))
+        self.assertIsNone(self.record('sync-failed'))
+        self.assertEqual(self.engine_calls(), [])
+        self.assertLessEqual((self.path / 'ours.log').stat().st_size, 500, 'the logs are capped all the same')
+
+    def test_caps_the_logs_of_the_agents_apply_installed_in_place_from_a_line_boundary(self):
+        ours, theirs = self.path / 'ours.log', self.path / 'theirs.log'
+        lines = ''.join(f'line {n:04d}\n' for n in range(400))
+        for log in (ours, theirs):
+            log.write_text(lines)
+        self.agent('com.example.ours', ours, applied=True)
+        self.agent('com.example.theirs', theirs, applied=False)
+        inode = ours.stat().st_ino
+        p = self.run_sync(SYNC_AGENT_LOG_MAX_BYTES='1000')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        capped = ours.read_text()
+        self.assertEqual(ours.stat().st_ino, inode, 'launchd would go on writing to a moved file')
+        self.assertLessEqual(len(capped), 500)
+        self.assertTrue(capped.startswith('line ') and capped.endswith('line 0399\n'), capped[:20])
+        self.assertEqual(theirs.read_text(), lines)
+        self.assertIn(f'INFO: capped {ours} (3 KiB to 0 KiB)', p.stdout)
+
+    def test_an_apply_state_that_cannot_be_read_fails_the_run(self):
+        """Without the installed agents no log is capped, which nothing else would report."""
+        log = self.path / 'ours.log'
+        log.write_text('line\n' * 400)
+        self.agent('com.example.ours', log, applied=True)
+        (self.state / 'applied.json').write_text('{"agents": ')
+        p = self.run_sync(SYNC_AGENT_LOG_MAX_BYTES='1000')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn(f'ERROR: Cannot read the installed LaunchAgents from {self.state}/applied.json', p.stdout)
+        self.assertEqual(log.stat().st_size, 2000)
+        self.assertIn('Sync complete', p.stdout, 'the rest of the run goes on')
+        self.assertIn(f'Cannot read the installed LaunchAgents from {self.state}/applied.json', self.record('sync-failed')[1])
+
+    def test_the_log_size_must_be_whole_bytes(self):
+        for value in ('0', '-1', '1.5', '1m', ' '):
+            with self.subTest(value=value):
+                p = self.run_sync(SYNC_AGENT_LOG_MAX_BYTES=value)
+                self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                self.assertIn('SYNC_AGENT_LOG_MAX_BYTES must be a whole number of bytes, at least 1', p.stdout)
+                self.assertEqual(self.engine_calls(), [])
+
+    def test_a_failed_run_keeps_a_bounded_record_of_its_errors(self):
+        log = self.repo / 'logs/sync.log'
+        earlier = '[2026-01-01 00:00:00] ERROR: from the run before\n'
+        ours = ''.join(f'[2026-01-01 04:00:{n:02d}] ERROR: failure {n} ' + 'x' * 600 + '\n'
+                       f'[2026-01-01 04:00:{n:02d}] INFO: not an error\n' for n in range(30))
+        log.write_text(earlier + ours)
+        p = self.bash('record_run 1 "$1"', str(len(earlier)))
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        failed = self.record('sync-failed')
+        self.assertEqual(len(failed), 21, 'the time and the first 20 errors')
+        self.assertEqual([line.split(' x')[0] for line in failed[1:]], [f'failure {n}' for n in range(20)])
+        self.assertTrue(all(len(line) == 500 for line in failed[1:]))
+        self.assertEqual(sorted(file.name for file in self.state.iterdir()), ['sync-failed'], 'no draft is left')
+
+
 class Checkouts(SignedRepo):
     """Repositories with an origin that another machine publishes to."""
 
@@ -1818,7 +2563,7 @@ class SyncCheckouts(Checkouts):
         self.env.update(DOTFILES_DIR=str(self.repo), DOTFILES_BIN=str(self.engine), GOCACHE=gocache,
                         DOTFILES_TEST_OVERLAYS=' '.join(map(str, self.overlays)))
         machine = Path(self.env['HOME']) / '.config/dotfiles/machine.toml'
-        machine.parent.mkdir(parents=True)
+        machine.parent.mkdir(parents=True, exist_ok=True)
         machine.write_text('overlays = ["personal", "client"]\nprofiles = ["base"]\n\n'
                            '[features]\nenable = ["personal.tool"]\n')
         (self.repo / 'logs').mkdir()
@@ -1901,7 +2646,7 @@ class SyncOverlayGate(Checkouts):
         self.env.pop('XDG_CONFIG_HOME', None)
         self.env.update(DOTFILES_DIR=str(self.repo), DOTFILES_BIN=str(self.engine),
                         DOTFILES_SYSTEM_ROOT=str(self.path / 'system'), **go_caches())
-        self.machine.parent.mkdir(parents=True)
+        self.machine.parent.mkdir(parents=True, exist_ok=True)
         self.machine.write_text('overlays = ["personal"]\nprofiles = ["base", "personal"]\n')
         (self.repo / 'logs').mkdir()
         copy_engine_sources(self.repo)
@@ -2035,7 +2780,7 @@ class SyncFeaturePackages(SignedRepo):
         self.env.update(DOTFILES_DIR=str(self.repo), DOTFILES_BIN=str(home / '.local/bin/dotfiles'),
                         DOTFILES_SYSTEM_ROOT=str(self.path / 'system'), **go_caches())
         machine = home / '.config/dotfiles/machine.toml'
-        machine.parent.mkdir(parents=True)
+        machine.parent.mkdir(parents=True, exist_ok=True)
         machine.write_text('profiles = ["base"]\n')
         copy_engine_sources(self.repo)
         files = {'features/tool.service/feature.toml': SERVICE_FEATURE,
@@ -2076,6 +2821,21 @@ esac''')
         again = self.sync()
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertNotIn('Applying again', again.stdout, 'a run that installs nothing applies once')
+
+    def test_a_sync_whose_apply_leaves_work_for_the_owner_completes(self):
+        """The owner reads the attention file; an alert on failed syncs is for syncs that failed."""
+        self.env['XDG_CONFIG_HOME'] = str(self.path / 'elsewhere')
+        p = self.sync()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('problem     XDG_CONFIG_HOME: it is', p.stdout)
+        self.assertIn('WARN: dotfiles apply left problems only you can resolve', p.stdout)
+        state = Path(self.env['HOME']) / '.local/state/dotfiles'
+        attention = (state / 'attention').read_text().splitlines()
+        self.assertEqual(len(attention), 1, attention)
+        self.assertTrue(attention[0].startswith('XDG_CONFIG_HOME: it is'), attention)
+        self.assertRegex((state / 'sync-completed').read_text(), r'^\d+\n$')
+        self.assertFalse((state / 'sync-failed').exists())
+        self.assertTrue((self.launchd / 'com.example.service').exists(), 'the rest of the run went on')
 
 
 class EngineBinary(Fixture):
@@ -2995,8 +3755,19 @@ else:
             self.assertIn(f'<string>{self.home}/.dotfiles/', installed, '$HOME is this home')
             self.assertNotIn('$HOME', installed)
             self.assertEqual((self.launchd / label).read_text(), installed, label + ' is loaded from it')
-        self.assertTrue((self.home / 'Library/Logs/disk-hygiene').is_dir(), 'launchd does not create log directories')
+        for logs in ('disk-hygiene', 'dotfiles'):
+            self.assertTrue((self.home / 'Library/Logs' / logs).is_dir(), 'launchd does not create log directories')
         self.assertFalse(self.agent('com.ashtonian.codex-remote-control').exists(), 'agents.codex is a dev feature')
+
+    def test_every_launch_agent_logs_under_the_home_directory(self):
+        """/tmp is shared: another account could read a log there, or put a link in its place."""
+        templates = sorted(FEATURES.glob('*/launchagents/*.plist'))
+        self.assertGreater(len(templates), 10)
+        for template in templates:
+            job = plistlib.loads(template.read_bytes())
+            for key in ('StandardOutPath', 'StandardErrorPath'):
+                with self.subTest(template=template.name, key=key):
+                    self.assertTrue(job.get(key, '').startswith('$HOME/'), job.get(key))
 
     @unittest.skipUnless(sys.platform == 'darwin', 'drive-exec is macOS only')
     def test_a_fresh_mac_builds_drive_exec_and_starts_the_drive_jobs_under_it(self):
@@ -3276,7 +4047,8 @@ class Install(Fixture):
         (dotfiles / 'profiles/base.toml').write_text('# Every machine.\n')
         self.audit = self.path / 'audit'
         sync = dotfiles / 'sync.sh'
-        sync.write_text('#!/bin/sh\nprintf "sync.sh %s\\n" "$*" >> "$DOTFILES_TEST_AUDIT"\n')
+        sync.write_text('#!/bin/sh\nprintf "sync.sh %s\\n" "$*" >> "$DOTFILES_TEST_AUDIT"\n'
+                        'case " ${DOTFILES_TEST_SYNC_FAILS:-} " in *" $1 "*) exit 1 ;; esac\n')
         sync.chmod(0o755)
         for tool in ('sudo', 'xcode-select', 'brew', 'git', 'go', 'dotfiles'):
             self.cli(tool, f'printf "{tool} %s\\n" "$*" >> "$DOTFILES_TEST_AUDIT"')
@@ -3290,6 +4062,21 @@ class Install(Fixture):
         return subprocess.run(['/bin/bash', '-s', '--', *args], input=(ROOT / 'install.sh').read_text(),
                               cwd=self.path, env=self.env, capture_output=True, text=True, timeout=60,
                               start_new_session=True)
+
+    def sync_fails(self, *subcommands):
+        """The sync.sh subcommands that fail from now on."""
+        self.env['DOTFILES_TEST_SYNC_FAILS'] = ' '.join(subcommands)
+
+    def apply_exits(self, status):
+        self.cli('dotfiles', 'printf "dotfiles %s\\n" "$*" >> "$DOTFILES_TEST_AUDIT"\n'
+                             f'case "$1" in apply) exit {status} ;; esac')
+
+    def steps(self):
+        """What the install ran of sync.sh and the engine, in order."""
+        if not self.audit.exists():
+            return []
+        return [line.split(' --')[0] for line in self.audit.read_text().splitlines()
+                if line.startswith(('sync.sh', 'dotfiles'))]
 
     def test_installs_through_the_engine(self):
         p = self.install('--profiles', 'base,dev')
@@ -3323,6 +4110,194 @@ class Install(Fixture):
         self.assertEqual(p.returncode, 64, p.stdout + p.stderr)
         self.assertIn('--profiles', p.stdout)
         self.assertNotIn('sync.sh', self.audit.read_text() if self.audit.exists() else '')
+
+    def test_a_stage_that_fails_is_named_and_the_rest_still_run(self):
+        self.sync_fails('brewfile')
+        p = self.install('--profiles', 'base')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('packages failed (exit 1)\n', p.stdout)
+        self.assertIn('Installation incomplete\n', p.stdout)
+        self.assertIn('  failed: packages\n', p.stdout)
+        self.assertNotIn('not run', p.stdout)
+        self.assertNotIn('Installation complete', p.stdout)
+        self.assertEqual(self.steps()[-4:], ['sync.sh brewfile', 'sync.sh mise', 'sync.sh github-mcp', 'sync.sh apply'])
+
+    def test_every_stage_that_fails_is_named(self):
+        self.sync_fails('brewfile', 'github-mcp')
+        p = self.install('--profiles', 'base')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('  failed: packages github-mcp\n', p.stdout)
+        self.assertEqual(self.steps()[-1], 'sync.sh apply')
+
+    def test_a_stage_is_not_run_for_want_of_one_that_failed(self):
+        self.sync_fails('build')
+        p = self.install('--profiles', 'base')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('  failed: features\n', p.stdout)
+        self.assertIn('  not run, for want of those: packages tools github-mcp launch-agents\n', p.stdout)
+        self.assertIn('Not running packages: it needs features\n', p.stdout)
+        self.assertEqual(self.steps(), ['sync.sh build'], 'nothing was installed on a build that failed')
+
+    def test_what_needed_a_stage_that_was_not_run_is_not_run_either(self):
+        self.cli('xcode-select', 'exit 1')
+        p = self.install('--profiles', 'base')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('xcode-select --install could not start the installer', p.stdout)
+        self.assertIn('  failed: xcode\n', p.stdout)
+        self.assertIn('  not run, for want of those: homebrew dotfiles profiles themes go features packages tools '
+                      'github-mcp launch-agents macos-preferences\n', p.stdout)
+        self.assertEqual(self.steps(), [])
+
+    def test_command_line_tools_that_never_arrive_end_the_wait(self):
+        self.cli('xcode-select', '[ "$1" = --install ]')
+        self.env['XCODE_INSTALL_TIMEOUT'] = '0'
+        p = self.install('--profiles', 'base')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('The Xcode Command Line Tools were not installed within 0s', p.stdout)
+        self.assertIn('  failed: xcode\n', p.stdout)
+
+    def test_an_apply_that_leaves_items_for_the_owner_is_not_a_failure(self):
+        self.apply_exits(1)
+        attention = self.home / '.local/state/dotfiles/attention'
+        attention.parent.mkdir(parents=True)
+        attention.write_text('drive access: run dotfiles-drive-access grant\n')
+        p = self.install('--profiles', 'base')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('Installation complete', p.stdout)
+        self.assertIn(f"Waiting for you: features launch-agents. '{self.bin}/dotfiles doctor' lists what each needs.\n",
+                      p.stdout)
+        self.assertEqual(self.steps()[-4:], ['sync.sh brewfile', 'sync.sh mise', 'sync.sh github-mcp', 'sync.sh apply'],
+                         'what needs the features still ran')
+
+    def test_an_apply_that_cannot_finish_fails_its_stage(self):
+        for status in (2, 70):
+            with self.subTest(status=status):
+                self.audit.unlink(missing_ok=True)
+                self.apply_exits(status)
+                p = self.install('--profiles', 'base')
+                self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                self.assertIn(f'features failed (exit {status})\n', p.stdout)
+                self.assertIn('  not run, for want of those: packages tools github-mcp launch-agents\n', p.stdout)
+                self.assertEqual(self.steps(), ['sync.sh build', 'dotfiles init', 'dotfiles apply'])
+
+    def test_a_rerun_after_the_fix_finishes(self):
+        self.sync_fails('brewfile')
+        self.assertEqual(self.install('--profiles', 'base').returncode, 1)
+        self.sync_fails()
+        p = self.install('--profiles', 'base')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('Installation complete', p.stdout)
+        self.assertNotIn('Installation incomplete', p.stdout)
+
+    def test_a_repeat_install_leaves_the_checkout_at_its_commit(self):
+        """Sync receives, and checks who signed what it receives; the installer fetches nothing."""
+        p = self.install('--profiles', 'base')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual([line for line in self.audit.read_text().splitlines() if line.startswith('git ')], [])
+
+    def test_says_when_this_machine_trusts_no_signing_key(self):
+        missing = 'This machine trusts no signing key yet, so sync installs no commit it receives.'
+        p = self.install('--profiles', 'base')
+        self.assertIn(missing, p.stdout)
+        self.assertIn(f'{self.home}/.config/dotfiles/trusted-signers', p.stdout)
+        trusted = self.home / '.config/dotfiles/trusted-signers'
+        trusted.parent.mkdir(parents=True, exist_ok=True)
+        trusted.write_text('0123456789ABCDEF0123456789ABCDEF01234567\n')
+        p = self.install('--profiles', 'base')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn(missing, p.stdout)
+
+
+class PasswordlessSudo(Fixture):
+    """install.sh's passwordless-sudo step against a sudoers file of the test's own, with a sudo
+    that runs the command as this user and a visudo that rejects what the test says."""
+
+    RULE = 'Defaults:fixture    !requiretty\nfixture ALL=(ALL) NOPASSWD: ALL\n'
+
+    def setUp(self):
+        super().setUp()
+        self.sudoers = self.path / 'etc/sudoers'
+        self.rules = self.path / 'etc/sudoers.d'
+        self.sudoers.parent.mkdir()
+        self.sudoers.write_text('root ALL=(ALL) ALL\n')
+        self.drafts = self.path / 'tmp'
+        self.drafts.mkdir()
+        self.cli('sudo', 'exec "$@"')
+        self.cli('visudo', '[ "$1" = -cf ] || exit 2\n'
+                           'if [ -n "${DOTFILES_TEST_VISUDO_REJECTS:-}" ] && grep -q "$DOTFILES_TEST_VISUDO_REJECTS" "$2"; '
+                           'then echo "syntax error" >&2; exit 1; fi')
+        self.env.update(SUDOERS_FILE=str(self.sudoers), SUDOERS_DIR=str(self.rules), LOGNAME='fixture',
+                        TMPDIR=str(self.drafts))
+
+    def enable(self):
+        return self.bash('enable_passwordless_sudo', source='install.sh')
+
+    def files(self):
+        """Every file under the fixture's /etc and its drafts."""
+        return sorted(str(file.relative_to(self.path)) for root in (self.sudoers.parent, self.drafts)
+                      for file in root.rglob('*') if file.is_file())
+
+    def test_installs_the_rule_and_the_line_that_includes_it(self):
+        p = self.enable()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        rule = self.rules / 'fixture'
+        self.assertEqual(rule.read_text(), self.RULE)
+        self.assertEqual(stat.S_IMODE(rule.stat().st_mode), 0o440)
+        self.assertEqual(self.sudoers.read_text(), f'root ALL=(ALL) ALL\n#includedir {self.rules}\n')
+        self.assertEqual(stat.S_IMODE(self.sudoers.stat().st_mode), 0o440)
+        self.assertEqual(self.files(), ['etc/sudoers', 'etc/sudoers.d/fixture'], 'no candidate or draft is left')
+
+    def test_a_sudoers_file_that_includes_the_directory_is_left_alone(self):
+        for include in (f'#includedir {self.rules}', f'@includedir {self.rules}/', f'#includedir   {self.rules}  '):
+            with self.subTest(include):
+                original = f'root ALL=(ALL) ALL\n{include}\n'
+                self.sudoers.write_text(original)
+                before = self.sudoers.stat().st_ino
+                p = self.enable()
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertEqual(self.sudoers.read_text(), original)
+                self.assertEqual(self.sudoers.stat().st_ino, before, 'it was not rewritten')
+                self.assertEqual((self.rules / 'fixture').read_text(), self.RULE)
+
+    def test_a_file_that_does_not_end_in_a_newline_gets_the_line_on_its_own(self):
+        self.sudoers.write_text('root ALL=(ALL) ALL')
+        p = self.enable()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.sudoers.read_text(), f'root ALL=(ALL) ALL\n#includedir {self.rules}\n')
+
+    def test_a_rule_visudo_rejects_changes_nothing(self):
+        self.env['DOTFILES_TEST_VISUDO_REJECTS'] = 'NOPASSWD'
+        p = self.enable()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn(f'visudo rejected the rule for {self.rules}/fixture; nothing was changed', p.stdout)
+        self.assertEqual(self.sudoers.read_text(), 'root ALL=(ALL) ALL\n')
+        self.assertEqual(self.files(), ['etc/sudoers'])
+
+    def test_a_sudoers_file_visudo_rejects_with_the_line_added_changes_nothing(self):
+        """The file every sudo reads: one that does not parse leaves no sudo to repair it."""
+        self.env['DOTFILES_TEST_VISUDO_REJECTS'] = 'includedir'
+        p = self.enable()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn(f'visudo rejected {self.sudoers} with the line "#includedir {self.rules}" added; nothing was changed',
+                      p.stdout)
+        self.assertEqual(self.sudoers.read_text(), 'root ALL=(ALL) ALL\n')
+        self.assertEqual(self.files(), ['etc/sudoers'], 'the rule that passed was not installed either')
+
+    def test_an_existing_rule_is_replaced_whole(self):
+        self.rules.mkdir()
+        (self.rules / 'fixture').write_text('fixture ALL=(ALL) ALL\n')
+        p = self.enable()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual((self.rules / 'fixture').read_text(), self.RULE)
+
+    def test_a_user_name_sudoers_could_misread_is_refused(self):
+        for name in ('fix ture', 'fixture,other', 'ALL=(ALL)', '../fixture'):
+            with self.subTest(name):
+                self.env['LOGNAME'] = name
+                p = self.enable()
+                self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                self.assertIn(f'Invalid username: {name}', p.stdout)
+                self.assertEqual(self.files(), ['etc/sudoers'])
 
 
 class CaskFlags:
@@ -3704,7 +4679,7 @@ git() {
           --path-format=absolute) printf '%s/.git/%s\n' "$DOTFILES_DIR" "$4" ;;
           --git-path) printf '%s/.git/%s\n' "$DOTFILES_DIR" "$3" ;;
           --abbrev-ref) echo origin/master ;;
-          HEAD) if [[ -f "$DOTFILES_DIR/committed" ]]; then echo fixture-new; else echo fixture-old; fi ;;
+          HEAD|--verify) if [[ -f "$DOTFILES_DIR/committed" ]]; then echo fixture-new; else echo fixture-old; fi ;;
           *) echo fixture-old ;;
         esac ;;
       symbolic-ref) echo master ;;
@@ -6072,6 +7047,75 @@ class HostMetrics(Fixture):
         self.assertIn('smartctl_device_percentage_used{device="disk0"} 7', lines)
         self.assertIn('smartctl did not finish reading disk4 within 1s', p.stderr)
 
+    def dotfiles_state(self, agents=(), attention=(), completed=None, failed=None):
+        """What dotfiles apply and sync.sh left under the state directory."""
+        state = self.home / '.local/state/dotfiles'
+        state.mkdir(parents=True, exist_ok=True)
+        applied = {'version': 1, 'agents': {label: {'path': f'/Library/{label}.plist'} for label in agents}}
+        (state / 'applied.json').write_text(json.dumps(applied))
+        if attention:
+            (state / 'attention').write_text(''.join(item + '\n' for item in attention))
+        if completed is not None:
+            (state / 'sync-completed').write_text(f'{completed}\n')
+        if failed is not None:
+            (state / 'sync-failed').write_text(f'{failed}\nfetching origin failed\n')
+        return state
+
+    def dotfiles_samples(self):
+        return [line for line in self.textfile_lines('dotfiles.prom') if not line.startswith('#')]
+
+    def test_collect_reports_how_the_unattended_work_last_ended(self):
+        self.dotfiles_state(agents=('com.dotfiles.sync', 'com.example.refused', 'com.example.unloaded'),
+                            attention=('agents.claude.bash: missing; run `dotfiles apply --sudo`', 'a second item'),
+                            completed=1767225600, failed=1767240000)
+        self.loaded('com.dotfiles.sync', running=True)
+        self.loaded('com.example.refused')
+        # A job refused at its start, as one whose program macOS will not run is.
+        (self.launchd / 'com.example.refused.status').write_text('77\n')
+        # Loaded, and no agent of apply's: a label only its owner bounds.
+        self.loaded('com.other.vendor')
+        (self.launchd / 'com.other.vendor.status').write_text('1\n')
+        p = self.run_metrics('collect')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.dotfiles_samples(), [
+            'dotfiles_sync_last_completed_timestamp_seconds 1767225600',
+            'dotfiles_sync_last_failed_timestamp_seconds 1767240000',
+            'dotfiles_attention_items 2',
+            'dotfiles_launch_agent_last_exit_status{label="com.dotfiles.sync"} 0',
+            'dotfiles_launch_agent_last_exit_status{label="com.example.refused"} 77',
+        ])
+        lines = self.textfile_lines('dotfiles.prom')
+        for name in ('dotfiles_sync_last_completed_timestamp_seconds', 'dotfiles_sync_last_failed_timestamp_seconds',
+                     'dotfiles_attention_items', 'dotfiles_launch_agent_last_exit_status'):
+            self.assertEqual(sum(line.startswith(f'# TYPE {name} gauge') for line in lines), 1, name)
+            self.assertEqual(sum(line.startswith(f'# HELP {name} ') for line in lines), 1, name)
+
+    def test_a_machine_before_its_first_apply_and_sync_reports_zeros(self):
+        p = self.run_metrics('collect')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.dotfiles_samples(), ['dotfiles_sync_last_completed_timestamp_seconds 0',
+                                                   'dotfiles_sync_last_failed_timestamp_seconds 0',
+                                                   'dotfiles_attention_items 0'])
+
+    def test_an_apply_state_that_cannot_be_read_fails_collect_and_keeps_the_rest(self):
+        state = self.dotfiles_state(agents=('com.dotfiles.sync',), completed=1767225600)
+        (state / 'applied.json').write_text('{"agents": ')
+        self.loaded('com.dotfiles.sync')
+        p = self.run_metrics('collect')
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn(f'reading the installed LaunchAgents from {state}/applied.json failed', p.stderr)
+        self.assertEqual(self.dotfiles_samples(), ['dotfiles_sync_last_completed_timestamp_seconds 1767225600',
+                                                   'dotfiles_sync_last_failed_timestamp_seconds 0',
+                                                   'dotfiles_attention_items 0'])
+        self.assertTrue((self.textfile / 'thermal.prom').exists(), 'the other collectors still wrote')
+
+    def test_a_label_that_could_not_be_a_label_value_is_left_out(self):
+        self.dotfiles_state(agents=('com.example.fine', 'com.example."quoted"\nlabel'))
+        self.loaded('com.example.fine')
+        p = self.run_metrics('collect')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.dotfiles_samples()[3:], ['dotfiles_launch_agent_last_exit_status{label="com.example.fine"} 0'])
+
     def test_smart_waits_for_its_interval(self):
         apple, status = self.drive('apple-ssd-ap0512z')
         self.disks(('disk0', 1, apple, status))
@@ -7095,7 +8139,7 @@ class NightShift(Fixture):
 
 
 class DiskHygiene(Fixture):
-    """bin/disk-hygiene deletes what nobody has used for its window and caps agent logs."""
+    """bin/disk-hygiene deletes what nobody has used for its window."""
 
     OLD = time.time() - 30 * 86400
     SESSION = '0e351e5b-ab30-4b92-ba41-ef1112fdc582'
@@ -7106,9 +8150,7 @@ class DiskHygiene(Fixture):
         self.home = self.path / 'home'
         self.tmp = self.path / 'tmp'
         self.volumes = self.path / 'Volumes'
-        self.agents = self.home / 'Library/LaunchAgents'
-        self.apply_state = self.path / 'state/dotfiles/applied.json'
-        for d in (self.home / '.cache', self.tmp, self.volumes, self.agents):
+        for d in (self.home / '.cache', self.tmp, self.volumes):
             d.mkdir(parents=True)
         self.env.update(HOME=str(self.home), DISK_HYGIENE_TMP=str(self.tmp),
                         DISK_HYGIENE_VOLUMES=str(self.volumes), XDG_STATE_HOME=str(self.path / 'state'),
@@ -7346,37 +8388,6 @@ class DiskHygiene(Fixture):
         for entry in ('/etc/x', 'Library/../../up', 'Library/Caches/ok=a/b'):
             self.assertIn(f'DISK_HYGIENE_RELOCATE entry {entry}: want', p.stdout)
         self.assertFalse((drive / 'cache').exists())
-
-    def agent(self, label, log, applied):
-        """An installed LaunchAgent logging to LOG; APPLIED records it as dotfiles apply's."""
-        plist = (f'<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>'
-                 f'<key>Label</key><string>{label}</string>'
-                 f'<key>StandardOutPath</key><string>{log}</string>'
-                 f'<key>StandardErrorPath</key><string>{log}</string></dict></plist>\n')
-        installed = self.agents / f'{label}.plist'
-        installed.write_text(plist)
-        if applied:
-            state = json.loads(self.apply_state.read_text()) if self.apply_state.exists() else {'version': 1}
-            state.setdefault('agents', {})[label] = {'path': str(installed), 'sha256': '', 'loaded': ''}
-            self.apply_state.parent.mkdir(parents=True, exist_ok=True)
-            self.apply_state.write_text(json.dumps(state))
-
-    def test_caps_the_logs_of_the_agents_apply_installed_in_place_from_a_line_boundary(self):
-        ours, theirs = self.path / 'ours.log', self.path / 'theirs.log'
-        lines = ''.join(f'line {n:04d}\n' for n in range(400))
-        for log in (ours, theirs):
-            log.write_text(lines)
-        self.agent('com.example.ours', ours, applied=True)
-        self.agent('com.example.theirs', theirs, applied=False)
-        inode = ours.stat().st_ino
-        self.env['DISK_HYGIENE_LOG_MAX_BYTES'] = '1000'
-        p = self.run_hygiene()
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        capped = ours.read_text()
-        self.assertEqual(ours.stat().st_ino, inode, 'launchd would go on writing to a moved file')
-        self.assertLessEqual(len(capped), 500)
-        self.assertTrue(capped.startswith('line ') and capped.endswith('line 0399\n'), capped[:20])
-        self.assertEqual(theirs.read_text(), lines)
 
     def test_dry_run_changes_nothing(self):
         stale = self.tree(self.scratch(self.tmp, '-Users-me', self.SESSION), age=self.OLD)

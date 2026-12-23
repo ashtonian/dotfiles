@@ -12,7 +12,7 @@ forwards the samples through its own disk queue, with the Mac's token, to the
 cluster gateway, which stores them in Mimir.
 
 ```text
-host-metrics collect (60 s) → textfiles: thermal pressure, battery, SMART ─┐
+host-metrics collect (60 s) → textfiles: thermal, battery, SMART, dotfiles ─┐
 node_exporter      127.0.0.1:9100  (job mac-node) ←───────────────────────┘ ─┐
 macmon serve       127.0.0.1:9101  (job macmon)                              ─┴─ otel-agent prometheus/host (60 s)
                                                                                  → otlp_http/host disk queue → gateway → Mimir
@@ -28,7 +28,7 @@ on what a Mac reports, never on its absence.
 | --- | --- | --- |
 | `node_exporter` | `mac-node` | CPU (`node_cpu_seconds_total`), load, memory (`node_memory_*`), disk I/O (`node_disk_*`), network on `en*` interfaces (`node_network_*_total`), the internal disk's root filesystem, boot time, the textfiles below |
 | `macmon serve` | `macmon` | Power by rail in watts (`macmon_{cpu,gpu,ane,ram,gpu_ram,chip,sys,dcs,dc_in}_power_watts`), CPU and GPU temperature (`macmon_{cpu,gpu}_temp_celsius`), fan speed (`macmon_fan_speed_rpm`), memory pressure (`macmon_memory_pressure_level`: 0 normal, 1 warning, 2 critical; `_pressure_percent`), RAM and swap (`macmon_memory_{ram,swap}_{total,used}_bytes`), usage ratios and GPU frequency |
-| `host-metrics collect` | `mac-node` | `macos_thermal_pressure_level` (0 nominal, 1 moderate, 2 heavy, 3 trapping, 4 sleeping); the battery's `macos_battery_*`; each physical disk's SMART data as `smartctl_device_*` |
+| `host-metrics collect` | `mac-node` | `macos_thermal_pressure_level` (0 nominal, 1 moderate, 2 heavy, 3 trapping, 4 sleeping); the battery's `macos_battery_*`; each physical disk's SMART data as `smartctl_device_*`; how sync and the LaunchAgents last ended as `dotfiles_*` |
 
 Every series carries the Mac's enrolled `host_name`, which the gateway promotes from the `host.name` the collector
 stamps. `instance` is `127.0.0.1:<port>` on every Mac, so it identifies
@@ -93,6 +93,48 @@ The battery series, written only when the Mac has a battery:
 macOS 27 keeps the capacities under the entry's `BatteryData`; earlier releases
 at its top level. `collect` reads either.
 
+### Dotfiles series
+
+Sync and the other LaunchAgents run unattended, and a job that stops starting
+cannot report that it stopped. `collect` exports how each last ended, so the
+cluster can say so:
+
+| Metric | Labels | Value |
+| --- | --- | --- |
+| `dotfiles_sync_last_completed_timestamp_seconds` | | When a full sync last completed with nothing failed, in seconds since the epoch; 0 when it never has. From `~/.local/state/dotfiles/sync-completed` |
+| `dotfiles_sync_last_failed_timestamp_seconds` | | When a full sync last failed; 0 when none has. From `sync-failed` beside it |
+| `dotfiles_attention_items` | | Items the last `dotfiles apply` left for the owner (`dotfiles doctor` lists them) |
+| `dotfiles_launch_agent_last_exit_status` | `label` | Exit status of the last run of each LaunchAgent `dotfiles apply` installed, as `launchctl list` reports it: negative for the signal that ended it. A job launchd has not loaded has no series |
+
+`label` takes the installed agents' labels, as many as the enabled features
+declare (16 on a desktop Mac with the base, dev and desktop profiles). A sync that finds no network records
+nothing ([Sync outcome](OPERATIONS.md#sync-outcome)), so a Mac that stays
+offline shows a completed time that grows old, and one that is asleep or off
+the LAN reports nothing at all.
+
+The rules belong with the cluster's others, in the infrastructure repository.
+Each reads what a Mac reports, so a Mac that is absent raises nothing:
+
+```yaml
+- alert: DotfilesSyncFailing            # two scheduled runs failed in a row
+  expr: dotfiles_sync_last_failed_timestamp_seconds > dotfiles_sync_last_completed_timestamp_seconds
+  for: 9h
+- alert: DotfilesSyncStale              # awake and reporting, yet no sync completed for three days
+  expr: time() - dotfiles_sync_last_completed_timestamp_seconds > 3 * 86400
+  for: 9h
+- alert: DotfilesAttentionWaiting       # items only the owner can clear, left for three days
+  expr: dotfiles_attention_items > 0
+  for: 3d
+- alert: DotfilesLaunchAgentFailing     # a job's last run failed, and no later run passed for a day
+  expr: dotfiles_launch_agent_last_exit_status != 0
+  for: 1d
+```
+
+`for` counts only while the Mac reports, so a Mac that wakes with an old
+completed time has the 9 hours, two scheduled runs, to sync before
+`DotfilesSyncStale` fires. A Mac that has never completed a sync reports 0 and
+fires it, which is the right answer for a machine installed and never synced.
+
 ## Config
 
 The feature's settings, set per Mac in `~/.config/dotfiles/machine.toml`
@@ -126,7 +168,8 @@ About 290 samples a minute per Mac reach Mimir, measured on a Mac with three
 disks: 254 from `node_exporter` and the textfiles (70 network, 53 SMART, 48
 CPU, 36 disk I/O, the rest memory, load, filesystem and system info), 24 from
 macmon, and 5 scrape series per job. A disk adds 15 to 18 SMART series; a
-laptop adds 5 battery series.
+laptop adds 5 battery series; the dotfiles series add 3 and one per loaded
+LaunchAgent.
 
 ## External Dependencies
 
@@ -188,7 +231,7 @@ the port setting is the one place a port is named: the collector scrapes
 whatever address the running exporter published, and a list that does not
 exist (an exporter not installed, or refused) is no target and no error.
 
-`collect` writes `thermal.prom`, `battery.prom` and `smart.prom` under
+`collect` writes `thermal.prom`, `battery.prom`, `smart.prom` and `dotfiles.prom` under
 `~/.local/state/host-metrics/textfile`, each by a rename, so `node_exporter`
 never serves half a file. A reading that fails removes its file rather than
 leave a stale value.
@@ -271,7 +314,7 @@ collector config, run the validation in
   `HOST_METRICS_SMART_INTERVAL` plus a minute. `otel-agent status` shows the
   `otlp_http/host` queue near 0 MiB while the gateway is reachable.
 - **Logs:** `~/Library/Logs/host-metrics/{node-exporter,macmon,collect}.{log,err}`,
-  capped daily by `bin/disk-hygiene` with the other LaunchAgent logs. The
+  capped by every full sync with the other LaunchAgent logs. The
   collector's scrape errors are in otel-agent's log.
 - **Cost:** `collect` takes under a second with three disks; it runs at low
   I/O priority and nice 10. Each exporter holds about 20 MB resident.
@@ -344,6 +387,11 @@ them).
   which carry the Mac's host name, DNS domain and macOS build. No file,
   volume, user or process names are collected: only `/` is reported among
   filesystems, and `node_exporter` has no process collector on macOS.
+- The dotfiles series carry the labels of the LaunchAgents installed on the
+  Mac, an overlay's included, so a label that names a project reaches the
+  gateway the Mac is enrolled with. The feature is an overlay's choice for
+  that reason: enable it only where the Mac's gateway belongs to the same
+  context as its overlays.
 - Every job runs as the user and nothing needs root. `smartctl` asks the
   disks' IOKit SMART interface and reads none of their data; no job is
   expected to need a privacy (TCC) grant, which the first run under launchd on

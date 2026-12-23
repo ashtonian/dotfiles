@@ -24,8 +24,8 @@ WHAT IT DOES (each stage runs whatever the others did; see docs/OPERATIONS.md):
     (30 minutes) for a sync in progress.
 
 LOGS:
-    - stdout: /tmp/dotfiles-update.out
-    - stderr: /tmp/dotfiles-update.err
+    - stdout: ~/Library/Logs/dotfiles/update.out
+    - stderr: ~/Library/Logs/dotfiles/update.err
     - Full log: ~/.dotfiles/logs/update.log
 
 INSTALLATION:
@@ -83,10 +83,10 @@ MANUAL COMMANDS:
          at an unaligned 7-day offset. launchd already runs a missed calendar job
          on wake.) -->
     <key>StandardOutPath</key>
-    <string>/tmp/dotfiles-update.out</string>
+    <string>$HOME/Library/Logs/dotfiles/update.out</string>
 
     <key>StandardErrorPath</key>
-    <string>/tmp/dotfiles-update.err</string>
+    <string>$HOME/Library/Logs/dotfiles/update.err</string>
 
     <!-- Environment variables -->
     <key>EnvironmentVariables</key>
