@@ -6,7 +6,7 @@ Usage: claude-subagent-economics [--days N] [--projects DIR]
 
 Reads <projects>/<project>/<session>/subagents/agent-*.meta.json and the run
 transcripts beside them, for runs of the agent types listed in OFFLOADABLE
-changed in the last N days. Prices are Opus 5.5 API rates; Sonnet and Haiku
+changed in the last N days. Prices are Opus 5.6 API rates; Sonnet and Haiku
 are priced as fixed ratios of them.
 
 agent-spend reports what whole sessions cost and why.
@@ -24,7 +24,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agents.delegation/lib"))
 from agent_cost import OPUS
 
-SONNET_RATIO = 0.5    # Sonnet 5.5 is half of Opus 5.5 on every token class
+SONNET_RATIO = 0.5    # Sonnet 5.6 is half of Opus 5.6 on every token class
 HAIKU_RATIO = 0.025   # Haiku 5.5, prompts under 100K tokens
 VERIFY_OUTPUT_TOKENS = 300  # the parent's Read calls that open the cited ranges
 OFFLOADABLE = {"Explore", "general-purpose", "scout", "reader"}
@@ -151,7 +151,7 @@ def main(argv):
         ("ctx_read_k", "subagent input tokens read (K, incl. cache)"),
         ("out_k", "subagent output tokens (K)"),
         ("report_tok", "report returned to parent (tokens)"),
-        ("opus_cost", "run priced at Opus 5.5 ($)"),
+        ("opus_cost", "run priced at Opus 5.6 ($)"),
         ("remaining", "parent requests until the next compaction"),
         ("breakeven_tok", "break-even re-check size for Sonnet (tokens)"),
         ("verify3k_frac", "a 3K-token re-check as a share of the Sonnet saving"),

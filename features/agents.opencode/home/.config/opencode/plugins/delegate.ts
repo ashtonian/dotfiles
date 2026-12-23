@@ -32,10 +32,11 @@ const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const
 type Effort = (typeof EFFORTS)[number]
 
 // Aliases and defaults mirror the interactive launchers in the zsh config:
-// claudemore = opus[1m] at xhigh, claudemax = fable[1m], gptmax = gpt-6-astra at max.
+// claudemore = opus at xhigh, claudemax = fable[1m], gptmax = astra at max. launchd starts
+// the server without the zsh config's version pins, so opus and sonnet name theirs here.
 const MODELS: Record<Worker, Record<string, string>> = {
-  claude: { opus: "opus[1m]", fable: "fable[1m]", sonnet: "sonnet", haiku: "haiku" },
-  codex: { astra: "gpt-6-astra", sol: "gpt-6.1-sol" },
+  claude: { opus: "claude-opus-5-6", fable: "fable[1m]", sonnet: "claude-sonnet-5-6", haiku: "haiku" },
+  codex: { astra: "gpt-6.3-astra", sol: "gpt-6.2-sol" },
 }
 const DEFAULTS: Record<Worker, { model: string; effort: Effort }> = {
   claude: { model: "opus", effort: "xhigh" },

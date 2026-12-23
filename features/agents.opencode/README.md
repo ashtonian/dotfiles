@@ -13,8 +13,8 @@ through their real CLIs and subscriptions:
 
 | Worker | CLI | Models | Typical use |
 | -------- | ----- | -------- | ------------- |
-| `claude` | `claude -p` | `opus` (default, `opus[1m]`), `fable` (`fable[1m]`), `sonnet`, `haiku` | Implementation, debugging, infrastructure work, fixing findings |
-| `codex` | `codex exec` | `astra` (default, `gpt-6-astra`), `sol` (`gpt-6.1-sol`) | Independent review, audits, verification, second opinions |
+| `claude` | `claude -p` | `opus` (default, `claude-opus-5-6`), `fable` (`fable[1m]`), `sonnet` (`claude-sonnet-5-6`), `haiku` | Implementation, debugging, infrastructure work, fixing findings |
+| `codex` | `codex exec` | `astra` (default, `gpt-6.3-astra`), `sol` (`gpt-6.2-sol`) | Independent review, audits, verification, second opinions |
 
 Defaults mirror the interactive launchers (`claudemore`, `claudemax`, `gptmax`):
 Claude at effort `xhigh`, Codex at `max`. The plugin keeps `max` for a delegated

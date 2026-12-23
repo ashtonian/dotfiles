@@ -1,9 +1,11 @@
 """Exercise the installed command's interface with separate local transcripts."""
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 FEATURES = Path(__file__).resolve().parents[1] / 'features'
@@ -32,7 +34,7 @@ def written(tokens, *, hour=False):
             'cache_creation': {'ephemeral_1h_input_tokens': tokens if hour else 0}}
 
 
-class AgentSpend(unittest.TestCase):
+class SpendFixture(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -59,6 +61,45 @@ class AgentSpend(unittest.TestCase):
         self.assertNotIn(str(self.root), result.stdout)
         return json.loads(result.stdout)
 
+
+class ModelVersions(SpendFixture):
+    """The model versions the launchers, the OpenCode delegate and the Codex subagents name."""
+
+    def setUp(self):
+        super().setUp()
+        claude_zsh = (FEATURES / 'agents.claude/zshrc.zsh').read_text()
+        codex_zsh = (FEATURES / 'agents.codex/zshrc.zsh').read_text()
+        self.claude = {family.lower(): model for family, model in
+                       re.findall(r'^export ANTHROPIC_DEFAULT_(\w+)_MODEL=(\S+)$', claude_zsh, re.M)}
+        self.codex = {model.rsplit('-', 1)[1]: model for model in
+                      re.findall(r'^  _gpt_session \w+ (gpt-\S+) ', codex_zsh, re.M)}
+        self.assertEqual((set(self.claude), set(self.codex)), ({'opus', 'sonnet'}, {'sol', 'astra'}))
+
+    def test_the_opencode_delegate_runs_what_the_launchers_run(self):
+        plugin = (FEATURES / 'agents.opencode/home/.config/opencode/plugins/delegate.ts').read_text()
+        for worker, pins in (('claude', self.claude), ('codex', self.codex)):
+            row = re.search(rf'^  {worker}: \{{ (\w+: "[^"]+"(?:, \w+: "[^"]+")+) \}},$', plugin, re.M)
+            self.assertIsNotNone(row, worker)
+            models = dict(re.findall(r'(\w+): "([^"]+)"', row[1]))
+            self.assertEqual({alias: models.get(alias) for alias in pins}, pins)
+
+    def test_every_version_has_a_price(self):
+        agents = (FEATURES / 'agents.delegation/home/.codex/agents').glob('*.toml')
+        codex_models = {*self.codex.values(), *(tomllib.loads(path.read_text())['model'] for path in agents)}
+        for model in self.claude.values():
+            self.write(f'{model}.jsonl', claude(model, model=model))
+        self.assertEqual(self.report('claude')['unpriced'], 0, sorted(self.claude.values()))
+        for path in self.logs.iterdir():
+            path.unlink()
+        for model in codex_models:
+            self.write(f'{model}.jsonl', codex('session_meta', id=model), codex('turn_context', model=model),
+                       usage(model, model))
+        report = self.report('codex')
+        self.assertEqual(report['unpriced'], 0, sorted(codex_models))
+        self.assertEqual(set(report['models']), codex_models)
+
+
+class AgentSpend(SpendFixture):
     def test_codex_child_replays_parent_header_and_usage(self):
         header = codex('session_meta', id='parent', source='cli')
         context = codex('turn_context', model='gpt-6.3-astra', effort='xhigh')

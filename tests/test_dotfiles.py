@@ -4011,6 +4011,12 @@ class ClaudeLaunchers(Fixture):
         _, argv, _ = self.launch('claudemax')
         self.assertEqual(argv[argv.index('--model') + 1], 'fable[1m]')
 
+    def test_the_opus_and_sonnet_aliases_are_pinned(self):
+        pins = {'ANTHROPIC_DEFAULT_OPUS_MODEL': 'claude-opus-5-6', 'ANTHROPIC_DEFAULT_SONNET_MODEL': 'claude-sonnet-5-6'}
+        for launcher in ('claudemore', 'claudemax'):
+            _, _, env = self.launch(launcher, **dict.fromkeys(pins, 'claude-from-an-older-shell'))
+            self.assertEqual({name: env.get(name) for name in pins}, pins, launcher)
+
     def test_connectors_are_opt_in_per_launch(self):
         _, _, env = self.launch('claudemore', CLAUDE_CONNECTORS='1')
         self.assertNotIn('ENABLE_CLAUDEAI_MCP_SERVERS', env)
@@ -4107,12 +4113,12 @@ class CodexLaunchers(Fixture):
         argv = self.launch('gptmore', 'resume', '--last')
         self.assertEqual(argv[:4], ['--remote', f'unix://{self.path}/.codex/dotfiles-app-server.sock',
                                     '-C', str(self.work.resolve())])
-        self.assertEqual(argv[argv.index('--model') + 1], 'gpt-6.1-sol')
+        self.assertEqual(argv[argv.index('--model') + 1], 'gpt-6.2-sol')
         self.assertIn('model_reasoning_effort=xhigh', argv)
         self.assertEqual(argv[argv.index('--disable') + 1], 'apps', 'no ChatGPT connectors')
         self.assertEqual(argv[-3:], ['--yolo', 'resume', '--last'])
         argv = self.launch('gptmax')
-        self.assertEqual(argv[argv.index('--model') + 1], 'gpt-6-astra')
+        self.assertEqual(argv[argv.index('--model') + 1], 'gpt-6.3-astra')
         self.assertIn('model_reasoning_effort=max', argv)
 
     def test_connectors_are_opt_in_per_launch(self):

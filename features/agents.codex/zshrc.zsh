@@ -23,9 +23,9 @@ _gpt_session() {
 }
 
 gptmore() {
-  _gpt_session gptmore gpt-6.1-sol xhigh "$@"
+  _gpt_session gptmore gpt-6.2-sol xhigh "$@"
 }
 
 gptmax() {
-  _gpt_session gptmax gpt-6-astra max "$@"
+  _gpt_session gptmax gpt-6.3-astra max "$@"
 }
