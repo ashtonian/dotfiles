@@ -22,7 +22,7 @@ dolt version
 tmux -V
 ```
 
-Homebrew's core `gascity` formula supplies Gas City and brings in Beads, Dolt, jq, tmux and flock. Homebrew updates these packages independently. The reference versions for this guide are Gas City **1.5.1**, Beads **1.3.2** and Dolt **2.2.0**. Record actual versions on each host before working against a shared board. Upgrade all board clients together when the schema changes. Sign into the installed Claude and Codex CLIs in each intended OS account. Check `claude auth status` and `codex login status` in the shell that will launch sessions. Provider credentials stay in that account.
+Homebrew's core `gascity` formula supplies Gas City and brings in Beads, Dolt, jq, tmux and flock. Homebrew updates these packages independently. The reference versions for this guide are Gas City **1.5.3**, Beads **1.4.2** and Dolt **2.9.0**. Record actual versions on each host before working against a shared board. Upgrade all board clients together when the schema changes: Beads 1.4 migrates a store that 1.3 made one way (`bd migrate schema`, after a backup made with the older bd), refuses a Dolt older than 2.6.0, and needs Gas City 1.5.2 or later ([Beads 1.4.0 release notes](https://github.com/gastownhall/beads/releases/tag/v1.4.0)). Sign into the installed Claude and Codex CLIs in each intended OS account. Check `claude auth status` and `codex login status` in the shell that will launch sessions. Provider credentials stay in that account.
 
 ## Stage one host
 
@@ -35,7 +35,7 @@ command gc init "$CITY" --no-start --template gastown \
   --providers claude,codex --default-provider claude
 ```
 
-Edit the existing provider tables in the generated `city.toml` before starting any session. The v1.5.1 built-ins default to unrestricted permissions. Set these explicitly, including for the coordinator and pack agents using those providers:
+Edit the existing provider tables in the generated `city.toml` before starting any session. The v1.5.3 built-ins default to unrestricted permissions. Set these explicitly, including for the coordinator and pack agents using those providers:
 
 ```toml
 [providers.claude]
@@ -49,7 +49,7 @@ option_defaults = { permission_mode = "suggest", model = "gpt-6.3-astra" }
 
 Use an implementation identity without branch-protection bypass, and require review on the target branch. Give the reviewer read access. Inspect the resolved configuration with `command gc --city "$CITY" config show`, including pack providers, permission modes, startup hooks, standing sessions and refinery/landing orders. Disable auto-landing and additional worker pools before pointing the city at real repos. Count coordinator, patrol and review sessions against the host budget. Start with a disposable copy and one named worker.
 
-For a manual pilot using the stock v1.5.1 Gas Town pack, add these overrides to the stopped city's `city.toml`. Make Mayor available on demand, and reserve the other seats for explicit dispatch. A zero-agent start preview alone can miss a pool that scales up after the first reconciliation.
+For a manual pilot using the stock v1.5.3 Gas Town pack, add these overrides to the stopped city's `city.toml`. Make Mayor available on demand, and reserve the other seats for explicit dispatch. A zero-agent start preview alone can miss a pool that scales up after the first reconciliation.
 
 ```toml
 [[patches.named_session]]
@@ -116,7 +116,7 @@ nudge = "Review the assigned revision and return the evidence to the dispatcher.
 
 Before dispatch, `command gc --city "$CITY" prime parser-review --strict` should print **Architecture and production readiness review**. When updating an existing city, add the link and reviewer setting while the slot is idle, then verify the rendered prompt before assigning its next PR.
 
-Gas City v1.5.1 selects the runtime **city-wide**. Keep local tmux on each Mac and operate the other cities over an existing verified SSH connection. For a city whose *every* session should run on one remote host, the city setting is `[session] provider = "ssh:builder-a"`. SSH does not distribute a single city's agents across several Macs. [Upstream runtime and transport](https://github.com/gastownhall/gascity/blob/v1.5.1/docs/guides/configuring-an-agent.md)
+Gas City v1.5.3 selects the runtime **city-wide**. Keep local tmux on each Mac and operate the other cities over an existing verified SSH connection. For a city whose *every* session should run on one remote host, the city setting is `[session] provider = "ssh:builder-a"`. SSH does not distribute a single city's agents across several Macs. [Upstream runtime and transport](https://github.com/gastownhall/gascity/blob/v1.5.3/docs/guides/configuring-an-agent.md)
 
 ## Connect the shared work board
 
@@ -137,7 +137,7 @@ For subsequent hosts distribute the first board's non-secret `.beads/metadata.js
 
 ### A Mac with a private database CA
 
-An OpenSSL probe using a CA file and a native Go client using the macOS trust store can get different verification results. For a Mac where the CA is already trusted, use the direct setup above. For an operator who wants trust scoped to this board, Beads 1.3.2 also offers an **experimental** local proxy for an external server. It accepts an explicit PEM CA and verifies the upstream endpoint. The remote Dolt service holds the issues and claims. The proxy runs locally and keeps connection metadata in the board directory.
+An OpenSSL probe using a CA file and a native Go client using the macOS trust store can get different verification results. For a Mac where the CA is already trusted, use the direct setup above. For an operator who wants trust scoped to this board, Beads 1.4.2 also offers an **experimental** local proxy for an external server. It accepts an explicit PEM CA and verifies the upstream endpoint. The remote Dolt service holds the issues and claims. The proxy runs locally and keeps connection metadata in the board directory.
 
 Start with a fresh private board directory for this mode. Obtain the CA from the cluster operator over a trusted channel. Supply `BEADS_PROXIED_SERVER_EXTERNAL_PASSWORD` to the operator’s board commands through the approved credential manager. Keep it out of city startup and model sessions.
 
@@ -374,4 +374,4 @@ When switching an existing attempt, record the issue, approval permalink, owner,
 
 Use a separate OS account or machine, city directory, board **service and storage**, SQL/GitHub identities and approved provider login for client work. A second checkout or database name on the personal server does not establish that boundary. Transfer only an approved, sanitized upstream report. Keep inventory, private issue numbers, host addresses, prompts and credentials out of this repository.
 
-[Upstream installation](https://github.com/gastownhall/gascity/blob/v1.5.1/docs/getting-started/installation.md) · [Gas Town configuration recipes](https://github.com/gastownhall/gascity/blob/v1.5.1/docs/guides/gastown-config-recipes.md) · [Beads server configuration](https://github.com/gastownhall/beads/blob/v1.3.2/docs/architecture/dolt.md)
+[Upstream installation](https://github.com/gastownhall/gascity/blob/v1.5.3/docs/getting-started/installation.md) · [Gas Town configuration recipes](https://github.com/gastownhall/gascity/blob/v1.5.3/docs/guides/gastown-config-recipes.md) · [Beads server configuration](https://github.com/gastownhall/beads/blob/v1.4.2/docs/architecture/dolt.md)

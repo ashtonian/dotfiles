@@ -181,7 +181,7 @@ the next sync loads it, or run `dotfiles apply` at the Mac.
 Tests and config validation:
 
 ```sh
-python3 -m unittest tests.test_dotfiles.OtelAgent
+python3 -m unittest tests.test_telemetry.OtelAgent
 
 # validate the config with the pinned binary; dummy values stand in for serve's
 OTEL_AGENT_GATEWAY=https://gateway.example OTEL_AGENT_TOKEN=$(printf 'a%.0s' {1..48}) \
@@ -331,4 +331,5 @@ and reloads the collector on the new release.
 | [lib_sh/launch-agent.sh](../lib_sh/launch-agent.sh) | `configure` and `install` restart a loaded collector, or run apply to install it |
 | [sync.sh](../sync.sh) | `sync_otel_agent` runs `otel-agent converge` after every apply |
 | [features/agents.opencode/home/.config/opencode/opencode.jsonc](../features/agents.opencode/home/.config/opencode/opencode.jsonc) | OpenCode's OTel plugin |
-| [tests/test_dotfiles.py](../tests/test_dotfiles.py) | `OtelAgent` tests, and the sync step in `Sync` |
+| [tests/test_telemetry.py](../tests/test_telemetry.py) | `OtelAgent` tests |
+| [tests/test_sync.py](../tests/test_sync.py) | The sync step, in `Sync` |

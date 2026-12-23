@@ -339,8 +339,8 @@ way.
 Tests:
 
 ```sh
-python3 -B -m unittest tests.test_dotfiles.MuxyReconcile -v
-python3 -B -m unittest tests.test_dotfiles.RealFeatures -v   # the feature, applied by the engine
+python3 -B -m unittest tests.test_muxy.MuxyReconcile -v
+python3 -B -m unittest tests.test_engine.RealFeatures -v   # the feature, applied by the engine
 ```
 
 `MuxyReconcile` runs the command against temporary profiles, with stand-ins for `ssh -G`,
@@ -448,4 +448,5 @@ Troubleshooting:
 | [features/tool.muxy/home/.local/bin/muxy](../features/tool.muxy/home/.local/bin/muxy) | The wrapper |
 | [features/tool.muxy/home/.local/bin/muxy-reconcile](../features/tool.muxy/home/.local/bin/muxy-reconcile) | The reconciler: list and settings parsing, resolution, matching, Muxy checks, the report or the write |
 | [features/tool.muxy/launchagents/com.ashtonian.muxy-reconcile.plist](../features/tool.muxy/launchagents/com.ashtonian.muxy-reconcile.plist) | The LaunchAgent template |
-| [tests/test_dotfiles.py](../tests/test_dotfiles.py) (`MuxyReconcile`, `RealFeatures`) | Behaviour against Muxy's own parser; the feature applied by the engine |
+| [tests/test_muxy.py](../tests/test_muxy.py) (`MuxyReconcile`) | Behaviour against Muxy's own parser |
+| [tests/test_engine.py](../tests/test_engine.py) (`RealFeatures`) | The feature applied by the engine |

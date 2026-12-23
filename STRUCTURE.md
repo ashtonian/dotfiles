@@ -26,12 +26,18 @@ This file maps the checked-in implementation.
 ├── internal/gorules/        # The ruleguard rules golangci-lint runs
 ├── internal/driveexec/      # drive-exec: start a job's command, pass stop signals on, start nothing while a drive without a grant is mounted; the grant probe and check (standard library only)
 ├── features/<id>/           # feature.toml, home/ (mirrors $HOME), fragments such as gitconfig, launchagents/, prefs files
-├── profiles/                # Named feature sets: base, dev, desktop, server, work, studio
-├── .github/workflows/ci.yml # Engine lint and tests on macOS and Ubuntu; shell suite on macOS; Finder checks on macOS 27
+├── profiles/                # Named feature sets, one file each (README.md, Profiles and machines)
+├── .github/workflows/ci.yml # Engine lint and tests on macOS and Ubuntu; shell suite and script lint on macOS; Finder checks on macOS 27
 ├── .github/scripts/tested-merge.sh # Lets a push to master skip the jobs its tested pull request merge already passed
+├── .github/scripts/lint.py  # shellcheck, zsh -n, Ruff and actionlint over the scripts git tracks
+├── .github/scripts/install-linters.sh # The pinned linters, each checked against its SHA-256
+├── .github/scripts/run-suite.py # The Python suite, failing on a skip the workflow does not allow
+├── .github/actionlint.yaml  # The runner label actionlint does not know
+├── .github/dependabot.yml   # One grouped pull request a month for the actions, one for the Go modules
+├── ruff.toml                # The oldest Python the scripts run on, and their line width
 ├── bin/                     # Executable entry points
 ├── lib_sh/                  # Libraries sourced by Zsh or config.sh
-├── tests/test_dotfiles.py   # Regression suite
+├── tests/                   # Regression suite: one test_<area>.py per area; support.py holds what they share
 ├── docs/OPERATIONS.md       # Configuration and operations
 ├── docs/AGENT-TELEMETRY.md  # Agent OpenTelemetry to the cluster (otel-agent)
 ├── docs/HOST-METRICS.md     # Hardware metrics to the cluster (macos.host-metrics)
@@ -41,19 +47,12 @@ This file maps the checked-in implementation.
 ├── docs/NIGHT-SHIFT.md      # Night Shift on all day at one temperature (macos.night-shift)
 ├── docs/PASSKEYS.md         # Passkey prompts off (browser.passkeys-off)
 ├── docs/MOUSE.md            # The G502 X's buttons, programmed into the mouse (bin/g502-onboard)
-├── docs/MUXY.md            # The other Macs as Muxy remote servers (tool.muxy)
-├── Software.md              # Historical software notes
-├── software_list.md         # Historical installed-package snapshot
-├── chrome_extensions.md     # Browser inventory instructions
-└── win10/                   # Legacy Windows package script
+└── docs/MUXY.md             # The other Macs as Muxy remote servers (tool.muxy)
 
 ~/.sync/                    # Separate repos, outside the dotfiles repo
 ├── mackup/<LocalHostName>/  # Earlier app backups; sync no longer runs Mackup (rollout step 8)
 └── colorls/                 # Theme checkout
 ```
-
-The older `.zshrc.omz-backup` is retained as a historical reference. It is not
-sourced by the modular Zsh configuration.
 
 ## Features
 
@@ -116,7 +115,7 @@ A feature's `hooks/` holds the scripts its `[hooks]` and `[check]` tables name
 | `tool.helm` | base | darwin, linux | `~/.config/helm/registry/config.json`, created once by its apply hook (0600, a placeholder entry) and never linked, copied or changed after, since `helm registry login` writes to it; its check reports one that names no registry or that other users can read; setting `helm.registry_config` (`HELM_REGISTRY_CONFIG`) |
 | `tool.htop` | base | darwin, linux | copies `~/.config/htop/htoprc` |
 | `tool.mise` | base | all | `~/.config/mise/conf.d/dotfiles.toml` (the pinned Go and default Node); settings `go.toolchain` (`GOTOOLCHAIN`) and `mise.canary` |
-| `tool.muxy` | desktop | darwin | `~/.local/bin/muxy` (held while `~/.local/bin/.muxy` exists), `~/.local/bin/muxy-reconcile`; LaunchAgent `com.ashtonian.muxy-reconcile` (with Muxy.app and Homebrew's python3); settings `muxy.reconcile` (`apply`, or `report` per Mac) and `muxy.exclude_servers`; 9 Muxy settings ([muxy.toml](features/tool.muxy/muxy.toml)): Dracula dark and light themes, FiraCode Nerd Font in the terminal and composer, terminal font size 14, copy on select, agent sessions shown, tips hidden, in-app browser on; Brewfile: 2 cask (Muxy, FiraCode Nerd Font), 1 brew |
+| `tool.muxy` | desktop | darwin | `~/.local/bin/muxy` (held while `~/.local/bin/.muxy` exists), `~/.local/bin/muxy-reconcile`; LaunchAgent `com.ashtonian.muxy-reconcile` (with Muxy.app and Homebrew's python3); settings `muxy.reconcile` (`apply`, or `report` per Mac) and `muxy.exclude_servers`; 9 Muxy settings ([muxy.toml](features/tool.muxy/muxy.toml)): Dracula dark and light themes, FiraCode Nerd Font in the terminal and composer, terminal font size 16, copy on select, agent sessions shown, tips hidden, in-app browser on; Brewfile: 2 cask (Muxy, FiraCode Nerd Font), 1 brew |
 
 Edit linked files in place. A feature's prefs file (`[provides.prefs]`) lists
 the app settings it owns, one `key = value` line each; apply sets each one
@@ -161,7 +160,6 @@ snippet caches. The weekly updater fast-forwards Zinit core, then runs
 | --------- | ------------ |
 | [echos.sh](lib_sh/echos.sh) | ok, bot, running, warn, error, color variables |
 | [funcs.sh](lib_sh/funcs.sh) | `gitnr`, `mkd`, `fs`, `server`, `digs`, `whoisport`, `whodat`, `getem`, SSH/GPG helpers, AWS profiles, software exporters, `install_brewfiles` |
-| [requirers.sh](lib_sh/requirers.sh) | Package requirements used by `config.sh` |
 | [claude.sh](lib_sh/claude.sh) | Session helpers and prompt wrappers for docs, review, tests, maintenance, and PR preparation |
 | [iterm2.sh](lib_sh/iterm2.sh) | Terminal titles, badges, Claude/iTerm helpers |
 | [opencode.sh](lib_sh/opencode.sh) | `oc` attaches in $PWD; `ocweb` opens the UI and copies its password |
@@ -189,7 +187,9 @@ chrome_list_ext_md --browser chrome -o /tmp/chrome-extensions.md
 the current directory. Browser export reads only the Default profile; pass
 `--browser` explicitly (the implementation defaults to Brave). Package exports
 include installed dependencies and are snapshots, not installation manifests.
-Review output before publishing.
+The browser values are `chrome`, `brave` and `vivaldi`. Review output before
+publishing: a list of installed extensions or packages can name work tools and
+personal services.
 
 `assume_role ROLE_ARN SESSION_NAME PROFILE_NAME [REGION]` obtains an AWS session
 and passes JSON over stdin to `bin/aws-profile`. The default region is us-east-1.
