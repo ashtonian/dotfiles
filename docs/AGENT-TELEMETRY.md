@@ -43,12 +43,18 @@ reads, possibly to one only the new release understands. Two steps keep the
 binary and the config together:
 
 1. Every sync runs `otel-agent converge` right after `dotfiles apply`. It
-   installs the pinned release if it is missing, removes other releases, and
+   installs the pinned release if it is missing, removes the other releases it
+   installed (the `<version>_<platform>` directories under
+   `OTEL_AGENT_LIBEXEC`, and nothing else there), and
    restarts the collector (`launchctl kickstart -k`) when the release, the
    config, the set or content of its `conf.d` fragments, or `bin/otel-agent`
    differ from what the running collector started from (`serve` records a
    fingerprint of them in
-   `~/.local/state/otel-agent/serving`). A changed LaunchAgent template needs
+   `~/.local/state/otel-agent/serving`), or when the collector does not answer
+   its health check. It then waits `OTEL_AGENT_HEALTH_TIMEOUT` for the
+   restarted collector to answer and exits 70 when it does not, so a collector
+   that exits on its configuration is a failed converge, not a finished one.
+   A changed LaunchAgent template needs
    no fingerprint: `dotfiles apply` reloads the job itself.
    A Mac that never enrolled is skipped; one enrolled before host names fails
    with `no host name configured` until it is enrolled again (see
@@ -74,6 +80,9 @@ so macOS asks for the Local Network grant once per release on each Mac.
 | Config fragments | `conf.d/*.yaml` beside `OTEL_AGENT_CONFIG` | none | Passed to the collector after the config, in name order, as further `--config` files. The collector merges them: maps merge key by key, a list replaces the one before it. A feature adds a receiver and pipeline this way (`macos.host-metrics`); a fragment must not redefine a pipeline or list another fragment uses. |
 | `OTEL_AGENT_HOST` | environment | unset | Overrides the enrolled host name for `serve`; validated like it. |
 | `OTEL_AGENT_KUBE_CONTEXT` | environment | kubectl's current context | Context `otel-agent enroll` reads the cluster with; `--context` overrides it. |
+| `OTEL_AGENT_CONNECT_TIMEOUT` | environment, whole seconds, at least 1 | `15` | How long a release download may take to connect. |
+| `OTEL_AGENT_DOWNLOAD_TIMEOUT` | environment, whole seconds, at least 1 | `600` | How long one attempt at a release download may take; no further attempt starts once this long has passed since the first. Bounds `serve`, which the LaunchAgent runs, so a stalled connection cannot hold the job. |
+| `OTEL_AGENT_HEALTH_TIMEOUT` | environment, whole seconds, 0 or more | `30` | How long `converge` waits for a collector it restarted to answer its health check; `0` checks once. |
 | Collector | `bin/otel-agent` | `otelcol-contrib` 0.165.0, `darwin_arm64` or `darwin_amd64` by `uname -m`, SHA-256 pinned per platform | The contrib distribution, for the `file_storage` extension. Its version may differ from the gateway's; OTLP is compatible across them. |
 | Receivers | `config.yaml` | `127.0.0.1:4318` (HTTP), `127.0.0.1:4317` (gRPC) | Loopback only. |
 | Health / self-metrics | `config.yaml` | `127.0.0.1:13134` / `127.0.0.1:8889` | Read by `otel-agent status`. |
@@ -131,7 +140,8 @@ otel-agent ping                          # send one test event ({service_name="o
 
 `enroll` never prints the token. Exit statuses: 64 usage, 65 bad input or
 checksum, 69 a download or the cluster unavailable, 70 a release that does not
-run here, 78 not enrolled or not configured.
+run here or a collector that does not serve after `converge` restarted it,
+78 not enrolled, not configured, or a timeout setting that is not a number.
 
 Any OTLP client on the Mac can send to `http://127.0.0.1:4318` (HTTP) or
 `127.0.0.1:4317` (gRPC) without credentials.
@@ -218,6 +228,17 @@ and reloads the collector on the new release.
 
 **Failure modes:**
 
+- *`converge` exits 70 with `restarted the collector ... it does not answer`.*
+  The collector started and exited, or never bound its health port.
+  `otel-agent status` shows the service state; the reason is in
+  `~/Library/Logs/otel-agent/collector.stderr.log`, most often a config or
+  `conf.d` fragment the collector rejects (`otel-agent check` validates them
+  without starting it). Fix it and run `otel-agent converge` again. A Mac that
+  is slow to start the collector raises `OTEL_AGENT_HEALTH_TIMEOUT`.
+- *`install` or `serve` exits 69 with `downloading ... failed`.* The release
+  host did not connect within `OTEL_AGENT_CONNECT_TIMEOUT` or an attempt ran
+  past `OTEL_AGENT_DOWNLOAD_TIMEOUT`. launchd starts `serve` again; on a slow
+  link raise the download timeout in the environment `converge` runs with.
 - *`health: unreachable`, `service: loaded, not running`.* `serve` refused to
   start; the stderr log says why. `no host name configured` or `no gateway
   configured`: run `otel-agent enroll HOST`. launchd does not restart a Mac

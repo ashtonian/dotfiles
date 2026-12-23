@@ -11,7 +11,8 @@
 #                                and the LaunchAgents apply installed last ended, on
 #                                every run; SMART once HOST_METRICS_SMART_INTERVAL has
 #                                passed, each smartctl call bounded by
-#                                HOST_METRICS_SMARTCTL_TIMEOUT
+#                                HOST_METRICS_SMARTCTL_TIMEOUT, then ended with TERM
+#                                and, HOST_METRICS_SMARTCTL_KILL_AFTER later, with KILL
 #   host-metrics status          the three jobs, what the collector scrapes, and how
 #                                old each textfile is
 #   host-metrics check           the feature's check: whether the collector's target
@@ -253,20 +254,39 @@ smart_due() {
     (( age + 30 >= $1 ))
 }
 
-# bounded SECONDS COMMAND... runs COMMAND, ending it once it runs past SECONDS;
-# timed_out says whether it did.
+# The watchdog below sends this to stop a wait for a command KILL did not end.
+trap : USR1
+
+# bounded SECONDS COMMAND... runs COMMAND, ending it once it runs past SECONDS:
+# with TERM, then, kill_after seconds later, with KILL, which a command that
+# ignores TERM or sits in a read still obeys. timed_out says whether it was
+# ended. One that KILL has not ended kill_after seconds later is stuck in the
+# kernel, and nothing can end it: bounded stops waiting, and abandoned holds
+# its process ID. So a run lasts at most SECONDS plus twice kill_after.
 bounded() {
     local seconds=$1 pid watchdog status=0
     shift
+    timed_out=0
+    abandoned=
     "$@" &
     pid=$!
-    (sleep "$seconds" && kill -TERM "$pid" 2>/dev/null) &
+    (
+        sleep "$seconds" || exit 1
+        kill -TERM "$pid" 2>/dev/null || exit 1
+        sleep "$kill_after" || exit 0
+        kill -KILL "$pid" 2>/dev/null || exit 0
+        sleep "$kill_after" || exit 0
+        kill -USR1 "$$" 2>/dev/null
+        exit 0
+    ) &
     watchdog=$!
     wait "$pid" || status=$?
-    # Ending the watchdog's sleep ends the watchdog without its kill, so it
-    # exits 0 only when it ended the command.
+    if kill -0 "$pid" 2>/dev/null; then
+        abandoned=$pid
+    fi
+    # Ending the watchdog's sleep ends the watchdog where it is, so it exits 0
+    # only once it has signalled the command.
     pkill -P "$watchdog" 2>/dev/null || true
-    timed_out=0
     if wait "$watchdog" 2>/dev/null; then
         timed_out=1
     fi
@@ -382,11 +402,26 @@ smart_version='"json_format_version=\"\(.json_format_version | map(tostring) | j
 # (docs/HOST-METRICS.md). Every disk gets its exit status, so one that stops
 # answering shows instead of vanishing.
 smart_device() {
-    local disk=$1 json=$work/$1.json status=0 dev size
+    local disk=$1 json=$work/$1.json status=0 dev size stuck=$state/smartctl.$1.pid earlier=
     dev="device=\"$disk\""
+    # A smartctl that KILL did not end is still in its read of this disk.
+    # Another would join it there, one more every interval.
+    if [[ -f $stuck ]]; then
+        IFS= read -r earlier <"$stuck" || true
+        if [[ $earlier =~ ^[0-9]+$ && $(ps -o command= -p "$earlier" 2>/dev/null) == *smartctl* ]]; then
+            log "an earlier smartctl (pid $earlier) is still reading $disk and cannot be ended; not starting another"
+            sample smartctl_device_smartctl_exit_status "$dev" 2
+            return 0
+        fi
+        rm -f "$stuck"
+    fi
     bounded "$smartctl_timeout" smartctl --json --info --health --attributes --capabilities \
         --tolerance=verypermissive --nocheck=standby --format=brief --log=error "/dev/$disk" \
         >"$json" 2>/dev/null || status=$?
+    if [[ -n $abandoned ]]; then
+        printf '%s\n' "$abandoned" >"$stuck"
+        log "smartctl (pid $abandoned) did not end on KILL while reading $disk; left running"
+    fi
     # Exit bits 0 (the command line was refused, as for a device type smartctl
     # cannot drive) and 1 (the device did not open, or is in standby) mean no
     # data; a read that did not finish or left no JSON counts as bit 1. Bit 2
@@ -448,6 +483,7 @@ cmd_collect() {
     local interval failed=0
     interval=$(setting HOST_METRICS_SMART_INTERVAL 60 86400)
     smartctl_timeout=$(setting HOST_METRICS_SMARTCTL_TIMEOUT 1 300)
+    kill_after=$(setting HOST_METRICS_SMARTCTL_KILL_AFTER 1 60)
     mkdir -p "$textfile"
     collect_thermal || failed=1
     collect_battery || failed=1

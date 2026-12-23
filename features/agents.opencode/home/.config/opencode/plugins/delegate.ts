@@ -13,7 +13,13 @@
  *   exit          the worker's exit code, written once it exits
  *   result.md     the worker's final message
  *   cancelled     present when delegate_cancel stopped the job
- *   notified      present once the owner session has been told it finished
+ *   notifying     present while a completion notice is being delivered
+ *   notice.json   the delivery attempts so far, while the notice is undelivered
+ *   notified      present once the notice is settled: delivered, or dropped
+ *
+ * $DELEGATE_STATE_DIR/active/<id> is an empty file for each job the sweeper
+ * still has work for: one that is running, or finished with its notice
+ * unsettled. The sweep and the running count read only those jobs.
  *
  * Usage, configuration and operations: features/agents.opencode/README.md.
  */
@@ -55,8 +61,15 @@ const config = {
   pollMs: positiveInt(env.DELEGATE_POLL_MS, 5000),
   resultChars: positiveInt(env.DELEGATE_RESULT_CHARS, 12000),
   retentionDays: positiveInt(env.DELEGATE_RETENTION_DAYS, 14),
+  maxJobs: positiveInt(env.DELEGATE_MAX_JOBS, 200),
+  pruneMs: positiveInt(env.DELEGATE_PRUNE_MS, 3_600_000),
+  noticeTimeoutMs: positiveInt(env.DELEGATE_NOTICE_TIMEOUT_MS, 30_000),
+  noticeAttempts: positiveInt(env.DELEGATE_NOTICE_ATTEMPTS, 300),
 }
+// The longest wait between two attempts to deliver one notice.
+const NOTICE_RETRY_MAX_MS = 300_000
 const jobsDir = path.join(config.stateDir, "jobs")
+const activeDir = path.join(config.stateDir, "active")
 const JOB_ID = /^(claude|codex)-\d{8}-\d{6}-[0-9a-f]{4}$/
 
 // Runs the worker with the brief on stdin and records its exit code atomically,
@@ -142,21 +155,57 @@ function writeJob(job: Job): void {
   fs.renameSync(tmp, jobFile(job.id, "job.json"))
 }
 
-function listJobs(): Job[] {
-  let ids: string[]
+function tryReadJob(id: string): Job | undefined {
   try {
-    ids = fs.readdirSync(jobsDir).filter((id) => JOB_ID.test(id))
+    return readJob(id)
+  } catch {
+    return undefined
+  }
+}
+
+// The job ids a directory names, in the order the jobs started: an id carries
+// its job's start time after the worker's name.
+function jobIDs(dir: string): string[] {
+  const started = (id: string) => id.slice(id.indexOf("-") + 1)
+  try {
+    const ids = fs.readdirSync(dir).filter((id) => JOB_ID.test(id))
+    return ids.sort((a, b) => started(a).localeCompare(started(b)))
   } catch {
     return []
   }
-  const jobs = ids.flatMap((id) => {
-    try {
-      return [readJob(id)]
-    } catch {
-      return []
-    }
+}
+
+// The newest LIMIT jobs, oldest first, found from the names: only they are read.
+function recentJobs(limit: number): Job[] {
+  return jobIDs(jobsDir)
+    .slice(-limit)
+    .flatMap((id) => tryReadJob(id) ?? [])
+}
+
+// ── active set ───────────────────────────────────────────────────────────────
+
+function activate(id: string): void {
+  fs.closeSync(fs.openSync(path.join(activeDir, id), "w", 0o600))
+}
+
+function settle(id: string): void {
+  fs.rmSync(path.join(activeDir, id), { force: true })
+}
+
+function activeJobs(): Job[] {
+  return jobIDs(activeDir).flatMap((id) => {
+    const job = tryReadJob(id)
+    // A marker without a record has nothing left to sweep.
+    if (!job) settle(id)
+    return job ?? []
   })
-  return jobs.sort((a, b) => a.startedAt.localeCompare(b.startedAt))
+}
+
+// A job needs the sweeper until it is finalized and its notice is settled. A
+// cancelled job gets no notice: whoever cancelled it knows.
+function needsSweeper(job: Job): boolean {
+  if (!job.state) return true
+  return job.state !== "cancelled" && !fs.existsSync(jobFile(job.id, "notified"))
 }
 
 function readText(file: string): string | undefined {
@@ -350,7 +399,7 @@ function workerEnv(job: Job): NodeJS.ProcessEnv {
 }
 
 function runningJobs(): Job[] {
-  return listJobs().filter((job) => !job.state && inspect(job).state === "running")
+  return activeJobs().filter((job) => !job.state && inspect(job).state === "running")
 }
 
 function resolveCwd(cwd: string): string {
@@ -393,6 +442,9 @@ function startJob(input: StartInput, owner: Owner): Job {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   fs.writeFileSync(jobFile(job.id, "prompt.md"), input.task, { mode: 0o600 })
   writeJob(job)
+  // Before the worker exists: a server that dies here leaves a job the sweeper
+  // reports as lost, never a worker nobody watches.
+  activate(job.id)
 
   const child = spawn("/bin/sh", ["-c", WRAPPER, "delegate-job", ...command(job)], {
     cwd: job.cwd,
@@ -439,69 +491,266 @@ function signalGroup(pid: number, signal: NodeJS.Signals): void {
   }
 }
 
-function pruneOldJobs(): void {
+// maintain keeps the job records bounded and the active set whole. A settled
+// job is removed once it settled more than retentionDays ago, and so are the
+// oldest settled jobs beyond maxJobs; a job the sweeper still has work for is
+// never removed. A job that needs the sweeper and has no marker, as one whose
+// server died before writing it, gets its marker back. It reads the record of
+// every job outside the active set, which maxJobs bounds.
+function maintain(): void {
+  const active = new Set(jobIDs(activeDir))
+  const settled: { id: string; at: number }[] = []
+  for (const id of jobIDs(jobsDir)) {
+    if (active.has(id)) continue
+    const job = tryReadJob(id)
+    if (!job) {
+      // A directory without a record, left by a start that was interrupted.
+      settled.push({ id, at: modified(path.join(jobsDir, id)) })
+    } else if (needsSweeper(job)) {
+      activate(id)
+    } else {
+      settled.push({ id, at: settledAt(job) })
+    }
+  }
+  settled.sort((a, b) => a.at - b.at)
   const cutoff = Date.now() - config.retentionDays * 86_400_000
-  for (const job of listJobs()) {
-    if (job.finishedAt && Date.parse(job.finishedAt) < cutoff) {
+  const excess = settled.length - config.maxJobs
+  settled.forEach((job, index) => {
+    if (index < excess || job.at < cutoff) {
       fs.rmSync(path.join(jobsDir, job.id), { recursive: true, force: true })
     }
+  })
+}
+
+// When a job needed nothing more: when its notice was settled, which
+// `notified` opens with, so a result whose notice arrived late is still there
+// to read; else when it finished.
+function settledAt(job: Job): number {
+  const noticed = Date.parse((readText(jobFile(job.id, "notified")) ?? "").split(" ")[0])
+  return Number.isFinite(noticed) ? noticed : Date.parse(job.finishedAt ?? job.startedAt)
+}
+
+function modified(file: string): number {
+  try {
+    return fs.statSync(file).mtimeMs
+  } catch {
+    return 0
   }
 }
 
 // ── completion notices ───────────────────────────────────────────────────────
 
 // One sweeper per server process. The plugin is instantiated once per project
-// instance, so the module-level state keeps a single timer, and the exclusive
-// `notified` file keeps any overlap from sending a notice twice.
+// instance, so the module-level state keeps a single timer. Server processes
+// that share the state directory each run one, and the `notifying` file keeps
+// two of them from delivering the same notice at once.
 let client: PluginInput["client"] | undefined
 let sweeper: ReturnType<typeof setInterval> | undefined
 let sweeping = false
+let maintainAt = 0
 
 async function sweep(): Promise<void> {
   if (sweeping || !client) return
   sweeping = true
   try {
-    for (const job of listJobs()) {
+    if (Date.now() >= maintainAt) {
+      maintain()
+      maintainAt = Date.now() + config.pruneMs
+    }
+    for (const job of activeJobs()) {
       if (!job.state) {
         const outcome = inspect(job)
         if (outcome.state === "running") continue
         finalize(job, outcome)
       }
-      if (job.state !== "cancelled") await notifyOnce(job)
+      if (job.state === "cancelled" || (await notify(job))) settle(job.id)
     }
   } finally {
     sweeping = false
   }
 }
 
-async function notifyOnce(job: Job): Promise<void> {
-  const marker = jobFile(job.id, "notified")
-  try {
-    fs.closeSync(fs.openSync(marker, "wx"))
-  } catch {
-    return
-  }
-  const res = await client!.session.promptAsync({
-    path: { id: job.owner.sessionID },
-    query: { directory: job.owner.directory },
-    body: { agent: job.owner.agent, parts: [{ type: "text", text: notice(job) }] },
-  })
-  if (!res.error) return
-  const status = res.response?.status
-  if (status === 404) {
-    await log("warn", `owner session ${job.owner.sessionID} of job ${job.id} no longer exists; notice dropped`)
-    return
-  }
-  // Release the claim so the next sweep retries.
-  fs.rmSync(marker, { force: true })
-  await log("warn", `could not notify session ${job.owner.sessionID} about job ${job.id} (HTTP ${status ?? "?"})`)
+// What is known about a notice that is not settled yet.
+interface NoticeProgress {
+  attempts: number
+  // Epoch milliseconds before which no further attempt is made.
+  retryAt: number
+  // An attempt ended without an answer, so the session may hold the notice.
+  uncertain: boolean
 }
 
-function notice(job: Job): string {
+type Delivery =
+  | { kind: "delivered" }
+  | { kind: "gone" }
+  // The server answered with an error: the session did not get the notice.
+  | { kind: "refused"; detail: string }
+  // No answer: the request may or may not have arrived.
+  | { kind: "unknown"; detail: string }
+
+function readProgress(id: string): NoticeProgress {
+  const fresh = { attempts: 0, retryAt: 0, uncertain: false }
+  try {
+    const read = JSON.parse(fs.readFileSync(jobFile(id, "notice.json"), "utf8"))
+    if (!Number.isInteger(read.attempts) || !Number.isFinite(read.retryAt)) return fresh
+    return { attempts: read.attempts, retryAt: read.retryAt, uncertain: read.uncertain === true }
+  } catch {
+    return fresh
+  }
+}
+
+function writeAtomic(file: string, text: string): void {
+  fs.writeFileSync(`${file}.tmp`, text, { mode: 0o600 })
+  fs.renameSync(`${file}.tmp`, file)
+}
+
+// The marker of a delivery in flight: who holds it, and what tells this file
+// from one that has replaced it.
+interface Claim {
+  pid: number
+  mtimeMs: number
+  ino: number
+}
+
+function readClaim(marker: string): Claim | undefined {
+  try {
+    const text = fs.readFileSync(marker, "utf8")
+    const stat = fs.statSync(marker)
+    return { pid: Number.parseInt(text, 10), mtimeMs: stat.mtimeMs, ino: stat.ino }
+  } catch {
+    return undefined
+  }
+}
+
+// claim takes a job's in-flight marker, so one sweeper delivers its notice at
+// a time. It returns undefined while another delivery is in flight, and
+// otherwise whether an earlier one was interrupted: its server died, or it
+// outlived twice the delivery timeout, so nobody recorded how it ended.
+function claim(id: string): { interrupted: boolean } | undefined {
+  const marker = jobFile(id, "notifying")
+  const held = readClaim(marker)
+  if (held) {
+    // A marker just created may not hold its pid yet; its age still counts.
+    const live = Number.isInteger(held.pid) ? alive(held.pid) : true
+    if (live && Date.now() - held.mtimeMs < 2 * config.noticeTimeoutMs) return undefined
+    if (!takeOver(marker, held)) return undefined
+  }
+  try {
+    fs.writeFileSync(marker, `${process.pid}\n`, { flag: "wx", mode: 0o600 })
+  } catch {
+    return undefined
+  }
+  return { interrupted: held !== undefined }
+}
+
+// takeOver removes a marker judged stale, if it is still the one that was
+// judged. Two sweepers can judge the same marker stale; the slower one's
+// rename then moves the faster one's new marker, which is told apart and put
+// back, so the faster one keeps the delivery.
+function takeOver(marker: string, judged: Claim): boolean {
+  const moved = `${marker}.${process.pid}`
+  try {
+    fs.renameSync(marker, moved)
+  } catch {
+    return false
+  }
+  const found = readClaim(moved)
+  const same =
+    found !== undefined && found.ino === judged.ino && found.mtimeMs === judged.mtimeMs && Object.is(found.pid, judged.pid)
+  if (!same) {
+    try {
+      fs.linkSync(moved, marker)
+    } catch {
+      // Another sweeper has claimed the job meanwhile.
+    }
+  }
+  fs.rmSync(moved, { force: true })
+  return same
+}
+
+// notify delivers a finished job's notice to its owner session and reports
+// whether the notice is settled: delivered, or dropped because the session is
+// gone or every attempt failed. Until then each sweep tries again, after a
+// delay that doubles from the poll interval to NOTICE_RETRY_MAX_MS, so a
+// transport error or a restart never loses a notice. A notice sent after an
+// attempt that ended without an answer says it may be a repeat.
+async function notify(job: Job): Promise<boolean> {
+  if (fs.existsSync(jobFile(job.id, "notified"))) return true
+  const progress = readProgress(job.id)
+  if (Date.now() < progress.retryAt) return false
+  const held = claim(job.id)
+  if (!held) return false
+  const repeat = progress.uncertain || held.interrupted
+  const delivery = await deliver(job, repeat)
+  const session = `session ${job.owner.sessionID}`
+  if (delivery.kind === "delivered") {
+    settleNotice(job.id, "delivered")
+    return true
+  }
+  if (delivery.kind === "gone") {
+    settleNotice(job.id, `dropped: owner ${session} no longer exists`)
+    await log("warn", `owner ${session} of job ${job.id} no longer exists; notice dropped`)
+    return true
+  }
+  const attempts = progress.attempts + 1
+  if (attempts >= config.noticeAttempts) {
+    settleNotice(job.id, `dropped: undelivered after ${attempts} attempts (${delivery.detail})`)
+    await log("error", `gave up notifying ${session} about job ${job.id} after ${attempts} attempts (${delivery.detail}); delegate_result still reads it`)
+    return true
+  }
+  const wait = Math.min(config.pollMs * 2 ** Math.min(attempts - 1, 20), NOTICE_RETRY_MAX_MS)
+  const next: NoticeProgress = { attempts, retryAt: Date.now() + wait, uncertain: repeat || delivery.kind === "unknown" }
+  writeAtomic(jobFile(job.id, "notice.json"), JSON.stringify(next))
+  fs.rmSync(jobFile(job.id, "notifying"), { force: true })
+  await log("warn", `could not notify ${session} about job ${job.id} (${delivery.detail}); attempt ${attempts} of ${config.noticeAttempts}, next in ${Math.round(wait / 1000)}s`)
+  return false
+}
+
+// The record of how the notice ended goes first: a server that dies after it
+// leaves a settled notice, and one that dies before it an interrupted attempt.
+function settleNotice(id: string, how: string): void {
+  writeAtomic(jobFile(id, "notified"), `${new Date().toISOString()} ${how}\n`)
+  fs.rmSync(jobFile(id, "notice.json"), { force: true })
+  fs.rmSync(jobFile(id, "notifying"), { force: true })
+}
+
+async function deliver(job: Job, repeat: boolean): Promise<Delivery> {
+  const abort = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  // The race ends the wait even when the request ignores the abort.
+  const overdue = new Promise<"overdue">((resolve) => {
+    timer = setTimeout(() => {
+      abort.abort()
+      resolve("overdue")
+    }, config.noticeTimeoutMs)
+  })
+  try {
+    const sent = client!.session.promptAsync({
+      path: { id: job.owner.sessionID },
+      query: { directory: job.owner.directory },
+      body: { agent: job.owner.agent, parts: [{ type: "text", text: notice(job, repeat) }] },
+      signal: abort.signal,
+    })
+    const res = await Promise.race([sent, overdue])
+    if (res === "overdue") return { kind: "unknown", detail: `no answer within ${config.noticeTimeoutMs} ms` }
+    if (!res.error) return { kind: "delivered" }
+    const status = res.response?.status
+    if (status === 404) return { kind: "gone" }
+    return status ? { kind: "refused", detail: `HTTP ${status}` } : { kind: "unknown", detail: "no response" }
+  } catch (err) {
+    return { kind: "unknown", detail: oneLine(String(err)) }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function notice(job: Job, repeat: boolean): string {
   const lines = [
     `[delegate] Job ${job.id} finished: ${job.state}. ${job.worker}/${job.modelAlias}, ${job.access} access, "${job.title}".`,
   ]
   if (job.error) lines.push(`Error: ${clip(job.error, 500)}`)
+  if (repeat) {
+    lines.push(`An earlier delivery of this notice may have reached you. If you have already handled job "${job.id}", do nothing more.`)
+  }
   lines.push(
     "This is an automated notice, not a message from the user.",
     `Call delegate_result with job "${job.id}" to read the outcome before reporting it or planning the next step.`,
@@ -574,9 +823,10 @@ async function approveWrite(context: any, job: { worker: Worker; modelAlias: str
 
 export const DelegatePlugin: Plugin = async (input) => {
   client = input.client
-  fs.mkdirSync(jobsDir, { recursive: true, mode: 0o700 })
+  for (const dir of [jobsDir, activeDir]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   if (!sweeper) {
-    pruneOldJobs()
+    maintain()
+    maintainAt = Date.now() + config.pruneMs
     sweeper = setInterval(() => {
       sweep().catch((err) => log("error", `sweep failed: ${err}`))
     }, config.pollMs)
@@ -652,7 +902,7 @@ export const DelegatePlugin: Plugin = async (input) => {
         },
         async execute(args) {
           if (!args.job) {
-            const jobs = listJobs().slice(-15)
+            const jobs = recentJobs(15)
             if (!jobs.length) return "No delegated jobs yet."
             return jobs.map((job) => summaryLine(job, job.state ?? inspect(job).state)).join("\n")
           }

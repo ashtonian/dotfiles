@@ -57,7 +57,8 @@ $XDG_STATE_HOME/muxy-reconcile/managed.json), MUXY_RECONCILE_LOG (default
 ~/Library/Logs/muxy-reconcile/muxy-reconcile.log), MUXY_RECONCILE_LOG_MAX_BYTES
 (262144; the log and one previous copy, so at most twice this),
 MUXY_RECONCILE_SSH (default /usr/bin/ssh), MUXY_RECONCILE_SELF_ADDRESSES
-(space-separated; default this Mac's interface addresses from ifconfig),
+(space-separated; default this Mac's interface addresses from
+MUXY_RECONCILE_IFCONFIG, default /sbin/ifconfig),
 MUXY_RECONCILE_HOST_KEYS (this Mac's sshd public keys, space-separated files or
 patterns; default /etc/ssh/ssh_host_*_key.pub),
 MUXY_RECONCILE_TIMEOUT (seconds per command, default 30).
@@ -66,7 +67,8 @@ script; the script runs that wrapper from the repository, never
 ~/.local/bin/muxy.
 
 Exit status: 0 in step, changed, or a change reported, 1 Muxy refused the
-result or a command failed, 2 usage, a bad server list, setting or state file,
+result, a command failed or did not answer in time, or the running app has
+not applied a change yet (the next run asks it again), 2 usage, a bad server list, setting or state file,
 or a list directory missing while the state file manages entries, 3 Muxy or
 another run was saving at the same time (nothing written; the next run
 retries), 69 Muxy is not installed.
@@ -112,6 +114,7 @@ DEFAULT_PROFILE = '~/Library/Application Support/Muxy 2'
 DEFAULT_LOG = '~/Library/Logs/muxy-reconcile/muxy-reconcile.log'
 DEFAULT_LOG_MAX_BYTES = 262144
 DEFAULT_SSH = '/usr/bin/ssh'
+DEFAULT_IFCONFIG = '/sbin/ifconfig'
 DEFAULT_SSH_KEYGEN = '/usr/bin/ssh-keygen'
 DEFAULT_HOST_KEYS = '/etc/ssh/ssh_host_*_key.pub'
 DEFAULT_TIMEOUT_SECONDS = 30
@@ -708,9 +711,12 @@ class Resolver:
                 for d, c in configs.items()}
 
 
-def interface_addresses():
+def interface_addresses(ifconfig, timeout):
     """This Mac's addresses, from ifconfig."""
-    p = subprocess.run(['/sbin/ifconfig'], capture_output=True, text=True, timeout=DEFAULT_TIMEOUT_SECONDS)
+    try:
+        p = subprocess.run([ifconfig], capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired as e:
+        raise Failure(f'ifconfig: no answer within {timeout}s') from e
     if p.returncode != 0:
         raise Failure(f'ifconfig: {p.stderr.strip() or f"exit {p.returncode}"}')
     found = set()
@@ -1003,10 +1009,12 @@ def valid_record(record):
 
 
 class State:
-    """The ids this command manages, per Muxy profile, as JSON:
-    {"version": 1, "profiles": {"<settings.toml>": {"<id>": {"ssh": "<destination>"}}}}.
+    """The ids this command manages, per Muxy profile, and the profiles whose
+    running app has yet to apply what a run wrote, as JSON:
+    {"version": 1, "profiles": {"<settings.toml>": {"<id>": {"ssh": "<destination>"}}},
+     "reload_owed": ["<settings.toml>"]}.
     Profiles whose settings.toml is gone are dropped on every save, so the file
-    holds one record per managed server."""
+    holds one record per managed server and at most one owed reload per profile."""
 
     def __init__(self, path):
         self.path = path
@@ -1024,15 +1032,25 @@ class State:
                 raise ConfigError(f'{path}: the entries it records for {profile} are not muxy-reconcile records; '
                                   'delete it to start over (entries are then matched again by destination and '
                                   'address, and kept when no longer declared)')
+        owed = data.setdefault('reload_owed', [])
+        if not isinstance(owed, list) or not all(isinstance(profile, str) for profile in owed):
+            raise ConfigError(f'{path}: its reload_owed is not a list of settings files; delete it to start over')
         self.data = data
 
     def managed(self, settings_path):
         return dict(self.data['profiles'].get(str(settings_path), {}))
 
-    def save(self, settings_path, managed):
+    def reload_owed(self, settings_path):
+        """A run wrote settings_path and no running app is known to have applied it."""
+        return str(settings_path) in self.data['reload_owed']
+
+    def save(self, settings_path, managed, reload_owed):
         profiles = {k: v for k, v in self.data['profiles'].items() if Path(k).exists()}
         profiles[str(settings_path)] = managed
-        self.data = {'version': STATE_VERSION, 'profiles': profiles}
+        owed = {k for k in self.data['reload_owed'] if k in profiles} - {str(settings_path)}
+        if reload_owed:
+            owed.add(str(settings_path))
+        self.data = {'version': STATE_VERSION, 'profiles': profiles, 'reload_owed': sorted(owed)}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         replace_file(self.path, (json.dumps(self.data, indent=2, sort_keys=True) + '\n').encode(), 0o600)
 
@@ -1110,7 +1128,8 @@ def reconcile(mode, exclude, log):
 
         override = os.environ.get('MUXY_RECONCILE_SELF_ADDRESSES')
         own = (frozenset(a for a in map(normalize_address, override.split()) if a)
-               if override is not None else interface_addresses())
+               if override is not None
+               else interface_addresses(os.environ.get('MUXY_RECONCILE_IFCONFIG') or DEFAULT_IFCONFIG, timeout))
         # ssh's default user is the account's name, whatever USER says.
         self_endpoint = Endpoint(pwd.getpwuid(os.getuid()).pw_name, SSH_PORT, socket.gethostname(), own,
                                  own_host_keys(os.environ.get('MUXY_RECONCILE_HOST_KEYS') or DEFAULT_HOST_KEYS))
@@ -1124,12 +1143,25 @@ def reconcile(mode, exclude, log):
                 print(action)
         nothing_written = f'nothing written, as {MODE_SETTING} is report'
         state_changed = result.managed != previous
+        owed = state.reload_owed(settings_path)
         if result.servers == settings.servers:
             if state_changed and report:
                 return f'report: would record: {result.summary()} ({settings_path} is in step); {nothing_written}'
             if state_changed:
-                state.save(settings_path, result.managed)
-            return f'in step: {result.summary() or "no servers declared"}'
+                state.save(settings_path, result.managed, owed)
+            in_step = f'in step: {result.summary() or "no servers declared"}'
+            if not owed:
+                return in_step
+            if report:
+                return (f'{in_step}; the running Muxy has not applied an earlier change, and is not asked to, '
+                        f'as {MODE_SETTING} is report')
+            try:
+                applied = reload_running(muxy, state, settings_path, result.managed)
+            except Failure as e:
+                raise Failure(f'{settings_path} is in step, but the running Muxy has still not applied it ({e}); '
+                              'the next run asks again, and it applies when Muxy next starts') from e
+            return f'{in_step}; ' + ('the running app applied the earlier change' if applied
+                                     else 'Muxy is not running; it reads the earlier change at start')
 
         candidate = settings.with_servers(result.parts)
         expected = dict(settings.data)
@@ -1168,14 +1200,25 @@ def reconcile(mode, exclude, log):
         write_settings(settings, candidate)
         log.write(f'wrote {settings_path} ({settings.digest[:12]} -> '
                   f'{hashlib.sha256(candidate.encode()).hexdigest()[:12]})')
-        state.save(settings_path, result.managed)
+        # Owed from here: the next run finds the file in step, so only this
+        # record tells it that a reload failed, or that this run died before it.
+        state.save(settings_path, result.managed, True)
         try:
-            applied = muxy.reload()
+            applied = reload_running(muxy, state, settings_path, result.managed)
         except Failure as e:
             raise Failure(f'wrote {settings_path}, but the running Muxy did not apply it ({e}); '
-                          'it applies when Muxy next starts') from e
+                          'the next run asks again, and it applies when Muxy next starts') from e
         return f'changed: {result.summary()}; ' + ('the running app applied it' if applied
                                                    else 'Muxy is not running; it reads it at start')
+
+
+def reload_running(muxy, state, settings_path, managed):
+    """Have a running Muxy apply settings_path, and record that none owes that
+    any more: True when one applied it, False when none runs, which reads the
+    file at its next start."""
+    applied = muxy.reload()
+    state.save(settings_path, managed, False)
+    return applied
 
 
 def main(argv=None):

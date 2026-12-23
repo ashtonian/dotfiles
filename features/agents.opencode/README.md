@@ -82,7 +82,7 @@ Keep them compatible with the server configuration.
 | ------ | ---------- |
 | `base-url` | Gateway base URL ending in `/v1` |
 | `litellm.key` | LiteLLM virtual key; scope it on the gateway to the configured local alias |
-| `server-password` | HTTP basic-auth password for the server (user `opencode`) |
+| `server-password` | HTTP basic-auth password for the server (user `opencode`). Mode `0600`, and more than whitespace: the server does not start otherwise (exit 78), since OpenCode given no password serves without authentication |
 
 ### Environment
 
@@ -99,7 +99,11 @@ Keep them compatible with the server configuration.
 | `DELEGATE_MAX_RUNNING` | Positive integer | 4 | Concurrent-job cap |
 | `DELEGATE_POLL_MS` | Positive integer, milliseconds | 5000 | Completion polling interval |
 | `DELEGATE_RESULT_CHARS` | Positive integer, characters | 12000 | Returned final-message limit; full output stays on disk |
-| `DELEGATE_RETENTION_DAYS` | Positive integer, days | 14 | Finished jobs pruned at server start |
+| `DELEGATE_RETENTION_DAYS` | Positive integer, days | 14 | A job is removed this long after it was settled: its notice delivered or dropped, or the job cancelled |
+| `DELEGATE_MAX_JOBS` | Positive integer | 200 | Settled jobs kept; the oldest beyond it are removed. A job that is running or whose notice is owed is never removed |
+| `DELEGATE_PRUNE_MS` | Positive integer, milliseconds | 3600000 | How often a running server removes settled jobs; it also does so at start |
+| `DELEGATE_NOTICE_TIMEOUT_MS` | Positive integer, milliseconds | 30000 | How long one delivery of a completion notice may take; another server takes a delivery over after twice this |
+| `DELEGATE_NOTICE_ATTEMPTS` | Positive integer | 300 | Deliveries tried before a notice is dropped. The wait between two doubles from `DELEGATE_POLL_MS` to 5 minutes, so the default tries for about a day |
 
 Settings parse as base-10 integers; nonnumeric or nonpositive results fall back
 to their defaults. For a shared non-secret service default, edit the feature's
@@ -242,8 +246,10 @@ For the local mock-based regression suite, run from the dotfiles repository root
 python3 -B -m unittest discover -s tests -v
 ```
 
-The delegated-worker test requires Bun and the plugin dependencies installed by
-OpenCode. It uses a fake worker without calling a model provider.
+The plugin tests (`Delegate`, `DelegateJobs`, `OpencodeHomelab`) require Bun
+and the plugin dependencies installed by OpenCode, and skip without them. They
+use a fake worker and a stand-in OpenCode client without calling a model
+provider.
 
 The plugin is TypeScript run by OpenCode's Bun runtime; there is no build step.
 After editing it or the config, restart the server (below).
@@ -255,7 +261,9 @@ After editing it or the config, restart the server (below).
 | Process / auth boundary | `launchctl list com.ashtonian.opencode` should have a PID. An unauthenticated request returning `401` checks reachability/auth only; use the health request below to check the server. |
 | Server logs | `~/Library/Logs/opencode/server.{stdout,stderr}.log` (startup); `~/.local/share/opencode/log/opencode.log` (runtime, including the plugin's job start, cancel and notice-delivery messages: grep for the job id) |
 | Restart (after editing config or plugin, or upgrading) | `launchctl kickstart -k gui/$(id -u)/com.ashtonian.opencode`. Running jobs keep going and are picked up again. |
-| Job files | `~/.local/state/opencode-delegate/jobs/<id>/`: `prompt.md`, `events.jsonl`, `stderr.log`, `result.md`, `exit` |
+| Job files | `~/.local/state/opencode-delegate/jobs/<id>/`: `prompt.md`, `events.jsonl`, `stderr.log`, `result.md`, `exit`; `notifying` while a notice is being delivered, `notice.json` (attempts so far and when the next is due) while it is undelivered, `notified` (when, and `delivered` or `dropped: <why>`) once it is settled |
+| Jobs in flight | `ls ~/.local/state/opencode-delegate/active/`: one empty file per job that is running or whose notice is owed. Each sweep reads only these jobs, so its cost does not grow with the jobs kept |
+| Job store size | At most `DELEGATE_MAX_JOBS` settled jobs, none settled longer ago than `DELEGATE_RETENTION_DAYS`, plus the jobs in flight (`DELEGATE_MAX_RUNNING` running). Removal runs at server start and every `DELEGATE_PRUNE_MS` |
 | Live worker output | `tail -f ~/.local/state/opencode-delegate/jobs/<id>/events.jsonl` |
 | Usage / metrics | Gateway admin UI for the scoped key; job results expose Claude cost/turns when present. This plugin adds no metrics endpoint. |
 
@@ -303,10 +311,23 @@ Service logs have no rotation configured by these scripts.
 - **A job shows `lost`.** The worker died without the wrapper recording an exit
   code (reboot, or a kill outside `delegate_cancel`). The job's session can
   still be continued with `delegate_reply` if a worker session id was recorded.
-- **No `[delegate]` notice arrived.** The plugin checks every 5 s. If the job
-  directory has `exit` but no `notified`, the server could not deliver it: grep
-  `~/.local/share/opencode/log/opencode.log` for the job id. A `notified` file with no notice in
-  the session means the owning session was deleted (logged as dropped).
+- **No `[delegate]` notice arrived.** The plugin checks every 5 s and delivers
+  a notice until the server accepts it. If the job directory has `exit` but no
+  `notified`, delivery is failing: `notice.json` holds the attempts so far and
+  when the next is due, and `~/.local/share/opencode/log/opencode.log` has a
+  `could not notify` line per attempt with the reason (grep for the job id).
+  The job stays in `active/` and is retried, across server restarts, until
+  `DELEGATE_NOTICE_ATTEMPTS`. A `notified` file reading `dropped: ...` means
+  the owning session was deleted or every attempt failed; `delegate_result`
+  still reads the job.
+- **A `[delegate]` notice arrived twice.** The second one says an earlier
+  delivery may have reached the session. It is sent when an attempt ended
+  without an answer (a timeout, a dropped connection, a server restart
+  mid-delivery), since the server may or may not have taken the first.
+- **The server does not start, and `server.stderr.log` says `not starting`.**
+  Exit 78: `server-password` is missing, open to group or others
+  (`chmod 600`), unreadable or empty. Fix the file; launchd starts the server
+  again.
 - **`delegate_start` refuses with "jobs are already running".** The cap
   (`DELEGATE_MAX_RUNNING`) is reached. Wait or cancel one.
 - **The provider rejects a job.** Preserve the reported error and follow the

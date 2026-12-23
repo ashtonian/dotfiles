@@ -3829,7 +3829,8 @@ else:
         self.assertTrue((self.home / '.config/otel-agent/config.yaml').is_symlink(), 'beside the collector config')
         env = (self.home / '.config/dotfiles/generated/env.sh').read_text()
         for name, value in (('HOST_METRICS_NODE_EXPORTER_PORT', 9100), ('HOST_METRICS_MACMON_PORT', 9101),
-                            ('HOST_METRICS_SMART_INTERVAL', 300), ('HOST_METRICS_SMARTCTL_TIMEOUT', 60)):
+                            ('HOST_METRICS_SMART_INTERVAL', 300), ('HOST_METRICS_SMARTCTL_TIMEOUT', 60),
+                            ('HOST_METRICS_SMARTCTL_KILL_AFTER', 5)):
             self.assertIn(f"{name}='{value}'; export {name}", env)
         self.assertTrue((self.home / '.local/state/host-metrics/targets').is_dir(), 'the apply hook made it')
         labels = ('com.ashtonian.node-exporter', 'com.ashtonian.macmon', 'com.ashtonian.host-metrics')
@@ -4341,9 +4342,14 @@ exit 0"""
         subprocess.run(['xattr', *(['-s'] if link else []), '-w', 'com.apple.quarantine', self.QUARANTINE, path],
                        check=True)
 
-    def flagged_release(self, release, tool, team='ABCDE12345'):
+    # bin/unquarantine's TEAMS: the team each tool's publisher signs with.
+    TEAMS = {'codex': '2DC432GLL2', 'opencode': '5NZ4Q7NXJ4'}
+
+    def flagged_release(self, release, tool, team=None):
         """A release as Homebrew leaves a cask: the tool and a helper notarized
-        Developer ID programs of TEAM, a data file, every file quarantined."""
+        Developer ID programs of TEAM (the tool's publisher's unless given), a
+        data file, every file quarantined."""
+        team = team or self.TEAMS[tool]
         (release / 'bin').mkdir(parents=True)
         (release / 'resources').mkdir()
         shutil.copy('/usr/bin/true', release / 'bin' / tool)
@@ -4358,6 +4364,12 @@ exit 0"""
         found = subprocess.run(['find', root, '-type', 'f', '-xattrname', 'com.apple.quarantine'],
                                capture_output=True, text=True, check=True)
         return found.stdout.split()
+
+    def quarantined(self, root):
+        """The flagged files and directories under root, as sorted paths relative to it."""
+        found = subprocess.run(['find', root, '-xattrname', 'com.apple.quarantine'],
+                               capture_output=True, text=True, check=True)
+        return sorted(os.path.relpath(path, root) for path in found.stdout.splitlines())
 
 
 @unittest.skipUnless(sys.platform == 'darwin', 'APFS clones and codesign are macOS-only')
@@ -4378,71 +4390,72 @@ class StableExec(CaskFlags, Fixture):
         path.chmod(0o755)
 
     def release(self):
-        self.executable(self.prefix / 'Cellar/fixture/1.0/bin/fixture')
-        (self.prefix / 'bin/fixture').symlink_to('../Cellar/fixture/1.0/bin/fixture')
+        self.executable(self.prefix / 'Cellar/opencode/1.0/bin/opencode')
+        (self.prefix / 'bin/opencode').symlink_to('../Cellar/opencode/1.0/bin/opencode')
 
     def run_stable(self, *args):
         return subprocess.run(['/bin/zsh', '-f', str(ROOT / 'bin/stable-exec'), *args], cwd=self.path,
                               env=self.env, capture_output=True, text=True, timeout=20)
 
     def test_missing_tool_is_unavailable_and_copies_nothing(self):
-        p = self.run_stable('fixture')
+        p = self.run_stable('opencode')
         self.assertEqual(p.returncode, 69, p.stderr)
         self.assertFalse(self.libexec.exists())
 
     def test_link_outside_a_release_is_refused(self):
-        self.executable(self.prefix / 'opt/fixture/bin/fixture')
-        (self.prefix / 'bin/fixture').symlink_to(self.prefix / 'opt/fixture/bin/fixture')
-        p = self.run_stable('fixture')
+        self.executable(self.prefix / 'opt/opencode/bin/opencode')
+        (self.prefix / 'bin/opencode').symlink_to(self.prefix / 'opt/opencode/bin/opencode')
+        p = self.run_stable('opencode')
         self.assertEqual(p.returncode, 69, p.stderr)
         self.assertFalse(self.libexec.exists())
 
     def test_release_runs_from_the_stable_copy(self):
         self.release()
-        p = self.run_stable('fixture', 'a', 'b')
+        p = self.run_stable('opencode', 'a', 'b')
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(p.stdout.strip(), 'ran a b')
-        self.assertTrue((self.libexec / 'fixture-stable/bin/fixture').exists())
+        self.assertTrue((self.libexec / 'opencode-stable/bin/opencode').exists())
 
     def test_failed_signature_check_leaves_no_partial_copy(self):
         self.release()
         self.env['DOTFILES_TEST_CODESIGN'] = '1'
-        p = self.run_stable('fixture')
+        p = self.run_stable('opencode')
         self.assertNotEqual(p.returncode, 0)
-        self.assertFalse((self.libexec / 'fixture-stable').exists())
+        self.assertFalse((self.libexec / 'opencode-stable').exists())
         self.assertEqual([c.name for c in self.libexec.iterdir() if '.new.' in c.name], [])
 
     def cask(self):
         """A notarized cask release as Homebrew leaves it, every file quarantined."""
         calls = self.stub_codesign()
-        self.flagged_release(self.prefix / 'Caskroom/fixture/2.0', 'fixture')
-        (self.prefix / 'bin/fixture').symlink_to('../Caskroom/fixture/2.0/bin/fixture')
+        self.flagged_release(self.prefix / 'Caskroom/opencode/2.0', 'opencode')
+        (self.prefix / 'bin/opencode').symlink_to('../Caskroom/opencode/2.0/bin/opencode')
         return calls
 
     def test_a_notarized_cask_runs_from_a_copy_without_the_quarantine_flag(self):
         calls = self.cask()
-        p = self.run_stable('fixture')
+        p = self.run_stable('opencode')
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(self.quarantined_files(self.libexec / 'fixture-stable'), [])
+        self.assertEqual(self.quarantined(self.libexec / 'opencode-stable'), ['resources/data.json'],
+                         'the programs are clear; data was never checked and keeps its flag')
         self.assertEqual(len(self.quarantined_files(self.prefix / 'Caskroom')), 3, 'the release keeps its flags')
         self.assertTrue([c for c in calls() if '--check-notarization' in c])
 
     def test_a_cask_that_fails_the_check_is_not_copied_or_run(self):
         self.cask()
         self.sign('helper', 'devid')
-        p = self.run_stable('fixture')
+        p = self.run_stable('opencode')
         self.assertEqual(p.returncode, 77, p.stderr)
         self.assertIn('resources/helper', p.stderr)
-        self.assertIn('Caskroom/fixture/2.0 failed the check above; not running it', p.stderr)
-        self.assertFalse((self.libexec / 'fixture-stable').exists())
+        self.assertIn('Caskroom/opencode/2.0 failed the check above; not running it', p.stderr)
+        self.assertFalse((self.libexec / 'opencode-stable').exists())
         self.assertEqual([c.name for c in self.libexec.iterdir() if '.new.' in c.name], [])
 
     def test_a_refresh_ended_by_a_signal_leaves_no_partial_copy(self):
         self.cask()
         self.env['DOTFILES_TEST_CODESIGN_SLEEP'] = '2'
-        refresh = subprocess.Popen(['/bin/zsh', '-f', str(ROOT / 'bin/stable-exec'), 'fixture'], cwd=self.path,
+        refresh = subprocess.Popen(['/bin/zsh', '-f', str(ROOT / 'bin/stable-exec'), 'opencode'], cwd=self.path,
                                    env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        partial = self.libexec / 'fixture-stable.new'
+        partial = self.libexec / 'opencode-stable.new'
         for _ in range(100):
             if partial.exists():
                 break
@@ -4450,102 +4463,118 @@ class StableExec(CaskFlags, Fixture):
         self.assertTrue(partial.exists())
         refresh.terminate()
         self.assertEqual(refresh.wait(timeout=20), 143)
-        self.assertEqual(sorted(c.name for c in self.libexec.iterdir()), ['fixture-stable.lock'])
+        self.assertEqual(sorted(c.name for c in self.libexec.iterdir()), ['opencode-stable.lock'])
 
     def test_a_refresh_removes_what_killed_refreshes_left(self):
         self.cask()
-        for leftover in ('fixture-stable.new', 'fixture-stable.new.4242'):
+        for leftover in ('opencode-stable.new', 'opencode-stable.new.4242'):
             (self.libexec / leftover / 'bin').mkdir(parents=True)
-        p = self.run_stable('fixture')
+        p = self.run_stable('opencode')
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(sorted(c.name for c in self.libexec.iterdir()), ['fixture-stable', 'fixture-stable.lock'])
+        self.assertEqual(sorted(c.name for c in self.libexec.iterdir()), ['opencode-stable', 'opencode-stable.lock'])
 
     def test_a_copy_left_quarantined_is_replaced(self):
         self.cask()
-        stable = self.libexec / 'fixture-stable'
+        stable = self.libexec / 'opencode-stable'
         stable.parent.mkdir(parents=True)
-        subprocess.run(['cp', '-Rc', self.prefix / 'Caskroom/fixture/2.0', stable], check=True)
-        self.assertTrue(self.quarantined_files(stable))
-        p = self.run_stable('fixture')
+        subprocess.run(['cp', '-Rc', self.prefix / 'Caskroom/opencode/2.0', stable], check=True)
+        self.assertIn('bin/opencode', self.quarantined(stable))
+        p = self.run_stable('opencode')
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(self.quarantined_files(stable), [])
+        self.assertEqual(self.quarantined(stable), ['resources/data.json'])
+        replaced = (stable / 'bin/opencode').stat().st_ino
+        self.assertEqual(self.run_stable('opencode').returncode, 0)
+        self.assertEqual((stable / 'bin/opencode').stat().st_ino, replaced,
+                         'flagged data does not make the copy stale: only the program\'s flag does')
 
 
 @unittest.skipUnless(sys.platform == 'darwin', 'quarantine flags and codesign are macOS-only')
 class Unquarantine(CaskFlags, Fixture):
-    OPENAI = '2DC432GLL2'
-
     def setUp(self):
         super().setUp()
         self.calls = self.stub_codesign()
-        self.release = self.path / 'Caskroom/fixture/2.0'
+        self.release = self.path / 'Caskroom/opencode/2.0'
 
     def run_unquarantine(self, *args):
         return subprocess.run(['/bin/zsh', '-f', str(ROOT / 'bin/unquarantine'), *args], env=self.env,
                               capture_output=True, text=True, timeout=20)
 
-    def test_a_notarized_release_is_cleared(self):
-        self.flagged_release(self.release, 'fixture')
-        p = self.run_unquarantine('fixture', str(self.release))
+    def test_the_programs_of_a_notarized_release_are_cleared(self):
+        self.flagged_release(self.release, 'opencode')
+        p = self.run_unquarantine('opencode', str(self.release))
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(self.quarantined_files(self.release), [])
-        self.assertIn('cleared the quarantine flag', p.stderr)
+        self.assertEqual(self.quarantined(self.release), ['resources/data.json'],
+                         'a flagged file that is no program was never checked, and keeps its flag')
+        self.assertIn(f'cleared the quarantine flag from 2 entries of {self.release.resolve()} '
+                      f'(team {self.TEAMS["opencode"]}); not programs, so still flagged: 1', p.stderr)
         notarized = sorted(Path(c[-1]).name for c in self.calls() if '--check-notarization' in c)
-        self.assertEqual(notarized, ['fixture', 'helper'], 'every Mach-O file, and only those')
+        self.assertEqual(notarized, ['helper', 'opencode'], 'every Mach-O file, and only those')
 
-    def test_codex_must_be_signed_by_openais_team(self):
-        release = self.path / 'Caskroom/codex/1.0'
-        self.flagged_release(release, 'codex', team=self.OPENAI)
-        self.sign('helper', 'devid notarized team=ZZZZZ99999')
-        p = self.run_unquarantine('codex', str(release))
-        self.assertEqual(p.returncode, 77, p.stderr)
-        self.assertIn(f'resources/helper in {release.resolve()} is not a notarized Developer ID program of team '
-                      f'{self.OPENAI}', p.stderr)
-        self.assertEqual(len(self.quarantined_files(release)), 3, 'nothing is cleared')
-        self.sign('helper', f'devid notarized team={self.OPENAI}')
-        p = self.run_unquarantine('codex', str(release))
-        self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(self.quarantined_files(release), [])
+    def test_each_tool_must_be_signed_by_its_publishers_team(self):
+        for tool, team in self.TEAMS.items():
+            with self.subTest(tool=tool):
+                release = self.path / f'Caskroom/{tool}/1.0'
+                self.flagged_release(release, tool)
+                self.sign('helper', 'devid notarized team=ZZZZZ99999')
+                p = self.run_unquarantine(tool, str(release))
+                self.assertEqual(p.returncode, 77, p.stderr)
+                self.assertIn(f'resources/helper in {release.resolve()} is not a notarized Developer ID program '
+                              f'of team {team}', p.stderr)
+                self.assertEqual(len(self.quarantined_files(release)), 3, 'nothing is cleared')
+                self.sign('helper', f'devid notarized team={team}')
+                p = self.run_unquarantine(tool, str(release))
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(self.quarantined(release), ['resources/data.json'])
 
-    def test_a_tool_with_no_listed_team_takes_any_notarized_developer_id(self):
-        self.flagged_release(self.release, 'fixture')
-        self.sign('helper', 'devid notarized team=ZZZZZ99999')
-        p = self.run_unquarantine('fixture', str(self.release))
-        self.assertEqual(p.returncode, 0, p.stderr)
+    def test_a_tool_with_no_listed_team_is_refused(self):
+        """Without a team any notarized Developer ID program would pass, so a
+        new caller cannot skip the pin by leaving its tool out of TEAMS."""
+        release = self.path / 'Caskroom/fixture/2.0'
+        self.flagged_release(release, 'fixture', team='ABCDE12345')
+        for flagged in (True, False):
+            with self.subTest(flagged=flagged):
+                if not flagged:
+                    subprocess.run(['xattr', '-dr', 'com.apple.quarantine', release], check=True)
+                p = self.run_unquarantine('fixture', str(release))
+                self.assertEqual(p.returncode, 64, p.stderr)
+                self.assertIn('unquarantine: no signing team is listed for fixture; add its publisher\'s Developer ID '
+                              'team to TEAMS in ', p.stderr)
+                self.assertEqual(len(self.quarantined_files(release)), 3 if flagged else 0, 'nothing is cleared')
+                self.assertEqual(self.calls(), [], 'nothing was checked')
 
     def test_a_program_without_a_notarization_ticket_or_developer_id_is_refused(self):
         for signature in ('devid team=ABCDE12345', 'notarized team=ABCDE12345', ''):
             with self.subTest(signature=signature):
                 shutil.rmtree(self.release, ignore_errors=True)
-                self.flagged_release(self.release, 'fixture')
+                self.flagged_release(self.release, 'opencode')
                 self.sign('helper', signature)
-                p = self.run_unquarantine('fixture', str(self.release))
+                p = self.run_unquarantine('opencode', str(self.release))
                 self.assertEqual(p.returncode, 77, p.stderr)
                 self.assertIn('resources/helper', p.stderr)
                 self.assertEqual(len(self.quarantined_files(self.release)), 3)
 
     def test_a_release_replaced_during_the_check_keeps_its_flags(self):
-        self.flagged_release(self.release, 'fixture')
+        self.flagged_release(self.release, 'opencode')
         data = self.release / 'resources/data.json'
         # A reinstall of the same version while codesign runs: a new file, flagged.
         swap = (f'[ -e "{self.path}/swapped" ] || {{ touch "{self.path}/swapped"; '
                 f'printf "{{}}" > "{data}.new" && xattr -w com.apple.quarantine "{self.QUARANTINE}" "{data}.new" '
                 f'&& mv "{data}.new" "{data}"; }}')
         self.env['DOTFILES_TEST_CODESIGN_HOOK'] = swap
-        p = self.run_unquarantine('fixture', str(self.release))
+        p = self.run_unquarantine('opencode', str(self.release))
         self.assertEqual(p.returncode, 75, p.stderr)
         self.assertIn(f'{self.release.resolve()} changed during the check; leaving the release quarantined', p.stderr)
         self.assertEqual(len(self.quarantined_files(self.release)), 3, 'nothing is cleared')
-        p = self.run_unquarantine('fixture', str(self.release))
+        p = self.run_unquarantine('opencode', str(self.release))
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(self.quarantined_files(self.release), [])
+        self.assertEqual(self.quarantined(self.release), ['resources/data.json'])
 
     def test_an_unsigned_fat64_program_is_checked(self):
-        self.flagged_release(self.release, 'fixture')
+        self.flagged_release(self.release, 'opencode')
         fat64 = self.release / 'resources/fat64'
         fat64.write_bytes(b'\xca\xfe\xba\xbf' + bytes(60))
         self.quarantine(fat64)
-        p = self.run_unquarantine('fixture', str(self.release))
+        p = self.run_unquarantine('opencode', str(self.release))
         self.assertEqual(p.returncode, 77, p.stderr)
         self.assertIn('resources/fat64', p.stderr)
 
@@ -4560,7 +4589,7 @@ class Unquarantine(CaskFlags, Fixture):
         def linked_dir(tool):
             elsewhere = self.path / 'elsewhere/bin'
             elsewhere.mkdir(parents=True)
-            shutil.copy('/usr/bin/true', elsewhere / 'fixture')
+            shutil.copy('/usr/bin/true', elsewhere / 'opencode')
             shutil.rmtree(tool.parent)
             tool.parent.symlink_to(elsewhere)
 
@@ -4568,48 +4597,71 @@ class Unquarantine(CaskFlags, Fixture):
             with self.subTest(replace=replace.__name__):
                 shutil.rmtree(self.release, ignore_errors=True)
                 shutil.rmtree(self.path / 'elsewhere', ignore_errors=True)
-                self.flagged_release(self.release, 'fixture')
-                tool = self.release / 'bin/fixture'
+                self.flagged_release(self.release, 'opencode')
+                tool = self.release / 'bin/opencode'
                 tool.unlink()
                 replace(tool)
-                p = self.run_unquarantine('fixture', str(self.release))
+                p = self.run_unquarantine('opencode', str(self.release))
                 self.assertEqual(p.returncode, 77, p.stderr)
-                self.assertIn('bin/fixture in', p.stderr)
+                self.assertIn('bin/opencode in', p.stderr)
                 self.assertIn('is not a program', p.stderr)
 
     def test_the_flag_is_never_cleared_through_a_link(self):
-        self.flagged_release(self.release, 'fixture')
+        self.flagged_release(self.release, 'opencode')
         outside = self.path / 'outside'
         outside.write_text('not part of the release')
         self.quarantine(outside)
         link = self.release / 'resources/elsewhere'
         link.symlink_to(outside)
         self.quarantine(link, link=True)
-        p = self.run_unquarantine('fixture', str(self.release))
+        p = self.run_unquarantine('opencode', str(self.release))
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(self.quarantined_files(outside), [str(outside)])
+        self.assertEqual(self.quarantined(self.release), ['resources/data.json', 'resources/elsewhere'])
 
-    def test_flagged_directories_and_read_only_files_are_cleared_and_keep_their_modes(self):
-        self.flagged_release(self.release, 'fixture')
-        self.quarantine(self.release / 'resources')
+    def test_the_directories_that_hold_programs_and_read_only_programs_are_cleared_and_keep_their_modes(self):
+        self.flagged_release(self.release, 'opencode')
+        nested = self.release / 'resources/lib/arm64'
+        nested.mkdir(parents=True)
+        shutil.copy('/usr/bin/true', nested / 'plugin')
+        self.sign('plugin', f'devid notarized team={self.TEAMS["opencode"]}')
+        docs = self.release / 'docs'
+        docs.mkdir()
+        (docs / 'install.sh').write_text('#!/bin/sh\n')
+        for entry in (self.release, self.release / 'bin', self.release / 'resources', self.release / 'resources/lib',
+                      nested, nested / 'plugin', docs, docs / 'install.sh'):
+            self.quarantine(entry)
+        helper = self.release / 'resources/helper'
+        helper.chmod(0o555)
         data = self.release / 'resources/data.json'
         data.chmod(0o444)
-        p = self.run_unquarantine('fixture', str(self.release))
+        p = self.run_unquarantine('opencode', str(self.release))
         self.assertEqual(p.returncode, 0, p.stderr)
-        flagged = subprocess.run(['find', self.release, '-xattrname', 'com.apple.quarantine'], capture_output=True,
-                                 text=True, check=True).stdout
-        self.assertEqual(flagged, '')
-        self.assertEqual(data.stat().st_mode & 0o777, 0o444)
+        self.assertEqual(self.quarantined(self.release), ['docs', 'docs/install.sh', 'resources/data.json'],
+                         'a script, data and a directory that holds no program were never checked')
+        self.assertEqual((helper.stat().st_mode & 0o777, data.stat().st_mode & 0o777), (0o555, 0o444))
+
+    def test_a_release_with_no_flagged_program_is_left_alone(self):
+        """What a cleared release looks like: its data and directories may
+        still carry the flag, and no call checks it online again."""
+        self.flagged_release(self.release, 'opencode')
+        self.quarantine(self.release / 'bin')
+        for program in ('bin/opencode', 'resources/helper'):
+            subprocess.run(['xattr', '-d', 'com.apple.quarantine', self.release / program], check=True)
+        p = self.run_unquarantine('opencode', str(self.release))
+        self.assertEqual((p.returncode, p.stderr), (0, ''))
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.quarantined(self.release), ['bin', 'resources/data.json'])
 
     def test_a_release_with_nothing_flagged_is_left_alone(self):
-        self.flagged_release(self.release, 'fixture')
+        self.flagged_release(self.release, 'opencode')
         subprocess.run(['xattr', '-dr', 'com.apple.quarantine', self.release], check=True)
-        p = self.run_unquarantine('fixture', str(self.release))
+        p = self.run_unquarantine('opencode', str(self.release))
         self.assertEqual((p.returncode, p.stderr), (0, ''))
         self.assertEqual(self.calls(), [])
 
     def test_usage(self):
-        for args in ((), ('fixture',), ('fixture', str(self.path / 'missing')), ('', str(self.path))):
+        for args in ((), ('opencode',), ('opencode', str(self.path / 'missing')), ('', str(self.path))):
             with self.subTest(args=args):
                 self.assertEqual(self.run_unquarantine(*args).returncode, 64)
 
@@ -4619,7 +4671,7 @@ class OpencodeHomelab(Fixture):
     def test_credentials_stay_with_the_enrolled_gateway(self):
         settings = self.path / '.local/share/opencode/homelab'
         settings.mkdir(parents=True)
-        (settings / 'base-url').write_text('http://fixture.local/v1\n')
+        (settings / 'base-url').write_text('http://opencode.local/v1\n')
         plugin = FEATURES / 'agents.opencode/home/.config/opencode/plugins/homelab.ts'
         script = """
 import { Homelab } from 'PLUGIN'
@@ -4632,9 +4684,9 @@ async function provider(options) {
   return config.provider.homelab
 }
 assert.equal(await provider({}), undefined)
-await writeFile(process.env.HOME + '/.local/share/opencode/homelab/litellm.key', 'fixture-key\\n')
+await writeFile(process.env.HOME + '/.local/share/opencode/homelab/litellm.key', 'opencode-key\\n')
 const enrolled = await provider({headerTimeout: 42})
-assert.deepEqual(enrolled.options, {headerTimeout: 42, baseURL: 'http://fixture.local/v1', apiKey: 'fixture-key'})
+assert.deepEqual(enrolled.options, {headerTimeout: 42, baseURL: 'http://opencode.local/v1', apiKey: 'opencode-key'})
 assert.ok(enrolled.models.local)
 assert.equal(await provider({baseURL: 'https://other.invalid'}), undefined)
 const custom = {baseURL: 'https://other.invalid', apiKey: 'other-key'}
@@ -4645,21 +4697,33 @@ assert.deepEqual((await provider(custom)).options, custom)
 
 
 class OpencodeServer(Fixture):
-    def run_server(self, **overrides):
-        home = self.path / 'home'
-        password = home / '.local/share/opencode/homelab/server-password'
-        password.parent.mkdir(parents=True, exist_ok=True)
-        password.write_text('fixture')
+    """bin/opencode-server, run beside a stub stable-exec that prints its
+    arguments and the password it was given."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.path / 'home'
+        self.password = self.home / '.local/share/opencode/homelab/server-password'
+        self.password.parent.mkdir(parents=True)
+        self.password.write_text('fixture\n')
+        self.password.chmod(0o600)
         bin_dir = self.path / 'server-bin'
-        bin_dir.mkdir(exist_ok=True)
+        bin_dir.mkdir()
         shutil.copy(ROOT / 'bin/opencode-server', bin_dir)
-        (bin_dir / 'stable-exec').write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        (bin_dir / 'stable-exec').write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$@"\nprintf "password=[%s]\\n" "$OPENCODE_SERVER_PASSWORD"\n')
         (bin_dir / 'stable-exec').chmod(0o755)
-        env = dict(self.env, HOME=str(home))
+        self.server = bin_dir / 'opencode-server'
+
+    def start(self, **overrides):
+        env = dict(self.env, HOME=str(self.home))
         env.pop('OPENCODE_HOSTNAME', None)
         env.update(overrides)
-        p = subprocess.run(['/bin/zsh', '-f', str(bin_dir / 'opencode-server')], cwd=self.path, env=env,
-                           capture_output=True, text=True, timeout=20)
+        return subprocess.run(['/bin/zsh', '-f', str(self.server)], cwd=self.path, env=env,
+                              capture_output=True, text=True, timeout=20)
+
+    def run_server(self, **overrides):
+        p = self.start(**overrides)
         self.assertEqual(p.returncode, 0, p.stderr)
         args = p.stdout.split()
         return args[args.index('--hostname') + 1]
@@ -4667,6 +4731,48 @@ class OpencodeServer(Fixture):
     def test_listens_on_loopback_unless_told_otherwise(self):
         self.assertEqual(self.run_server(), '127.0.0.1')
         self.assertEqual(self.run_server(OPENCODE_HOSTNAME='192.0.2.10'), '192.0.2.10')
+
+    def test_starts_with_the_password_its_owner_alone_can_read(self):
+        self.password.write_text('s3cret words\n\n')
+        p = self.start(OPENCODE_SERVER_PASSWORD='inherited')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('password=[s3cret words]\n', p.stdout, 'the file\'s value, without its trailing newlines')
+        self.password.chmod(0o400)
+        self.assertEqual(self.start().returncode, 0)
+
+    def test_does_not_start_without_a_password_only_its_owner_reads(self):
+        """OpenCode given an empty password serves without authentication."""
+        def missing():
+            self.password.unlink()
+
+        def unreadable():
+            self.password.chmod(0o000)
+
+        cases = (('a missing file', missing, 'is missing'),
+                 ('an unreadable file', unreadable, 'cannot be read'),
+                 ('an empty file', lambda: self.password.write_text(''), 'holds no password'),
+                 ('a file of newlines', lambda: self.password.write_text('\n\n'), 'holds no password'),
+                 ('a file of blanks', lambda: self.password.write_text(' \t\n'), 'holds no password'),
+                 ('a file its group reads', lambda: self.password.chmod(0o640),
+                  f'is open to group or others (mode 640); run: chmod 600 {self.password}'),
+                 ('a file others read', lambda: self.password.chmod(0o644),
+                  f'is open to group or others (mode 644); run: chmod 600 {self.password}'),
+                 ('a directory', lambda: (self.password.unlink(), self.password.mkdir()), 'is missing'))
+        for name, arrange, reason in cases:
+            with self.subTest(name):
+                # A new file each time: the one before may be unreadable or a directory.
+                if self.password.is_dir():
+                    self.password.rmdir()
+                self.password.unlink(missing_ok=True)
+                self.password.write_text('fixture\n')
+                self.password.chmod(0o600)
+                arrange()
+                if name == 'an unreadable file' and os.access(self.password, os.R_OK):
+                    self.skipTest('this user reads every file')
+                p = self.start()
+                self.assertEqual((p.returncode, p.stdout), (78, ''), p.stderr)
+                self.assertEqual(p.stderr, f'opencode-server: not starting: {self.password} {reason}; '
+                                 'see features/agents.opencode/README.md\n')
 
 
 MOCK_GIT = r'''
@@ -4721,19 +4827,29 @@ sleep() { :; }
 OPENCODE_DEPS = Path(os.environ.get('DOTFILES_TEST_OPENCODE_DEPS', Path.home() / '.config/opencode'))
 
 
-class Delegate(Fixture):
-    def worker_args(self, access):
+class DelegatePlugin(Fixture):
+    """The delegate plugin as apply installs it: linked into a config directory
+    that holds OpenCode's node_modules, and loaded by Bun."""
+
+    def setUp(self):
+        super().setUp()
         if not shutil.which('bun'):
             self.skipTest('Bun required')
         if not (OPENCODE_DEPS / 'node_modules/@opencode-ai/plugin').is_dir():
             self.skipTest('OpenCode plugin dependencies required')
-        # The plugin as apply installs it: linked into a config directory that
-        # holds OpenCode's node_modules.
         config = self.path / 'opencode'
         (config / 'plugins').mkdir(parents=True)
         (config / 'node_modules').symlink_to(OPENCODE_DEPS / 'node_modules')
         (config / 'plugins/delegate.ts').symlink_to(FEATURES / 'agents.opencode/home/.config/opencode/plugins/delegate.ts')
-        self.env['DELEGATE_STATE_DIR'] = str(self.path / 'jobs-state')
+        self.state = self.path / 'jobs-state'
+        self.env.update(DELEGATE_STATE_DIR=str(self.state), DELEGATE_PLUGIN=str(config / 'plugins/delegate.ts'))
+        for name in ('DELEGATE_MAX_RUNNING', 'DELEGATE_RETENTION_DAYS', 'DELEGATE_MAX_JOBS', 'DELEGATE_PRUNE_MS',
+                     'DELEGATE_NOTICE_TIMEOUT_MS', 'DELEGATE_NOTICE_ATTEMPTS', 'DELEGATE_RESULT_CHARS'):
+            self.env.pop(name, None)
+
+
+class Delegate(DelegatePlugin):
+    def worker_args(self, access):
         self.env['DELEGATE_POLL_MS'] = '60000'
         worker = self.bin / 'fake-claude'
         worker.write_text('''#!/usr/bin/env python3
@@ -4759,7 +4875,6 @@ for (let i=0;i<100 && !existsSync(join(dir,'exit'));i++) await Bun.sleep(20);
 if (!existsSync(join(dir,'exit'))) throw Error('worker did not exit');
 process.stdout.write(readFileSync(join(dir,'argv.json'),'utf8'));
 '''.replace('ASK', ask).replace('ACCESS', access))
-        self.env['DELEGATE_PLUGIN'] = str(config / 'plugins/delegate.ts')
         p = subprocess.run(['bun', str(harness)], cwd=self.path, env=self.env, capture_output=True, text=True, timeout=15)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         return json.loads(p.stdout)
@@ -4778,6 +4893,273 @@ process.stdout.write(readFileSync(join(dir,'argv.json'),'utf8'));
         self.assertEqual(args[args.index('--permission-mode') + 1], 'bypassPermissions')
         self.assertNotIn('--disallowedTools', args)
         self.assertNotIn('--restricted', args)
+
+class DelegateJobs(DelegatePlugin):
+    """The plugin's sweeper over jobs laid out on disk as it leaves them, with a
+    stand-in OpenCode client that answers each notice as the test says."""
+
+    # ANSWERS, one per delivery and the last for every later one: ok, throw, hang,
+    # silent (an error without a response) or an HTTP status. __BODY__ runs once
+    # the plugin has loaded, and the run ends when __DONE__ holds.
+    HARNESS = r"""
+const {DelegatePlugin} = await import(process.env.DELEGATE_PLUGIN);
+const fs = await import('node:fs');
+const path = await import('node:path');
+const jobs = path.join(process.env.DELEGATE_STATE_DIR, 'jobs');
+const active = path.join(process.env.DELEGATE_STATE_DIR, 'active');
+const file = (job, name) => path.join(jobs, job, name);
+const answers = JSON.parse(process.env.DELEGATE_TEST_ANSWERS);
+const calls = [], logs = [];
+const client = {
+  app: {log: async ({body}) => { logs.push(`${body.level}: ${body.message}`); }},
+  session: {promptAsync: async (request) => {
+    const answer = answers[Math.min(calls.length, answers.length - 1)];
+    calls.push({session: request.path.id, agent: request.body.agent, directory: request.query.directory,
+                text: request.body.parts[0].text, at: Date.now()});
+    if (answer === 'throw') throw new Error('socket hang up');
+    if (answer === 'hang') return new Promise(() => {});
+    if (answer === 'ok') return {data: undefined, error: undefined, response: {status: 204}};
+    if (answer === 'silent') return {data: undefined, error: {}, response: undefined};
+    return {data: undefined, error: {name: 'Error'}, response: {status: Number(answer)}};
+  }},
+};
+const hooks = await DelegatePlugin({client});
+const context = {sessionID: 'fixture-owner', agent: 'coordinator', directory: process.cwd(), ask: async () => ({})};
+let out = null, quiet = 0;
+// Holds once CONDITION has held for ten checks in a row: five sweeps in which nothing more happened.
+const settled = (condition) => { quiet = condition ? quiet + 1 : 0; return quiet > 10; };
+__BODY__
+const deadline = Date.now() + 20000;
+while (!(__DONE__)) {
+  if (Date.now() > deadline) {
+    console.error('the run did not end; calls: ' + JSON.stringify(calls) + ' logs: ' + JSON.stringify(logs));
+    process.exit(3);
+  }
+  await Bun.sleep(10);
+}
+try { fs.chmodSync(jobs, 0o700); } catch {}
+process.stdout.write(JSON.stringify({calls, logs, out}));
+process.exit(0);
+"""
+    BASE = 1767225600  # 2026-01-01T00:00:00Z
+    REPEAT = 'An earlier delivery of this notice may have reached you.'
+
+    def job_id(self, number):
+        return f'claude-{time.strftime("%Y%m%d-%H%M%S", time.gmtime(self.BASE + number))}-{number:04x}'
+
+    def job(self, number, state='done', days_ago=0.0, active=False, pid=None, exited=True, markers=None, into=None):
+        """Job NUMBER on disk. STATE None is one the plugin has not finalized: running under PID, or
+        with its worker EXITED. Otherwise it was finalized DAYS_AGO. MARKERS are the files beside its
+        record, by name. INTO is the directory that holds it instead of the job store."""
+        job_id = self.job_id(number)
+        directory = (into or self.state / 'jobs') / job_id
+        directory.mkdir(parents=True)
+        iso = lambda seconds: time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(seconds))
+        record = {'id': job_id, 'worker': 'claude', 'modelAlias': 'opus', 'model': 'claude-opus-5-6', 'effort': 'xhigh',
+                  'access': 'read', 'cwd': str(self.path), 'title': f'job {number}',
+                  'owner': {'sessionID': 'fixture-owner', 'agent': 'coordinator', 'directory': str(self.path)},
+                  'startedAt': iso(self.BASE + number), 'pid': pid or 1}
+        if state:
+            record.update(state=state, finishedAt=iso(time.time() - days_ago * 86400), exitCode=0)
+        (directory / 'job.json').write_text(json.dumps(record))
+        if state or exited:
+            (directory / 'exit').write_text('0\n')
+            (directory / 'events.jsonl').write_text(json.dumps(
+                {'type': 'result', 'session_id': 'worker-session', 'result': f'job {number} complete', 'is_error': False}) + '\n')
+        for name, text in (markers or {}).items():
+            (directory / name).write_text(text)
+        if active:
+            (self.state / 'active').mkdir(parents=True, exist_ok=True)
+            (self.state / 'active' / job_id).touch()
+        return job_id
+
+    def finished(self, number, **kwargs):
+        """A job whose worker has exited, with its notice still owed."""
+        return self.job(number, state=None, active=True, **kwargs)
+
+    def run_plugin(self, answers=('ok',), done='true', body='', **env):
+        harness = self.path / 'harness.ts'
+        harness.write_text(self.HARNESS.replace('__DONE__', done).replace('__BODY__', body))
+        env = dict(self.env, DELEGATE_TEST_ANSWERS=json.dumps(list(answers)), DELEGATE_POLL_MS='20', **env)
+        p = subprocess.run(['bun', str(harness)], cwd=self.path, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        return json.loads(p.stdout)
+
+    def files(self, job_id):
+        return sorted(file.name for file in (self.state / 'jobs' / job_id).iterdir())
+
+    def stored(self):
+        return sorted(directory.name for directory in (self.state / 'jobs').iterdir())
+
+    def active(self):
+        return sorted(file.name for file in (self.state / 'active').iterdir())
+
+    def notified(self, job_id):
+        """How the notice ended, without its time."""
+        return (self.state / 'jobs' / job_id / 'notified').read_text().split(' ', 1)[1].rstrip('\n')
+
+    def is_settled(self, job_id):
+        return f"settled(fs.existsSync(file('{job_id}', 'notified')) && !fs.existsSync(path.join(active, '{job_id}')))"
+
+    def test_a_notice_the_server_accepts_is_delivered_once(self):
+        job = self.finished(1)
+        ran = self.run_plugin(done=self.is_settled(job))
+        self.assertEqual(len(ran['calls']), 1, ran)
+        call = ran['calls'][0]
+        self.assertEqual((call['session'], call['agent'], call['directory']), ('fixture-owner', 'coordinator', str(self.path)))
+        self.assertTrue(call['text'].startswith(f'[delegate] Job {job} finished: done. claude/opus, read access, "job 1".'))
+        self.assertNotIn(self.REPEAT, call['text'])
+        self.assertEqual(self.notified(job), 'delivered')
+        self.assertEqual(self.files(job), ['events.jsonl', 'exit', 'job.json', 'notified', 'result.md'])
+        self.assertEqual(json.loads((self.state / 'jobs' / job / 'job.json').read_text())['state'], 'done')
+        self.assertEqual(self.active(), [])
+
+    def test_a_delivery_that_threw_is_made_again_and_says_it_may_repeat(self):
+        """The request may have arrived before the connection failed."""
+        for number, (answer, reason) in enumerate((('throw', 'Error: socket hang up'), ('silent', 'no response')), 1):
+            with self.subTest(answer=answer):
+                job = self.finished(number)
+                ran = self.run_plugin([answer, 'ok'], done=self.is_settled(job))
+                self.assertEqual(len(ran['calls']), 2, ran)
+                self.assertNotIn(self.REPEAT, ran['calls'][0]['text'])
+                self.assertIn(f'{self.REPEAT} If you have already handled job "{job}", do nothing more.', ran['calls'][1]['text'])
+                self.assertEqual(self.notified(job), 'delivered')
+                self.assertEqual(self.files(job), ['events.jsonl', 'exit', 'job.json', 'notified', 'result.md'])
+                self.assertIn(f'warn: could not notify session fixture-owner about job {job} ({reason}); '
+                              'attempt 1 of 300, next in 0s', ran['logs'])
+
+    def test_a_delivery_the_server_refused_is_made_again_as_the_first(self):
+        job = self.finished(1)
+        ran = self.run_plugin(['500', '503', 'ok'], done=self.is_settled(job))
+        self.assertEqual(len(ran['calls']), 3, ran)
+        self.assertNotIn(self.REPEAT, ''.join(call['text'] for call in ran['calls']), 'the server said it took nothing')
+        self.assertEqual(self.notified(job), 'delivered')
+        self.assertIn(f'warn: could not notify session fixture-owner about job {job} (HTTP 503); '
+                      'attempt 2 of 300, next in 0s', ran['logs'])
+
+    def test_a_delivery_a_restart_interrupted_is_made_again(self):
+        """The server died between sending the notice and recording how that ended."""
+        gone = subprocess.Popen(['true'])
+        gone.wait()
+        job = self.job(1, active=True, markers={'notifying': f'{gone.pid}\n'})
+        ran = self.run_plugin(done=self.is_settled(job))
+        self.assertEqual(len(ran['calls']), 1, ran)
+        self.assertIn(self.REPEAT, ran['calls'][0]['text'])
+        self.assertEqual(self.notified(job), 'delivered')
+        self.assertEqual(self.files(job), ['events.jsonl', 'exit', 'job.json', 'notified'])
+
+    def test_a_delivery_in_flight_in_another_server_is_left_to_it_until_it_is_overdue(self):
+        job = self.job(1, active=True, markers={'notifying': f'{os.getpid()}\n'})
+        claimed = (self.state / 'jobs' / job / 'notifying').stat().st_mtime * 1000
+        ran = self.run_plugin(done=self.is_settled(job), DELEGATE_NOTICE_TIMEOUT_MS='300')
+        self.assertEqual(len(ran['calls']), 1, ran)
+        self.assertGreaterEqual(ran['calls'][0]['at'] - claimed, 599, 'twice the timeout')
+        self.assertIn(self.REPEAT, ran['calls'][0]['text'])
+        self.assertEqual(self.notified(job), 'delivered')
+
+    def test_a_deleted_owner_session_drops_the_notice(self):
+        job = self.finished(1)
+        ran = self.run_plugin(['404'], done=self.is_settled(job))
+        self.assertEqual(len(ran['calls']), 1, ran)
+        self.assertEqual(self.notified(job), 'dropped: owner session fixture-owner no longer exists')
+        self.assertEqual(ran['logs'], [f'warn: owner session fixture-owner of job {job} no longer exists; notice dropped'])
+        self.assertEqual(self.active(), [])
+
+    def test_a_notice_no_attempt_delivers_is_dropped_after_its_attempts(self):
+        job = self.finished(1)
+        ran = self.run_plugin(['500'], done=self.is_settled(job), DELEGATE_NOTICE_ATTEMPTS='3')
+        self.assertEqual(len(ran['calls']), 3, ran)
+        self.assertEqual(self.notified(job), 'dropped: undelivered after 3 attempts (HTTP 500)')
+        self.assertEqual(ran['logs'][-1], f'error: gave up notifying session fixture-owner about job {job} after 3 attempts '
+                         '(HTTP 500); delegate_result still reads it')
+        self.assertEqual(self.files(job), ['events.jsonl', 'exit', 'job.json', 'notified', 'result.md'])
+        self.assertEqual(self.active(), [])
+
+    def test_a_delivery_that_never_answers_does_not_stop_the_sweeper(self):
+        first, second = self.finished(1), self.finished(2)
+        ran = self.run_plugin(['hang', 'ok'], done=f'{self.is_settled(first)[:-1]} && fs.existsSync(file("{second}", "notified")))',
+                              DELEGATE_NOTICE_TIMEOUT_MS='100')
+        jobs = [call['text'].split()[2] for call in ran['calls']]
+        self.assertEqual(jobs, [first, second, first], ran)
+        self.assertIn(self.REPEAT, ran['calls'][2]['text'])
+        self.assertIn(f'warn: could not notify session fixture-owner about job {first} (no answer within 100 ms); '
+                      'attempt 1 of 300, next in 0s', ran['logs'])
+        self.assertEqual((self.notified(first), self.notified(second)), ('delivered', 'delivered'))
+
+    def test_a_cancelled_job_gets_no_notice(self):
+        job = self.job(1, state='cancelled', active=True, markers={'cancelled': 'now'})
+        ran = self.run_plugin(done=f"settled(!fs.existsSync(path.join(active, '{job}')))")
+        self.assertEqual(ran['calls'], [])
+        self.assertNotIn('notified', self.files(job))
+
+    def test_a_sweep_reads_only_the_jobs_still_in_flight(self):
+        """With the job store unlistable, a job is found only through the active set."""
+        for number in range(3000):
+            self.job(number, days_ago=1, markers={'notified': 'then delivered\n'})
+        job = self.finished(3000)
+        self.addCleanup(lambda: (self.state / 'jobs').chmod(0o700))
+        ran = self.run_plugin(done=self.is_settled(job), body='fs.chmodSync(jobs, 0o300);', DELEGATE_MAX_JOBS='5000')
+        self.assertEqual([call['text'].split()[2] for call in ran['calls']], [job], ran)
+        self.assertEqual(ran['logs'], [])
+        self.assertEqual(self.active(), [])
+        self.assertEqual(len(self.stored()), 3001)
+
+    def test_the_running_limit_counts_the_jobs_in_flight(self):
+        for number in range(40):
+            self.job(number, markers={'notified': 'then delivered\n'})
+        running = [self.job(number, state=None, exited=False, pid=os.getpid(), active=True) for number in (40, 41)]
+        start = ("try { await hooks.tool.delegate_start.execute({worker: 'claude', title: 'one more', task: 'task', "
+                 "cwd: process.cwd()}, context); out = 'started'; } catch (error) { out = String(error); }")
+        ran = self.run_plugin(body=start, DELEGATE_MAX_RUNNING='2', DELEGATE_CLAUDE_BIN='/usr/bin/true')
+        self.assertEqual(ran['out'], f'Error: 2 jobs are already running (limit 2): {", ".join(running)}. '
+                         'Wait for a [delegate] notice or cancel one.')
+        self.assertEqual(len(self.stored()), 42)
+
+    def test_status_lists_the_newest_jobs_in_the_order_they_started(self):
+        for number in range(20):
+            self.job(number, markers={'notified': 'then delivered\n'})
+        ran = self.run_plugin(body='out = await hooks.tool.delegate_status.execute({}, context);')
+        self.assertEqual([line.split()[0] for line in ran['out'].splitlines()], [self.job_id(number) for number in range(5, 20)])
+
+    def test_settled_jobs_are_removed_by_age_and_count_and_a_job_in_flight_never(self):
+        staged = self.path / 'staged'
+        for when, into, env in (('at start', None, {'DELEGATE_PRUNE_MS': '3600000'}),
+                                ('while the server runs', staged, {'DELEGATE_PRUNE_MS': '50'})):
+            with self.subTest(when):
+                shutil.rmtree(self.state, ignore_errors=True)
+                # The oldest job of all, still running.
+                running = self.job(0, state=None, exited=False, pid=os.getpid(), active=True)
+                # A notice from before it recorded its time: the job's end counts.
+                aged = self.job(1, days_ago=20, markers={'notified': ''}, into=into)
+                kept = [self.job(number, days_ago=8 - number, markers={'notified': 'then delivered\n'}, into=into)
+                        for number in range(2, 7)]
+                body = '' if into is None else (
+                    f"for (const job of fs.readdirSync('{staged}')) fs.renameSync(path.join('{staged}', job), path.join(jobs, job));")
+                self.run_plugin(done=f"settled(!fs.existsSync(file('{aged}', 'job.json')) && !fs.existsSync(file('{kept[0]}', 'job.json')))",
+                                body=body, DELEGATE_MAX_JOBS='4', **env)
+                self.assertEqual(self.stored(), sorted([running, *kept[1:]]), 'the four that settled last, and the running one')
+                self.assertEqual(self.active(), [running])
+
+    def test_a_result_whose_notice_arrived_late_is_kept_from_the_notice(self):
+        """Removed by its end, a job whose server was down for weeks would be gone before its owner read it."""
+        owed = self.job(1, days_ago=30, active=True)
+        newer = [self.job(number, days_ago=1, markers={'notified': 'then delivered\n'}) for number in (2, 3)]
+        ran = self.run_plugin(done=self.is_settled(owed), DELEGATE_PRUNE_MS='20', DELEGATE_MAX_JOBS='2')
+        self.assertEqual([call['text'].split()[2] for call in ran['calls']], [owed])
+        self.assertEqual(self.stored(), sorted([owed, newer[1]]), 'it settled last, so the cap takes an older one')
+
+    def test_a_job_that_lost_its_marker_gets_it_back_and_a_settled_one_does_not(self):
+        """A server that died between writing a record and its marker, or a job from before the active set."""
+        owed = self.job(1)
+        unfinalized = self.job(2, state=None)
+        settled = self.job(3, markers={'notified': 'then delivered\n'})
+        cancelled = self.job(4, state='cancelled', markers={'cancelled': 'then'})
+        ran = self.run_plugin(done=f"settled(fs.existsSync(file('{owed}', 'notified')) && fs.existsSync(file('{unfinalized}', 'notified')))")
+        self.assertEqual(sorted(call['text'].split()[2] for call in ran['calls']), [owed, unfinalized])
+        self.assertEqual(self.active(), [])
+        self.assertEqual((self.state / 'jobs' / settled / 'notified').read_text(), 'then delivered\n')
+        self.assertNotIn('notified', self.files(cancelled))
+
 
 class SharedEnvironment(Fixture):
     BREW_BIN = '/opt/homebrew/bin'
@@ -5427,7 +5809,8 @@ class ClaudeLaunchers(Fixture):
         self.out = self.path / 'out'
         self.out.mkdir()
         self.cli('claude', f'printf "%s\\n" "$@" > {self.out}/argv\nenv > {self.out}/env')
-        self.env.update(HOME=str(self.home))
+        # The setting as env.sh gives it to a shell on a machine with the default.
+        self.env.update(HOME=str(self.home), DOTFILES_CLAUDE_REMOTE_CONTROL='true')
         for name in ('CLAUDE_CONNECTORS', 'ENABLE_CLAUDEAI_MCP_SERVERS', 'CLAUDE_ARTIFACTS',
                      'CLAUDE_CODE_DISABLE_ARTIFACT', 'CLAUDE_WAKEUPS'):
             self.env.pop(name, None)
@@ -5521,13 +5904,32 @@ class ClaudeLaunchers(Fixture):
                 self.assertNotIn('--add-dir', argv)
                 self.assertEqual(argv[-1], 'x')
 
-    def test_remote_control_follows_the_setting(self):
-        _, argv, _ = self.launch('claudemore', 'x')
-        self.assertEqual(argv[argv.index('--remote-control') + 1], argv[argv.index('--name') + 1],
-                         'on by default, under the session name')
-        _, argv, _ = self.launch('claudemore', 'x', DOTFILES_CLAUDE_REMOTE_CONTROL='false')
-        self.assertNotIn('--remote-control', argv)
-        self.assertEqual(argv[-1], 'x', 'arguments still pass through last')
+    def test_remote_control_is_on_only_when_the_setting_reads_true(self):
+        for launcher in ('claudemore', 'claudemax'):
+            with self.subTest(launcher=launcher, setting='true'):
+                p, argv, _ = self.launch(launcher, 'x', DOTFILES_CLAUDE_REMOTE_CONTROL='true')
+                self.assertEqual(argv[argv.index('--remote-control') + 1], argv[argv.index('--name') + 1],
+                                 'under the session name')
+                self.assertEqual(p.stderr, '')
+            with self.subTest(launcher=launcher, setting='false'):
+                p, argv, _ = self.launch(launcher, 'x', DOTFILES_CLAUDE_REMOTE_CONTROL='false')
+                self.assertNotIn('--remote-control', argv)
+                self.assertEqual(p.stderr, '', 'turned off on purpose: nothing to say')
+                self.assertEqual(argv[-1], 'x', 'arguments still pass through last')
+            # A shell that never loaded env.sh: the file is missing or unreadable.
+            for setting, reason in ((None, 'this shell has no setting claude.remote_control'),
+                                    ('', 'this shell has no setting claude.remote_control'),
+                                    ('yes', "reads 'yes', which is neither true nor false")):
+                with self.subTest(launcher=launcher, setting=setting):
+                    if setting is None:
+                        del self.env['DOTFILES_CLAUDE_REMOTE_CONTROL']
+                    else:
+                        self.env['DOTFILES_CLAUDE_REMOTE_CONTROL'] = setting
+                    p, argv, _ = self.launch(launcher, 'x')
+                    self.assertNotIn('--remote-control', argv, 'a setting that was not read turns nothing on')
+                    self.assertIn(f'{launcher}: starting without remote control: ', p.stderr)
+                    self.assertIn(reason, p.stderr)
+                    self.assertEqual(argv[-1], 'x', 'the session still starts')
 
 
 class CodexLaunchers(Fixture):
@@ -5701,10 +6103,23 @@ class CodexAppServer(Fixture):
         (self.path / 'lib_sh').mkdir()
         shutil.copy(ROOT / 'lib_sh/machine-setting.sh', self.path / 'lib_sh')
         self.cli('stable-exec', f'for a in "$@"; do printf "%s\\0" "$a"; done > {self.path}/argv')
+        self.generated = self.home / '.config/dotfiles/generated/env.sh'
+        self.generated.parent.mkdir(parents=True)
+        self.setting('true')
+
+    def setting(self, value):
+        """Write env.sh as apply generates it, with the setting at value."""
+        self.generated.write_text(
+            '# Generated by `dotfiles apply`; POSIX sh, sourced by every shell and agent.\n'
+            f'[ -n "${{DOTFILES_CODEX_REMOTE_CONTROL:-}}" ] || DOTFILES_CODEX_REMOTE_CONTROL={shlex.quote(value)}; '
+            'export DOTFILES_CODEX_REMOTE_CONTROL # codex.remote_control\n')
+
+    def start(self):
+        return subprocess.run([str(self.bin / 'codex-app-server')], env=dict(self.env, HOME=str(self.home)),
+                              capture_output=True, text=True, timeout=30)
 
     def serve(self):
-        p = subprocess.run([str(self.bin / 'codex-app-server')], env=dict(self.env, HOME=str(self.home)),
-                           capture_output=True, text=True, timeout=30)
+        p = self.start()
         self.assertEqual(p.returncode, 0, p.stderr)
         return p, (self.path / 'argv').read_text().split('\0')[:-1]
 
@@ -5731,18 +6146,67 @@ class CodexAppServer(Fixture):
                 self.assertEqual(argv[argv.index('--listen') + 1], p.stdout.strip())
                 (self.path / 'argv').unlink()
 
-    def test_remote_control_follows_the_setting(self):
-        self.env['DOTFILES_CODEX_REMOTE_CONTROL'] = 'false'
+    def test_remote_control_follows_the_setting_apply_generated(self):
+        """launchd loads no env.sh, so the script reads the setting from it."""
+        _, argv = self.serve()
+        self.assertIn('--remote-control', argv)
+        self.setting('false')
         _, argv = self.serve()
         self.assertEqual(argv, ['codex', 'app-server', '--listen',
                                 f'unix://{self.home}/.codex/dotfiles-app-server.sock'])
 
-    def test_the_value_apply_generated_counts(self):
-        generated = self.home / '.config/dotfiles/generated'
-        generated.mkdir(parents=True)
-        (generated / 'env.sh').write_text("export DOTFILES_CODEX_REMOTE_CONTROL='false'\n")
+    def test_the_shells_value_goes_first_as_it_does_in_env_sh(self):
+        self.env['DOTFILES_CODEX_REMOTE_CONTROL'] = 'false'
         _, argv = self.serve()
-        self.assertNotIn('--remote-control', argv, 'launchd loads no env.sh, so the script reads it')
+        self.assertNotIn('--remote-control', argv)
+        self.setting('false')
+        self.env['DOTFILES_CODEX_REMOTE_CONTROL'] = 'true'
+        _, argv = self.serve()
+        self.assertIn('--remote-control', argv)
+        self.env['DOTFILES_CODEX_REMOTE_CONTROL'] = ''
+        _, argv = self.serve()
+        self.assertNotIn('--remote-control', argv, 'an empty value is no value: env.sh sets its own over it')
+
+    def test_a_setting_that_cannot_be_read_starts_nothing(self):
+        """Only `true` serves with remote control, so a machine whose profile
+        turns it off never gets it from a missing or broken file."""
+        def missing():
+            self.generated.unlink()
+
+        def unreadable():
+            self.generated.chmod(0o000)
+
+        def absent():
+            self.generated.write_text("OTHER_SETTING='1'; export OTHER_SETTING # other.setting\n")
+
+        def broken():
+            self.generated.write_text('if then\n')
+
+        def no_helper():
+            (self.path / 'lib_sh/machine-setting.sh').unlink()
+
+        cases = (('the file is missing', missing, f'{self.generated} cannot be read'),
+                 ('the file is unreadable', unreadable, f'{self.generated} cannot be read'),
+                 ('the file lacks the setting', absent,
+                  f'{self.generated} does not set DOTFILES_CODEX_REMOTE_CONTROL'),
+                 ('the file does not load', broken, f'{self.generated} could not be loaded'),
+                 ('the helper is missing', no_helper, 'machine-setting.sh'),
+                 ('the value is no boolean', lambda: self.setting('yes'), "reads 'yes', which is neither true nor false"))
+        for name, arrange, reason in cases:
+            with self.subTest(name):
+                self.generated.parent.mkdir(parents=True, exist_ok=True)
+                if self.generated.exists():
+                    self.generated.chmod(0o644)
+                self.setting('true')
+                shutil.copy(ROOT / 'lib_sh/machine-setting.sh', self.path / 'lib_sh')
+                arrange()
+                if name == 'the file is unreadable' and os.access(self.generated, os.R_OK):
+                    self.skipTest('this user reads every file')
+                p = self.start()
+                self.assertEqual(p.returncode, 78, p.stdout + p.stderr)
+                self.assertIn('codex-app-server: not starting: setting codex.remote_control ', p.stderr)
+                self.assertIn(reason, p.stderr)
+                self.assertFalse((self.path / 'argv').exists(), 'codex was not started')
 
 
 class FakeAppServer:
@@ -6048,7 +6512,7 @@ class CodexUpdate(CaskFlags, Fixture):
         self.serve('0.1.0', self.IDLE, after_restart='0.2.0')
         p = self.run_update()
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertEqual(self.quarantined_files(release), [])
+        self.assertEqual(self.quarantined(release), ['resources/data.json'], 'the programs are clear')
         cleared = p.stdout.index('INFO cleared the quarantine flag from the installed codex version=0.2.0')
         self.assertLess(cleared, p.stdout.index('restarting the app-server'))
         self.assertEqual(len(self.kickstarts()), 1)
@@ -6494,11 +6958,18 @@ class OtelAgent(Fixture):
         # dotfiles apply loads the collector's LaunchAgent once this Mac is enrolled.
         self.engine_calls = self.stub_engine(loads=['com.ashtonian.otel-agent'])
         self.target = f'gui/{os.getuid()}/com.ashtonian.otel-agent'
-        # Downloads fail unless a test serves an archive; every URL is recorded.
+        # Downloads fail unless a test serves an archive; every call is recorded.
+        # The collector's health check answers while self.healthy exists.
+        self.healthy = self.path / 'collector-healthy'
+        self.env['OTEL_TEST_HEALTHY'] = str(self.healthy)
         self.cli('curl', 'printf "%s\\n" "$*" >> "$OTEL_TEST_CURL"\n'
-                 'out=; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done\n'
+                 'out=; url=; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; url=$1; shift; done\n'
+                 'case $url in http://127.0.0.1:13134/) [ -e "$OTEL_TEST_HEALTHY" ]; exit ;; esac\n'
                  '[ -n "${OTEL_TEST_ARCHIVE:-}" ] && [ -n "$out" ] && cp "$OTEL_TEST_ARCHIVE" "$out" && exit 0\n'
                  'exit 7')
+        # launchd starts the job again on kickstart: $OTEL_TEST_RESTART stands in for it.
+        self.cli('launchctl', LAUNCHCTL_STUB +
+                 '\nif [ "$1" = kickstart ] && [ -n "${OTEL_TEST_RESTART:-}" ]; then eval "$OTEL_TEST_RESTART"; fi')
 
     def run_agent(self, *args, input=None):
         return subprocess.run(['/bin/zsh', '-f', str(self.SCRIPT), *args],
@@ -6509,6 +6980,13 @@ class OtelAgent(Fixture):
         if suffix == '.curl':
             return self.curl_audit.read_text().splitlines() if self.curl_audit.exists() else []
         return self.launchctl_calls()
+
+    def restart_starts(self, serving):
+        """What a kickstart leads to: launchd runs serve again, and the
+        collector it starts answers its health check, or exits and does not."""
+        serve = f'/bin/zsh -f {shlex.quote(str(self.SCRIPT))} serve >/dev/null'
+        health = f'touch {shlex.quote(str(self.healthy))}' if serving else f'rm -f {shlex.quote(str(self.healthy))}'
+        self.env['OTEL_TEST_RESTART'] = f'{serve}; {health}'
 
     def install_collector(self, directory=None):
         """A stand-in collector that prints what serve handed it."""
@@ -6599,6 +7077,32 @@ class OtelAgent(Fixture):
         self.assertEqual(p.returncode, 69)
         self.assertIn('downloading https://github.com/', p.stderr)
 
+    def test_a_download_that_never_answers_ends_within_its_limit(self):
+        """The real curl, with the limits the script gives it, against a
+        server that accepts the connection and never answers."""
+        import socket
+        silent = socket.socket()
+        self.addCleanup(silent.close)
+        silent.bind(('127.0.0.1', 0))
+        silent.listen()
+        self.cli('curl', 'args=()\nfor arg in "$@"; do\n'
+                 f'  case $arg in https://*) arg=http://127.0.0.1:{silent.getsockname()[1]}/release ;; esac\n'
+                 '  args+=("$arg")\ndone\nexec /usr/bin/curl "${args[@]}"')
+        self.env.update(OTEL_AGENT_CONNECT_TIMEOUT='1', OTEL_AGENT_DOWNLOAD_TIMEOUT='1')
+        p = self.run_agent('install')
+        self.assertEqual(p.returncode, 69, p.stderr)
+        self.assertIn('downloading https://github.com/', p.stderr)
+        self.assertFalse(self.libexec.exists(), 'nothing was installed')
+
+    def test_limits_that_are_not_whole_seconds_are_refused(self):
+        for name, value in (('OTEL_AGENT_CONNECT_TIMEOUT', '0'), ('OTEL_AGENT_DOWNLOAD_TIMEOUT', 'soon'),
+                            ('OTEL_AGENT_HEALTH_TIMEOUT', '-1'), ('OTEL_AGENT_HEALTH_TIMEOUT', '1.5')):
+            with self.subTest(name=name, value=value):
+                p = subprocess.run(['/bin/zsh', '-f', str(self.SCRIPT), 'check'], cwd=self.path,
+                                   env=dict(self.env, **{name: value}), capture_output=True, text=True, timeout=30)
+                self.assertEqual(p.returncode, 78)
+                self.assertIn(f"otel-agent: {name} is '{value}', not a whole number of seconds", p.stderr)
+
     def test_an_architecture_without_a_pinned_release_is_refused(self):
         self.cli('uname', 'echo ppc')
         p = self.run_agent('install')
@@ -6608,7 +7112,7 @@ class OtelAgent(Fixture):
 
     def test_install_keeps_only_the_pinned_release(self):
         self.install_collector()
-        self.install_collector('0.163.1')
+        self.install_collector(f'0.163.1_{self.PLATFORM}')
         other = 'darwin_amd64' if self.PLATFORM == 'darwin_arm64' else 'darwin_arm64'
         self.install_collector(f'{self.VERSION}_{other}')
         p = self.run_agent('install')
@@ -6617,6 +7121,25 @@ class OtelAgent(Fixture):
         self.assertIn('otel-agent enroll HOST', p.stdout)
         self.assertEqual(self.engine_calls(), [], 'the LaunchAgent waits for enrollment')
         self.assertNotIn('kickstart', ' '.join(self.calls()))
+
+    def test_install_removes_only_the_releases_it_made(self):
+        """OTEL_AGENT_LIBEXEC can name a directory that holds other things."""
+        shared = self.path / 'shared libexec'
+        self.env['OTEL_AGENT_LIBEXEC'] = str(shared)
+        self.libexec = shared
+        self.install_collector()
+        self.install_collector(f'0.163.1_{self.PLATFORM}')
+        strays = ('another-tool', '0.163.1', f'0.163.1_{self.PLATFORM}.bak', 'v0.163.1_darwin_arm64', '1.2.3_linux_amd64')
+        for name in strays:
+            (shared / name).mkdir()
+            (shared / name / 'data').write_text('not a collector release\n')
+        (shared / 'notes.txt').write_text('a file\n')
+        p = self.run_agent('install')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(sorted(entry.name for entry in shared.iterdir()),
+                         sorted([f'{self.VERSION}_{self.PLATFORM}', 'notes.txt', *strays]))
+        for name in strays:
+            self.assertEqual((shared / name / 'data').read_text(), 'not a collector release\n')
 
     def test_configure_stores_gateway_host_and_token_privately_and_starts_the_agent(self):
         self.install_collector()
@@ -6718,6 +7241,8 @@ class OtelAgent(Fixture):
         self.enroll()
         self.assertEqual(self.run_agent('serve').returncode, 0)
         self.loaded('com.ashtonian.otel-agent', running=True)
+        self.healthy.touch()
+        self.restart_starts(serving=True)
         p = self.run_agent('converge')
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual([call for call in self.calls() if not call.startswith('print ')], [])
@@ -6739,6 +7264,40 @@ class OtelAgent(Fixture):
         fragment.unlink()
         self.assertEqual(self.run_agent('converge').returncode, 0)
         self.assertEqual(restarts(), 3)
+
+    def test_converge_restarts_a_collector_that_is_not_serving(self):
+        """serve stamps what it starts from before the collector runs, so the
+        stamp also matches a collector that exits on its configuration."""
+        self.install_collector()
+        self.enroll()
+        self.assertEqual(self.run_agent('serve').returncode, 0)
+        self.loaded('com.ashtonian.otel-agent', running=True)
+        self.restart_starts(serving=True)
+        p = self.run_agent('converge')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.calls().count(f'kickstart -k {self.target}'), 1, 'the stamp matched, and nothing answered')
+        self.assertIn('restarted the collector', p.stdout)
+        p = self.run_agent('converge')
+        self.assertEqual((p.returncode, p.stdout), (0, ''), p.stderr)
+        self.assertEqual(self.calls().count(f'kickstart -k {self.target}'), 1, 'serving now: left alone')
+
+    def test_converge_fails_when_the_restarted_collector_does_not_serve(self):
+        self.install_collector()
+        self.enroll()
+        self.assertEqual(self.run_agent('serve').returncode, 0)
+        self.loaded('com.ashtonian.otel-agent', running=True)
+        self.env['OTEL_AGENT_HEALTH_TIMEOUT'] = '0'
+        for name, serving in (('the collector exits on its configuration', False), ('serve never starts it', None)):
+            with self.subTest(name):
+                if serving is None:
+                    self.env.pop('OTEL_TEST_RESTART', None)
+                else:
+                    self.restart_starts(serving=serving)
+                p = self.run_agent('converge')
+                self.assertEqual(p.returncode, 70, p.stdout + p.stderr)
+                self.assertIn(f'restarted the collector on otelcol-contrib {self.VERSION}, and after 0s it does not '
+                              'answer at http://127.0.0.1:13134/', p.stderr)
+                self.assertNotIn('restarted the collector', p.stdout)
 
     def test_converge_reports_a_collector_apply_did_not_load(self):
         self.install_collector()
@@ -6838,7 +7397,7 @@ class HostMetrics(Fixture):
         self.fake.mkdir()
         self.env.update(HOME=str(self.home), FAKE=str(self.fake), HOST_METRICS_NODE_EXPORTER_PORT='9100',
                         HOST_METRICS_MACMON_PORT='9101', HOST_METRICS_SMART_INTERVAL='300',
-                        HOST_METRICS_SMARTCTL_TIMEOUT='60')
+                        HOST_METRICS_SMARTCTL_TIMEOUT='60', HOST_METRICS_SMARTCTL_KILL_AFTER='5')
         self.env.pop('HOST_METRICS_STATE', None)
         for name in ('node_exporter', 'macmon'):
             self.cli(name, 'printf "%s\\n" "$0" "$@"')
@@ -6850,6 +7409,9 @@ class HostMetrics(Fixture):
         self.cli('smartctl', 'printf "%s\\n" "$*" >> "$FAKE/smartctl-calls"\n'
                  'for last; do :; done; disk=${last#/dev/}\n'
                  '[ ! -f "$FAKE/hang-$disk" ] || sleep 30\n'
+                 # A read that ignores TERM, as one inside a system call does: the
+                 # same process, so its ID tells whether it was ended.
+                 '[ ! -f "$FAKE/deaf-$disk" ] || { echo $$ > "$FAKE/deaf-$disk.pid"; trap "" TERM; exec sleep 300; }\n'
                  'cat "$FAKE/smart-$disk.json"; exit "$(cat "$FAKE/smart-$disk.exit")"')
         self.disks()
 
@@ -7115,6 +7677,54 @@ class HostMetrics(Fixture):
         p = self.run_metrics('collect')
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(self.dotfiles_samples()[3:], ['dotfiles_launch_agent_last_exit_status{label="com.example.fine"} 0'])
+
+    def test_a_smartctl_read_that_ignores_term_is_killed(self):
+        apple, status = self.drive('apple-ssd-ap0512z')
+        self.disks(('disk0', 500277792768, apple, status), ('disk4', 1, apple, status))
+        (self.fake / 'deaf-disk4').touch()
+        self.env.update(HOST_METRICS_SMARTCTL_TIMEOUT='1', HOST_METRICS_SMARTCTL_KILL_AFTER='1')
+        p = self.run_metrics('collect')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        reader = int((self.fake / 'deaf-disk4.pid').read_text())
+        with self.assertRaises(ProcessLookupError, msg='the read was left running'):
+            os.kill(reader, 0)
+        lines = self.textfile_lines('smart.prom')
+        self.assertEqual(self.samples(lines, 'disk4'), ['smartctl_device_smartctl_exit_status{device="disk4"} 2'])
+        self.assertIn('smartctl_device_percentage_used{device="disk0"} 7', lines, 'the other disk is still read')
+        self.assertIn('smartctl did not finish reading disk4 within 1s', p.stderr)
+        self.assertFalse((self.state / 'smartctl.disk4.pid').exists(), 'KILL ended it: nothing is left to track')
+
+    def test_a_disk_whose_earlier_read_could_not_be_ended_gets_no_second_one(self):
+        """A read stuck in the kernel outlives KILL. collect records it, and
+        starts no other for that disk while it lives."""
+        apple, status = self.drive('apple-ssd-ap0512z')
+        self.disks(('disk0', 500277792768, apple, status), ('disk4', 1, apple, status))
+        (self.fake / 'hang-disk4').touch()
+        stuck = subprocess.Popen([str(self.bin / 'smartctl'), '/dev/disk4'], env=self.env,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(stuck.wait)
+        self.addCleanup(stuck.kill)
+        self.state.mkdir(parents=True, exist_ok=True)
+        record = self.state / 'smartctl.disk4.pid'
+        record.write_text(f'{stuck.pid}\n')
+        p = self.run_metrics('collect')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f'an earlier smartctl (pid {stuck.pid}) is still reading disk4 and cannot be ended', p.stderr)
+        # The stuck read is a call of its own, with the device alone.
+        calls = (self.fake / 'smartctl-calls').read_text()
+        self.assertIn('--log=error /dev/disk0', calls)
+        self.assertNotIn('--log=error /dev/disk4', calls)
+        self.assertEqual(self.samples(self.textfile_lines('smart.prom'), 'disk4'),
+                         ['smartctl_device_smartctl_exit_status{device="disk4"} 2'])
+        # The read returns at last: the next reading of the disk is a normal one.
+        stuck.kill()
+        stuck.wait()
+        (self.fake / 'hang-disk4').unlink()
+        (self.textfile / 'smart.prom').unlink()
+        p = self.run_metrics('collect')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse(record.exists())
+        self.assertIn('smartctl_device_percentage_used{device="disk4"} 7', self.textfile_lines('smart.prom'))
 
     def test_smart_waits_for_its_interval(self):
         apple, status = self.drive('apple-ssd-ap0512z')
@@ -7572,6 +8182,98 @@ class DriveAccess(Fixture):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertFalse(self.dir.exists())
 
+    def test_the_source_hash_is_the_same_in_every_locale(self):
+        """The hash decides whether drive-exec is rebuilt, and a rebuild costs
+        the machine its grants: it is the SHA-256 of `shasum -a 256` over the
+        sources in byte order, whatever locale the caller runs in."""
+        repo = self.path / 'repo'
+        # Names a UTF-8 locale that folds case or skips punctuation orders
+        # differently from their bytes.
+        sources = ('cmd/drive-exec/B.go', 'cmd/drive-exec/a.go', 'cmd/drive-exec/a_test.go',
+                   'internal/driveexec/Z.go', 'internal/driveexec/a_b.go', 'internal/driveexec/ab.go')
+        for name in sources:
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_text(f'package {name}\n')
+        listing = ''.join(f'{hashlib.sha256((repo / name).read_bytes()).hexdigest()}  {name}\n'
+                          for name in sorted(sources) if not name.endswith('_test.go'))
+        build = self.path / 'build'
+        build.mkdir()
+        (build / 'source.sha256').write_text(hashlib.sha256(listing.encode()).hexdigest() + '\n')
+        exe = build / 'drive-exec'
+        exe.write_text('#!/bin/sh\necho \'{"state": "ok", "detail": "the stand-in build"}\'\n')
+        exe.chmod(0o755)
+        self.env.update(DOTFILES_DIR=str(repo), DRIVE_EXEC_DIR=str(build))
+        for locale in ('C', 'en_US.UTF-8', 'da_DK.UTF-8'):
+            with self.subTest(locale=locale):
+                self.env.update(LC_ALL=locale, LANG=locale)
+                self.assertEqual(self.check(), {'state': 'ok', 'detail': 'the stand-in build'})
+
+
+# A locale variable a function declares local. Before a command
+# (`LC_ALL=C sort`) it is that command's environment, and assigned or exported
+# without a declaration it is the script's own: bash undoes neither.
+LOCAL_LOCALE = re.compile(r'(?:^|[;&|({]|\b(?:then|do|else)\b)\s*(?:local|declare|typeset)\b'
+                          r'[^#;|&]*\b(?:LC_[A-Z]+|LANG|LANGUAGE)\b')
+
+
+def local_locale_variables(script):
+    """The lines of a bash script's functions that declare a locale variable
+    local, as (line number, line). A function opens with `name() {` and closes
+    with `}`, both at the margin, as this repository writes them."""
+    found, inside = [], False
+    for number, line in enumerate(script.splitlines(), 1):
+        if re.match(r'(?:function\s+)?[A-Za-z_][\w-]*\s*\(\)\s*\{', line) or re.match(r'function\s+[\w-]+\s*\{', line):
+            inside = True
+        elif line.startswith('}'):
+            inside = False
+        elif inside and LOCAL_LOCALE.search(line.split(' #')[0]):
+            found.append((number, line.strip()))
+    return found
+
+
+class ShellLocale(unittest.TestCase):
+    """bash restores a function's local variables as it returns, and a locale
+    variable through the system's locale library. In the forked shell of a
+    command substitution that can crash it, so no function declares one local:
+    a command that needs a locale gets it in its own environment."""
+
+    def bash_scripts(self):
+        tracked = subprocess.run(['git', '-C', str(ROOT), 'ls-files', '-z'], capture_output=True, text=True,
+                                 check=True, timeout=30).stdout.split('\0')
+        scripts = []
+        for name in filter(None, tracked):
+            path = ROOT / name
+            if not path.is_file() or path.is_symlink():
+                continue
+            with open(path, 'rb') as file:
+                first = file.readline(200)
+            shebang = first.decode('utf-8', 'replace') if first.startswith(b'#!') else ''
+            if re.search(r'\bbash\b', shebang) or (not shebang and path.suffix in ('.sh', '.bash')):
+                scripts.append(path)
+        return scripts
+
+    def test_the_check_tells_a_local_variable_from_a_command_environment(self):
+        function = 'hash() {\n    %s\n}\n'
+        for line in ('local LC_ALL=C files=() file', 'local files=() LC_ALL=C', 'declare -x LANGUAGE=en',
+                     'typeset LC_COLLATE', 'if true; then local LANG=C; fi'):
+            with self.subTest(local=line):
+                self.assertEqual(local_locale_variables(function % line), [(2, line)])
+        for line in ('LC_ALL=C sort -n "$listing"', 'done | LC_ALL=C sort', 'value=$(LC_ALL=C tr a-z A-Z <<< "$1")',
+                     'local language=C', 'export LANG="${LANG:-en_US.UTF-8}"', 'LC_ALL=C',
+                     'echo "local LC_ALL"  # local LC_ALL=C'):
+            with self.subTest(kept=line):
+                self.assertEqual(local_locale_variables(function % line), [])
+        self.assertEqual(local_locale_variables('declare LC_ALL=C\nhash() {\n    sort\n}\n'), [],
+                         'outside a function nothing restores it')
+
+    def test_no_function_of_a_bash_script_declares_a_locale_variable_local(self):
+        scripts = self.bash_scripts()
+        self.assertGreater(len(scripts), 20, 'the repository\'s bash scripts')
+        self.assertIn(DRIVE_ACCESS, scripts)
+        found = [f'{script.relative_to(ROOT)}:{number}: {line}' for script in scripts
+                 for number, line in local_locale_variables(script.read_text(errors='replace'))]
+        self.assertEqual(found, [])
+
 
 @unittest.skipUnless(sys.platform == 'darwin', 'go-cache-trim uses BSD stat and find')
 class GoCacheTrim(Fixture):
@@ -7630,6 +8332,25 @@ class GoCacheTrim(Fixture):
         self.assertTrue((self.cache / 'README').exists())
         self.assertIn('deleted 3 entries', p.stdout)
         self.assertIn('listed 1 unused for 24 h and 2 least recently used', p.stdout)
+
+    def test_a_cache_reached_through_a_link_is_trimmed_where_it_is(self):
+        """disk-hygiene moves a cache to another volume and leaves a link."""
+        moved = self.make_cache('volume/go-build')
+        size = self.entry(moved, 'unused', 30)
+        for name, hours in (('lru', 5), ('recent', 1)):
+            self.entry(moved, name, hours)
+        link = self.home / 'go-build'
+        link.symlink_to(moved)
+        # The same directory under both names, and once more with a slash.
+        self.env.update(FAKE_GOCACHE=str(link), GO_EXTRA_BUILD_CACHES=f'{moved}:{link}/')
+        self.cap(size + 4096)
+        p = self.run_trim()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.entries(moved), ['recent'])
+        self.assertTrue(link.is_symlink(), 'the link stays')
+        self.assertEqual(p.stdout.count('\n'), 1, 'one directory, trimmed once: ' + p.stdout)
+        self.assertIn('deleted 2 entries', p.stdout)
+        self.assertIn(f'from {link}: listed 1 unused for 24 h and 1 least recently used', p.stdout)
 
     def test_keeps_entries_used_in_the_last_two_hours_over_the_cap(self):
         size = self.entry(self.cache, 'older', 3)
@@ -8757,6 +9478,118 @@ fi''')
         self.declare({'name': 'Desk', 'ssh': 'desk'}, {'name': 'Laptop', 'ssh': 'laptop'},
                      {'name': 'tower', 'ssh': 'tower'})
 
+    # A Muxy command line tool that reads settings.toml as TOML and answers
+    # `config reload` as the file MUXY_TEST_RELOAD says: fails, applies, or
+    # anything else for no app running.
+    STAND_IN_MUXY = """import json, os, pathlib, sys, tomllib
+args = sys.argv[1:]
+with open(os.environ['MUXY_TEST_CALLS'], 'a') as calls:
+    calls.write(' '.join(args) + '\\n')
+if args[:2] == ['config', 'list']:
+    settings = tomllib.loads((pathlib.Path(os.environ['MUXY_DIR']) / 'settings.toml').read_text())
+    print(json.dumps({'servers': settings.get('servers', [])}))
+elif args[:2] == ['config', 'reload']:
+    answer = pathlib.Path(os.environ['MUXY_TEST_RELOAD']).read_text().strip()
+    if answer == 'fails':
+        sys.exit('muxy: the app did not answer')
+    print(json.dumps({'applied': answer == 'applies'}))
+"""
+
+    def stand_in_muxy(self, reload):
+        """Run against the stand-in Muxy, whose reload answers as RELOAD says until
+        the returned file says otherwise; self.reloads() counts the reloads asked for."""
+        tool = self.path / 'Muxy.app/Contents/MacOS/muxy'
+        tool.parent.mkdir(parents=True)
+        tool.write_text(f'#!{sys.executable}\n{self.STAND_IN_MUXY}')
+        tool.chmod(0o755)
+        answer = self.path / 'muxy-reload'
+        answer.write_text(reload)
+        self.env.update(DOTFILES_MUXY_APP=str(self.path / 'Muxy.app'), MUXY_TEST_RELOAD=str(answer),
+                        MUXY_TEST_CALLS=str(self.path / 'muxy-calls'))
+        return answer
+
+    def reloads(self):
+        calls = self.path / 'muxy-calls'
+        return calls.read_text().splitlines().count('config reload --json') if calls.exists() else 0
+
+    def test_a_reload_that_failed_is_asked_for_again_until_the_app_applies_the_change(self):
+        """The file is in step from the second run on: only the state file knows the app is behind."""
+        reload = self.stand_in_muxy('fails')
+        self.write_settings()
+        self.declare({'name': 'tower', 'ssh': 'tower'})
+        p = self.run_tool()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn(f'wrote {self.settings}, but the running Muxy did not apply it (the app did not answer); '
+                      'the next run asks again, and it applies when Muxy next starts', p.stderr)
+        self.assertEqual([server['name'] for server in self.servers()], ['tower'])
+        self.assertEqual(json.loads(self.state.read_text())['reload_owed'], [str(self.settings)])
+
+        p = self.run_tool()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn(f'{self.settings} is in step, but the running Muxy has still not applied it '
+                      '(the app did not answer)', p.stderr)
+        self.assertEqual(self.reloads(), 2)
+
+        reload.write_text('applies')
+        p = self.run_tool()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('in step: ', p.stdout)
+        self.assertIn('; the running app applied the earlier change', p.stdout)
+        self.assertEqual(self.reloads(), 3)
+        self.assertEqual(json.loads(self.state.read_text())['reload_owed'], [])
+
+        p = self.run_tool()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn('earlier change', p.stdout)
+        self.assertEqual(self.reloads(), 3, 'nothing is owed any more')
+
+    def test_an_owed_reload_ends_when_muxy_is_not_running(self):
+        """An app that starts later reads the file itself."""
+        reload = self.stand_in_muxy('fails')
+        self.write_settings()
+        self.declare({'name': 'tower', 'ssh': 'tower'})
+        self.assertEqual(self.run_tool().returncode, 1)
+        reload.write_text('not running')
+        p = self.run_tool()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('; Muxy is not running; it reads the earlier change at start', p.stdout)
+        self.assertEqual(self.run_tool().returncode, 0)
+        self.assertEqual(self.reloads(), 2)
+
+    def test_report_asks_for_no_reload_and_keeps_it_owed(self):
+        self.stand_in_muxy('fails')
+        self.write_settings()
+        self.declare({'name': 'tower', 'ssh': 'tower'})
+        self.assertEqual(self.run_tool().returncode, 1)
+        state = self.state.read_bytes()
+        p = self.run_tool('--mode', 'report')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('; the running Muxy has not applied an earlier change, and is not asked to, '
+                      'as muxy.reconcile is report', p.stdout)
+        self.assertEqual(self.reloads(), 1)
+        self.assertEqual(self.state.read_bytes(), state)
+
+    def test_a_change_the_app_applies_owes_nothing(self):
+        self.stand_in_muxy('applies')
+        self.write_settings()
+        self.declare({'name': 'tower', 'ssh': 'tower'})
+        p = self.run_tool()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('the running app applied it', p.stdout)
+        self.assertEqual(json.loads(self.state.read_text())['reload_owed'], [])
+        self.assertEqual(self.run_tool().returncode, 0)
+        self.assertEqual(self.reloads(), 1)
+
+    def test_an_ifconfig_that_does_not_answer_fails_the_run(self):
+        self.write_settings()
+        self.cli('ifconfig', 'sleep 30')
+        del self.env['MUXY_RECONCILE_SELF_ADDRESSES']
+        self.env.update(MUXY_RECONCILE_IFCONFIG=str(self.bin / 'ifconfig'), MUXY_RECONCILE_TIMEOUT='1')
+        p = self.run_tool()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual(p.stderr, 'muxy-reconcile: ifconfig: no answer within 1s\n')
+        self.assertTrue(self.log.read_text().endswith(' error: ifconfig: no answer within 1s\n'))
+
     @needs_muxy
     def test_adopts_the_same_machine_by_host_key_skips_this_mac_and_adds_the_rest(self):
         desk_id = '5e1ec7ed5e1ec7ed5e1ec7ed5e1ec7ed'
@@ -9136,6 +9969,14 @@ fi''')
                 p = self.run_tool()
                 self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
                 self.assertIn('not muxy-reconcile records; delete it to start over', p.stderr)
+                self.assertNotIn('Traceback', p.stderr)
+                self.assertEqual(self.settings.read_bytes(), before)
+        for owed in (str(self.settings), [1], {str(self.settings): True}):
+            with self.subTest(reload_owed=owed):
+                self.state.write_text(json.dumps({'version': 1, 'profiles': {}, 'reload_owed': owed}))
+                p = self.run_tool()
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                self.assertIn('its reload_owed is not a list of settings files; delete it to start over', p.stderr)
                 self.assertNotIn('Traceback', p.stderr)
                 self.assertEqual(self.settings.read_bytes(), before)
 

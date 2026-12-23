@@ -7,10 +7,15 @@
 #   codex-app-server                 (run by the com.ashtonian.codex-remote-control LaunchAgent)
 #   codex-app-server --print-endpoint
 #
-# Serves Codex sessions on its own Unix socket, with remote control unless
-# setting codex.remote_control is false. The delegation policy reaches its
-# sessions as it reaches every other: through the managed SessionStart hook
-# that bin/dotfiles-agents installs.
+# Serves Codex sessions on its own Unix socket, with remote control when
+# setting codex.remote_control reads true and without it when it reads false.
+# A setting it cannot read starts nothing: a machine whose profile turns remote
+# control off must not serve with it because a file was missing. The delegation
+# policy reaches its sessions as it reaches every other: through the managed
+# SessionStart hook that bin/dotfiles-agents installs.
+#
+# EXIT STATUS: stable-exec's, which is codex's; 64 usage; 78 the setting could
+# not be read or is neither true nor false.
 #
 # ONE-TIME SETUP (macOS privacy settings cannot be scripted):
 #   System Settings > Privacy & Security > Full Disk Access > "+" > Cmd+Shift+G >
@@ -27,16 +32,27 @@ case ${1:-} in
 	*) print -u2 'usage: codex-app-server [--print-endpoint]'; exit 64 ;;
 esac
 
-# Setting codex.remote_control: the shell's value, else the one apply generated,
-# which launchd does not load (lib_sh/machine-setting.sh).
-setting=$(/bin/bash -c '. "$1" 2>/dev/null || exit 0; machine_setting DOTFILES_CODEX_REMOTE_CONTROL' \
-	codex-app-server "${0:A:h}/../lib_sh/machine-setting.sh")
-remote_control=${DOTFILES_CODEX_REMOTE_CONTROL-$setting}
+# Setting codex.remote_control: the shell's value when it has one, as env.sh
+# itself prefers it, else the one apply generated, which launchd does not load
+# (lib_sh/machine-setting.sh).
+if [[ -n ${DOTFILES_CODEX_REMOTE_CONTROL-} ]]; then
+	remote_control=$DOTFILES_CODEX_REMOTE_CONTROL
+elif ! remote_control=$(/bin/bash -c '. "$1" && machine_setting_required DOTFILES_CODEX_REMOTE_CONTROL' \
+	codex-app-server "${0:A:h}/../lib_sh/machine-setting.sh"); then
+	print -u2 'codex-app-server: not starting: setting codex.remote_control could not be read (the reason is above); run `dotfiles apply`, which writes it'
+	exit 78
+fi
 
 # The default socket belongs to Codex's managed daemon, whose clients require
 # matching shared feature flags. Our remote sessions carry their own settings.
 args=(app-server)
-[[ $remote_control == false ]] || args+=(--remote-control)
+case $remote_control in
+	true) args+=(--remote-control) ;;
+	false) ;;
+	*)
+		print -u2 "codex-app-server: not starting: setting codex.remote_control reads '$remote_control', which is neither true nor false"
+		exit 78 ;;
+esac
 args+=(--listen "$endpoint")
 
 exec ${0:A:h}/stable-exec codex "${args[@]}"

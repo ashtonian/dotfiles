@@ -29,4 +29,4 @@ claude = "claude.toml"
 type = "bool"
 default = true
 env = "DOTFILES_CLAUDE_REMOTE_CONTROL"
-doc = "claudemore and claudemax start each session with --remote-control under its name. False starts them without it"
+doc = "claudemore and claudemax start each session with --remote-control under its name when this reads true. False, or a shell that did not load the setting, starts them without it"

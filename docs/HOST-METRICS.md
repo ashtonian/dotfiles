@@ -147,7 +147,8 @@ environment variable of the same name wins.
 | `host_metrics.node_exporter_port` | `HOST_METRICS_NODE_EXPORTER_PORT` | Port, 1024 to 65535 | `9100` | Where `node_exporter` listens, on 127.0.0.1 only. Change it where something else holds the port; apply restarts the exporter and the collector follows (no collector change). |
 | `host_metrics.macmon_port` | `HOST_METRICS_MACMON_PORT` | Port, 1024 to 65535 | `9101` | Where `macmon serve` listens, on 127.0.0.1 only; as above. |
 | `host_metrics.smart_interval` | `HOST_METRICS_SMART_INTERVAL` | Seconds, 60 to 86400 | `300` | How often `collect` reads each physical disk's SMART data. Wear and write counters move slowly; a disk in standby is skipped, not woken. |
-| `host_metrics.smartctl_timeout` | `HOST_METRICS_SMARTCTL_TIMEOUT` | Seconds, 1 to 300 | `60` | How long one disk's `smartctl` read may take before it is ended and the disk reported as not answering (exit status 2). A read takes well under a second. |
+| `host_metrics.smartctl_timeout` | `HOST_METRICS_SMARTCTL_TIMEOUT` | Seconds, 1 to 300 | `60` | How long one disk's `smartctl` read may take before it is ended with TERM and the disk reported as not answering (exit status 2). A read takes well under a second. |
+| `host_metrics.smartctl_kill_after` | `HOST_METRICS_SMARTCTL_KILL_AFTER` | Seconds, 1 to 60 | `5` | How long a `smartctl` read past its timeout gets to end on TERM before it is ended with KILL, and as long again before `collect` stops waiting for one KILL did not end. One disk's read therefore holds `collect` for at most `smartctl_timeout` plus twice this. |
 | | `HOST_METRICS_STATE` | Directory path | `~/.local/state/host-metrics` | Targets and textfiles. Tests only: the collector's fragment names the default path. |
 
 Fixed in the code, each for the reason given:
@@ -349,6 +350,14 @@ collector config, run the validation in
   `smartctl left no JSON for diskN`.* The disk hung or smartctl failed; it is
   reported with bit 1 set. Run `smartctl --json --info --health /dev/diskN`
   by hand; a drive that hangs there needs reconnecting.
+- *`collect.err` says `smartctl (pid N) did not end on KILL while reading
+  diskN; left running`, then `an earlier smartctl (pid N) is still reading
+  diskN and cannot be ended; not starting another` each interval.* The read is
+  stuck in the kernel, where no signal reaches it, usually on a drive or
+  enclosure that stopped answering. `collect` goes on without it: the disk is
+  reported with bit 1 set, the other disks are read, and no second read of that
+  disk starts while the first lives. Disconnect and reconnect the drive, or
+  restart the Mac if it is internal; the stuck process ends with the device.
 - *`smartctl_device_smartctl_exit_status` is 4 for Apple's SSD.* Normal: the
   missing error-information log page (bit 2). Bits 3 and up are the disk's own
   findings; the cluster's rules alert on the health values themselves.
