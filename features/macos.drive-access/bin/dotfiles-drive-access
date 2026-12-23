@@ -69,12 +69,19 @@ die() {
 # source_hash: the SHA-256 of drive-exec's sources, without their tests. Only
 # a change to these rebuilds it: a new Go release alone would make a new
 # program for macOS, whose grant someone has to give again. The C locale
-# orders the files the same for launchd's jobs and for terminals.
+# orders the files the same for launchd's jobs and for terminals. Only `sort`
+# runs in it: a locale variable assigned in a function is restored as the
+# function returns, through the system's locale library, which can crash the
+# forked shell of a command substitution, where this function runs.
 source_hash() {
-    local LC_ALL=C files=() file
-    for file in "$repo"/cmd/drive-exec/*.go "$repo"/internal/driveexec/*.go; do
-        [[ -f $file && $file != *_test.go ]] && files+=("${file#"$repo"/}")
-    done
+    local files=() file
+    while IFS= read -r file; do
+        files+=("$file")
+    done < <(cd "$repo" && for file in cmd/drive-exec/*.go internal/driveexec/*.go; do
+        if [[ -f $file && $file != *_test.go ]]; then
+            printf '%s\n' "$file"
+        fi
+    done | LC_ALL=C sort)
     [[ ${#files[@]} -gt 0 ]] || die 69 "no drive-exec sources under $repo"
     (cd "$repo" && shasum -a 256 -- "${files[@]}") | shasum -a 256 | cut -d' ' -f1
 }

@@ -7572,6 +7572,98 @@ class DriveAccess(Fixture):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertFalse(self.dir.exists())
 
+    def test_the_source_hash_is_the_same_in_every_locale(self):
+        """The hash decides whether drive-exec is rebuilt, and a rebuild costs
+        the machine its grants: it is the SHA-256 of `shasum -a 256` over the
+        sources in byte order, whatever locale the caller runs in."""
+        repo = self.path / 'repo'
+        # Names a UTF-8 locale that folds case or skips punctuation orders
+        # differently from their bytes.
+        sources = ('cmd/drive-exec/B.go', 'cmd/drive-exec/a.go', 'cmd/drive-exec/a_test.go',
+                   'internal/driveexec/Z.go', 'internal/driveexec/a_b.go', 'internal/driveexec/ab.go')
+        for name in sources:
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_text(f'package {name}\n')
+        listing = ''.join(f'{hashlib.sha256((repo / name).read_bytes()).hexdigest()}  {name}\n'
+                          for name in sorted(sources) if not name.endswith('_test.go'))
+        build = self.path / 'build'
+        build.mkdir()
+        (build / 'source.sha256').write_text(hashlib.sha256(listing.encode()).hexdigest() + '\n')
+        exe = build / 'drive-exec'
+        exe.write_text('#!/bin/sh\necho \'{"state": "ok", "detail": "the stand-in build"}\'\n')
+        exe.chmod(0o755)
+        self.env.update(DOTFILES_DIR=str(repo), DRIVE_EXEC_DIR=str(build))
+        for locale in ('C', 'en_US.UTF-8', 'da_DK.UTF-8'):
+            with self.subTest(locale=locale):
+                self.env.update(LC_ALL=locale, LANG=locale)
+                self.assertEqual(self.check(), {'state': 'ok', 'detail': 'the stand-in build'})
+
+
+# A locale variable a function declares local. Before a command
+# (`LC_ALL=C sort`) it is that command's environment, and assigned or exported
+# without a declaration it is the script's own: bash undoes neither.
+LOCAL_LOCALE = re.compile(r'(?:^|[;&|({]|\b(?:then|do|else)\b)\s*(?:local|declare|typeset)\b'
+                          r'[^#;|&]*\b(?:LC_[A-Z]+|LANG|LANGUAGE)\b')
+
+
+def local_locale_variables(script):
+    """The lines of a bash script's functions that declare a locale variable
+    local, as (line number, line). A function opens with `name() {` and closes
+    with `}`, both at the margin, as this repository writes them."""
+    found, inside = [], False
+    for number, line in enumerate(script.splitlines(), 1):
+        if re.match(r'(?:function\s+)?[A-Za-z_][\w-]*\s*\(\)\s*\{', line) or re.match(r'function\s+[\w-]+\s*\{', line):
+            inside = True
+        elif line.startswith('}'):
+            inside = False
+        elif inside and LOCAL_LOCALE.search(line.split(' #')[0]):
+            found.append((number, line.strip()))
+    return found
+
+
+class ShellLocale(unittest.TestCase):
+    """bash restores a function's local variables as it returns, and a locale
+    variable through the system's locale library. In the forked shell of a
+    command substitution that can crash it, so no function declares one local:
+    a command that needs a locale gets it in its own environment."""
+
+    def bash_scripts(self):
+        tracked = subprocess.run(['git', '-C', str(ROOT), 'ls-files', '-z'], capture_output=True, text=True,
+                                 check=True, timeout=30).stdout.split('\0')
+        scripts = []
+        for name in filter(None, tracked):
+            path = ROOT / name
+            if not path.is_file() or path.is_symlink():
+                continue
+            with open(path, 'rb') as file:
+                first = file.readline(200)
+            shebang = first.decode('utf-8', 'replace') if first.startswith(b'#!') else ''
+            if re.search(r'\bbash\b', shebang) or (not shebang and path.suffix in ('.sh', '.bash')):
+                scripts.append(path)
+        return scripts
+
+    def test_the_check_tells_a_local_variable_from_a_command_environment(self):
+        function = 'hash() {\n    %s\n}\n'
+        for line in ('local LC_ALL=C files=() file', 'local files=() LC_ALL=C', 'declare -x LANGUAGE=en',
+                     'typeset LC_COLLATE', 'if true; then local LANG=C; fi'):
+            with self.subTest(local=line):
+                self.assertEqual(local_locale_variables(function % line), [(2, line)])
+        for line in ('LC_ALL=C sort -n "$listing"', 'done | LC_ALL=C sort', 'value=$(LC_ALL=C tr a-z A-Z <<< "$1")',
+                     'local language=C', 'export LANG="${LANG:-en_US.UTF-8}"', 'LC_ALL=C',
+                     'echo "local LC_ALL"  # local LC_ALL=C'):
+            with self.subTest(kept=line):
+                self.assertEqual(local_locale_variables(function % line), [])
+        self.assertEqual(local_locale_variables('declare LC_ALL=C\nhash() {\n    sort\n}\n'), [],
+                         'outside a function nothing restores it')
+
+    def test_no_function_of_a_bash_script_declares_a_locale_variable_local(self):
+        scripts = self.bash_scripts()
+        self.assertGreater(len(scripts), 20, 'the repository\'s bash scripts')
+        self.assertIn(DRIVE_ACCESS, scripts)
+        found = [f'{script.relative_to(ROOT)}:{number}: {line}' for script in scripts
+                 for number, line in local_locale_variables(script.read_text(errors='replace'))]
+        self.assertEqual(found, [])
+
 
 @unittest.skipUnless(sys.platform == 'darwin', 'go-cache-trim uses BSD stat and find')
 class GoCacheTrim(Fixture):
