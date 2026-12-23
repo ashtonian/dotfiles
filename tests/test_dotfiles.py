@@ -2798,11 +2798,20 @@ else:
         self.assertIn('problem     XDG_CONFIG_HOME', p.stdout)
 
     def test_apply_refuses_without_a_machine_manifest(self):
-        before = sorted(self.home.rglob('*'))
+        state = self.home / '.local/state/dotfiles'
+
+        def installed():
+            """Everything under home but the engine's own state directory."""
+            return sorted(path for path in self.home.rglob('*')
+                          if not path.is_relative_to(state) and not state.is_relative_to(path))
+
+        before = installed()
         p = self.dotfiles('apply')
         self.assertEqual(p.returncode, 2)
         self.assertIn('dotfiles init --profiles', p.stderr)
-        self.assertEqual(sorted(self.home.rglob('*')), before, 'nothing is installed or removed')
+        self.assertEqual(installed(), before, 'nothing is installed or removed')
+        self.assertTrue((state / 'attention').read_text().startswith('apply did not finish: no machine manifest at '),
+                        'the next terminal says why')
 
     def test_check_plans_this_machine_without_touching_home(self):
         p = self.dotfiles('init', '--profiles', 'base,dev,desktop,server')
