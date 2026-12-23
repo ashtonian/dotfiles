@@ -36,7 +36,8 @@ func (c checkResult) String() string {
 	if c.Detail == "" {
 		return c.State
 	}
-	return c.State + ": " + c.Detail
+	text := c.State + ": " + c.Detail
+	return text
 }
 
 // hook records h's teardown hook and runs its check. While the check reports
@@ -49,7 +50,8 @@ func (r *runner) hook(h plan.Hook) error {
 	if h.Teardown != "" {
 		script, err := os.ReadFile(h.Teardown)
 		if err != nil {
-			return fmt.Errorf("apply: reading %s's teardown hook: %w", h.Feature, err)
+			err = fmt.Errorf("apply: reading %s's teardown hook: %w", h.Feature, err)
+			return err
 		}
 		r.next.Teardowns[h.Feature] = TeardownRecord{Script: script, Sudo: h.Sudo,
 			TimeoutSeconds: int64(h.Timeout / time.Second), Env: h.Env}
@@ -59,7 +61,8 @@ func (r *runner) hook(h plan.Hook) error {
 	}
 	before, err := r.check(h)
 	if err != nil {
-		return r.hookFailed(h.Feature, err)
+		err = r.hookFailed(h.Feature, err)
+		return err
 	}
 	switch before.State {
 	case "ok":
@@ -76,12 +79,15 @@ func (r *runner) hook(h plan.Hook) error {
 	case r.dryRun:
 		r.act("hook", h.Feature, before.String())
 	default:
-		if err := r.runScript(h.Feature, "hooks.apply", h.Apply, h.Env, h.Timeout, h.Sudo, nil); err != nil {
-			return r.hookFailed(h.Feature, err)
+		runScriptErr := r.runScript(h.Feature, "hooks.apply", h.Apply, h.Env, h.Timeout, h.Sudo, nil)
+		if runScriptErr != nil {
+			err = r.hookFailed(h.Feature, runScriptErr)
+			return err
 		}
 		after, err := r.check(h)
 		if err != nil {
-			return r.hookFailed(h.Feature, err)
+			err = r.hookFailed(h.Feature, err)
+			return err
 		}
 		switch after.State {
 		case "ok":
@@ -112,8 +118,10 @@ func (r *runner) teardownHooks(p *plan.Plan) error {
 		case r.dryRun:
 			r.act("teardown", id, "hooks.teardown")
 		default:
-			if err := r.runTeardown(id, rec); err != nil {
-				if ctxErr := r.ctx.Err(); ctxErr != nil {
+			err := r.runTeardown(id, rec)
+			if err != nil {
+				ctxErr := r.ctx.Err()
+				if ctxErr != nil {
 					return ctxErr
 				}
 				r.next.Teardowns[id] = rec
@@ -129,7 +137,8 @@ func (r *runner) teardownHooks(p *plan.Plan) error {
 // hookFailed reports err as a problem of feature, unless the run itself was
 // cancelled, which ends it.
 func (r *runner) hookFailed(feature string, err error) error {
-	if ctxErr := r.ctx.Err(); ctxErr != nil {
+	ctxErr := r.ctx.Err()
+	if ctxErr != nil {
 		return ctxErr
 	}
 	r.problem(feature, err.Error())
@@ -139,23 +148,29 @@ func (r *runner) hookFailed(feature string, err error) error {
 // check runs h's check script and decodes the state it reports.
 func (r *runner) check(h plan.Hook) (checkResult, error) {
 	out := &cappedBuffer{limit: checkOutputLimit}
-	if err := r.runScript(h.Feature, "check.script", h.Check, h.Env, h.CheckTimeout, false, out); err != nil {
+	err := r.runScript(h.Feature, "check.script", h.Check, h.Env, h.CheckTimeout, false, out)
+	if err != nil {
 		return checkResult{}, err
 	}
 	if out.overflow {
-		return checkResult{}, fmt.Errorf("check.script printed more than %d bytes", checkOutputLimit)
+		err = fmt.Errorf("check.script printed more than %d bytes", checkOutputLimit)
+		return checkResult{}, err
 	}
 	dec := json.NewDecoder(bytes.NewReader(out.Bytes()))
 	dec.DisallowUnknownFields()
 	var res checkResult
-	if err := dec.Decode(&res); err != nil {
-		return checkResult{}, fmt.Errorf("check.script printed %q, not one JSON object with state and detail: %w", out.String(), err)
+	err = dec.Decode(&res)
+	if err != nil {
+		err = fmt.Errorf("check.script printed %q, not one JSON object with state and detail: %w", out.String(), err)
+		return checkResult{}, err
 	}
 	if dec.More() {
-		return checkResult{}, fmt.Errorf("check.script printed more than one JSON object")
+		err = fmt.Errorf("check.script printed more than one JSON object")
+		return checkResult{}, err
 	}
 	if !slices.Contains(checkStates, res.State) {
-		return checkResult{}, fmt.Errorf("check.script reported state %q (want one of %s)", res.State, strings.Join(checkStates, ", "))
+		err = fmt.Errorf("check.script reported state %q (want one of %s)", res.State, strings.Join(checkStates, ", "))
+		return checkResult{}, err
 	}
 	return res, nil
 }
@@ -165,16 +180,20 @@ func (r *runner) check(h plan.Hook) (checkResult, error) {
 func (r *runner) runTeardown(feature string, rec TeardownRecord) error {
 	f, err := os.CreateTemp("", "dotfiles-teardown-*")
 	if err != nil {
-		return fmt.Errorf("hooks.teardown: creating its temporary copy: %w", err)
+		err = fmt.Errorf("hooks.teardown: creating its temporary copy: %w", err)
+		return err
 	}
 	path := f.Name()
 	defer os.Remove(path)
 	_, werr := f.Write(rec.Script)
 	cerr := f.Close()
-	if err := errors.Join(werr, cerr, os.Chmod(path, 0o700)); err != nil {
-		return fmt.Errorf("hooks.teardown: writing its temporary copy: %w", err)
+	err = errors.Join(werr, cerr, os.Chmod(path, 0o700))
+	if err != nil {
+		err = fmt.Errorf("hooks.teardown: writing its temporary copy: %w", err)
+		return err
 	}
-	return r.runScript(feature, "hooks.teardown", path, rec.Env, time.Duration(rec.TimeoutSeconds)*time.Second, rec.Sudo, nil)
+	err = r.runScript(feature, "hooks.teardown", path, rec.Env, time.Duration(rec.TimeoutSeconds)*time.Second, rec.Sudo, nil)
+	return err
 }
 
 // runScript runs path in the home directory with the hook environment:
@@ -207,11 +226,14 @@ func (r *runner) runScript(feature, key, path string, env []string, timeout time
 	case err == nil:
 		return nil
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return fmt.Errorf("%s did not finish within %s", key, timeout)
+		err = fmt.Errorf("%s did not finish within %s", key, timeout)
+		return err
 	case errors.As(err, &exit):
-		return fmt.Errorf("%s exited with status %d", key, exit.ExitCode())
+		err = fmt.Errorf("%s exited with status %d", key, exit.ExitCode())
+		return err
 	default:
-		return fmt.Errorf("%s: %w", key, err)
+		err = fmt.Errorf("%s: %w", key, err)
+		return err
 	}
 }
 
@@ -224,10 +246,14 @@ type cappedBuffer struct {
 }
 
 func (b *cappedBuffer) Write(p []byte) (int, error) {
-	if room := b.limit - b.Len(); len(p) > room {
+	room := b.limit - b.Len()
+	if len(p) > room {
 		b.overflow = true
 		b.Buffer.Write(p[:max(room, 0)])
-		return len(p), nil
+		// The rest is dropped, and counted as written so the writer goes on.
+		accepted := len(p)
+		return accepted, nil
 	}
-	return b.Buffer.Write(p)
+	written, err := b.Buffer.Write(p)
+	return written, err
 }
