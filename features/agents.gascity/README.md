@@ -22,7 +22,7 @@ dolt version
 tmux -V
 ```
 
-Homebrew's core `gascity` formula supplies Gas City and brings in Beads, Dolt, jq, tmux and flock. Homebrew updates these packages independently. The reference versions for this guide are Gas City **1.5.3**, Beads **1.4.2** and Dolt **2.9.0**. Record actual versions on each host before working against a shared board. Upgrade all board clients together when the schema changes: Beads 1.4 migrates a store that 1.3 made one way (`bd migrate schema`, after a backup made with the older bd), refuses a Dolt older than 2.6.0, and needs Gas City 1.5.2 or later ([Beads 1.4.0 release notes](https://github.com/gastownhall/beads/releases/tag/v1.4.0)). Sign into the installed Claude and Codex CLIs in each intended OS account. Check `claude auth status` and `codex login status` in the shell that will launch sessions. Provider credentials stay in that account.
+Homebrew's core `gascity` formula supplies Gas City and brings in Beads, Dolt, jq, tmux and flock. Each has its own version in Homebrew, and `brew upgrade gascity` can upgrade Beads and Dolt with it. The reference versions for this guide are Gas City **1.5.3**, Beads **1.4.2** and Dolt **2.9.0**. Record actual versions on each host before working against a shared board. Upgrade all board clients together when the schema changes, and Gas City before Beads: Beads 1.4 migrates a store that 1.3 made one way (`bd migrate schema`, after a backup made with the older bd), refuses a Dolt older than 2.6.0 on `PATH` or on a server it talks to, and needs Gas City 1.5.2 or later ([Gas City 1.5.2 upgrade guide](https://github.com/gastownhall/gascity/releases/tag/v1.5.2), [Beads 1.4.0 release notes](https://github.com/gastownhall/beads/releases/tag/v1.4.0)). Sign into the installed Claude and Codex CLIs in each intended OS account. Check `claude auth status` and `codex login status` in the shell that will launch sessions. Provider credentials stay in that account. Beads reports anonymous usage metrics (the commands run, its version and the OS) from each account until `bd metrics off` is run there.
 
 ## Stage one host
 
@@ -120,7 +120,7 @@ Gas City v1.5.3 selects the runtime **city-wide**. Keep local tmux on each Mac a
 
 ## Connect the shared work board
 
-Have the operator provision a dedicated Dolt database, a scoped SQL login and a certificate for the endpoint. Install its CA through your trusted workstation configuration. Initialize once, in an empty private board directory. Supply the password from the account's credential manager to the board commands. Keep board exports out of the city supervisor, global shell startup and other trust contexts.
+Have the operator provision a dedicated Dolt database on Dolt 2.6.0 or newer, a SQL login with rights on that database and no other, and a certificate for the endpoint. Install its CA through your trusted workstation configuration. Initialize once, in an empty private board directory. Supply the password from the account's credential manager to the board commands. Keep board exports out of the city supervisor, global shell startup and other trust contexts.
 
 ```sh
 BOARD="$HOME/.local/share/work-boards/example"
@@ -133,7 +133,13 @@ export BEADS_DOLT_PASSWORD BEADS_DOLT_SERVER_TLS=1
 bd -C "$BOARD" dolt test
 ```
 
-For subsequent hosts distribute the first board's non-secret `.beads/metadata.json` and `.beads/config.yaml` into the same private directory structure after inspecting them. Supply credentials and TLS on each host. Use `bd -C "$BOARD" show ISSUE_ID` on both hosts to check they see the same scratch issue before dispatch. Run board commands outside a Gas City worker environment that sets `BEADS_DIR` or other store overrides. Never copy runtime data, credential files or a running city's internal store between Macs.
+For subsequent hosts distribute the first board's non-secret `.beads/metadata.json` and `.beads/config.yaml` into the same private directory structure (`install -d -m 700 "$BOARD/.beads"`) after inspecting them. Supply credentials and TLS on each host. Beads sends the password only to a server the account itself has named. `bd init` named it on the first host; a host that learned the address from the copied files names it once, in the shell of its first board command, and Beads keeps it for that board in `~/.config/beads/trusted-endpoints.json`:
+
+```sh
+BEADS_DOLT_SERVER_HOST="$BOARD_HOST" bd -C "$BOARD" show ISSUE_ID
+```
+
+Without it that command stops at `dolt_server_host for this workspace is ..., which no private source has confirmed. Your dolt-server credential was not sent`. `bd dolt test` does not catch this: it reports a successful connection either way. Use `bd -C "$BOARD" show ISSUE_ID` on both hosts to check they see the same scratch issue before dispatch. Run board commands outside a Gas City worker environment that sets `BEADS_DIR` or other store overrides. Never copy runtime data, credential files or a running city's internal store between Macs.
 
 ### A Mac with a private database CA
 
@@ -216,7 +222,7 @@ bd -C "$BOARD" create --graph breakdown.graph.json
 bd -C "$BOARD" ready
 ```
 
-A graph never overwrites an existing issue. Before applying, check that no open bead already carries one of the graph's `external_ref` values. As handoffs land, give the planner the current board state; it proposes only new nodes and changed descriptions that reference existing bead IDs. A change to scope, acceptance or a product decision returns to the owner as a new plan approval. Count the planning seat in the host's session budget; it runs on demand and stays reserved while idle, like the reviewer.
+A graph never overwrites an existing issue. Beads refuses one of more than 1,000 items, counting its issues, edges and assignments together, and only when it applies it: the dry run passes a larger one. Split a larger breakdown into several graphs, each applied as its own atomic write. Before applying, check that no open bead already carries one of the graph's `external_ref` values. As handoffs land, give the planner the current board state; it proposes only new nodes and changed descriptions that reference existing bead IDs. A change to scope, acceptance or a product decision returns to the owner as a new plan approval. Count the planning seat in the host's session budget; it runs on demand and stays reserved while idle, like the reviewer.
 
 ## Feed the work board
 
