@@ -26,7 +26,8 @@ type fakeLaunchd struct {
 }
 
 func newFakeLaunchd() *fakeLaunchd {
-	return &fakeLaunchd{loaded: map[string]string{}, running: map[string]bool{}}
+	fake := &fakeLaunchd{loaded: map[string]string{}, running: map[string]bool{}}
+	return fake
 }
 
 func (f *fakeLaunchd) State(_ context.Context, label string) (launchd.State, error) {
@@ -34,7 +35,8 @@ func (f *fakeLaunchd) State(_ context.Context, label string) (launchd.State, err
 		return launchd.State{}, f.stateErr
 	}
 	_, loaded := f.loaded[label]
-	return launchd.State{Loaded: loaded, Running: loaded && f.running[label]}, nil
+	state := launchd.State{Loaded: loaded, Running: loaded && f.running[label]}
+	return state, nil
 }
 
 func (f *fakeLaunchd) Load(_ context.Context, path string) error {
@@ -65,7 +67,7 @@ func (f *fakeLaunchd) takeCalls() []string {
 
 // agentPlist is a LaunchAgent template; body adds keys to its dictionary.
 func agentPlist(label, body string) string {
-	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+	plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0">
 <dict>
     <key>Label</key>
@@ -77,6 +79,7 @@ func agentPlist(label, body string) string {
 %s</dict>
 </plist>
 `, label, label, body)
+	return plist
 }
 
 const keepAlive = "    <key>KeepAlive</key>\n    <true/>\n"
@@ -114,14 +117,16 @@ func agentKinds(r *Report) map[string]int {
 }
 
 func (m *machine) agent(label string) string {
-	return m.at("Library/LaunchAgents/" + label + ".plist")
+	agent := m.at("Library/LaunchAgents/" + label + ".plist")
+	return agent
 }
 
 func (m *machine) installed(label string) string {
 	m.t.Helper()
 	content, err := os.ReadFile(m.agent(label))
 	require.NoError(m.t, err)
-	return string(content)
+	installed := string(content)
+	return installed
 }
 
 func TestLaunchAgentsAreInstalledLoadedAndLeftRunning(t *testing.T) {
@@ -273,7 +278,8 @@ func TestTheRetiredInstallersAgentsAreTakenOver(t *testing.T) {
 	m.write("features/off/feature.toml", "id = \"off\"\n[[provides.launch_agent]]\nplist = \"com.example.off.plist\"\n")
 	m.write("features/off/com.example.off.plist", agentPlist("com.example.off", ""))
 	render := func(label, body string) string {
-		return strings.ReplaceAll(agentPlist(label, body), "$HOME", m.home)
+		replaceAll := strings.ReplaceAll(agentPlist(label, body), "$HOME", m.home)
+		return replaceAll
 	}
 	install := func(label, content string) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(m.agent(label)), 0o755))
