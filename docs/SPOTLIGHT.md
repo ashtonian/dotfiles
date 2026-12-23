@@ -87,7 +87,7 @@ dotfiles apply                        # installs the list and the tool (feature 
 spotlight-exclusions apply --dry-run  # what would be added
 spotlight-exclusions apply
 spotlight-exclusions check --counts   # every listed folder excluded, 0 items indexed under it
-python3 -B -m unittest tests.test_dotfiles.SpotlightExclusions -v
+python3 -B -m unittest tests.test_macos.SpotlightExclusions -v
 ```
 
 The tests cover parsing the list, matching folders to exclusions, and the
@@ -172,4 +172,4 @@ mdfind -onlyin ~ 'kMDItemContentTypeTree == "public.item"' | awk -F/ '{print $4}
 | [features/macos.spotlight/hooks/](../features/macos.spotlight/hooks/) | `check` and `apply`: run the repository's copy of the tool, so they work before the link exists |
 | [features/macos.spotlight/home/.config/spotlight/exclusions](../features/macos.spotlight/home/.config/spotlight/exclusions) | The folders to exclude, with reasons |
 | [features/macos.spotlight/home/.local/bin/spotlight-exclusions](../features/macos.spotlight/home/.local/bin/spotlight-exclusions) | `apply`, `check`, `list`, `remove` |
-| [tests/test_dotfiles.py](../tests/test_dotfiles.py) | `SpotlightExclusions` tests |
+| [tests/test_macos.py](../tests/test_macos.py) | `SpotlightExclusions` tests |

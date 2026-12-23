@@ -74,6 +74,8 @@ another run was saving at the same time (nothing written; the next run
 retries), 69 Muxy is not installed.
 See docs/MUXY.md.
 """
+from __future__ import annotations
+
 import sys
 
 if sys.version_info < (3, 11):
@@ -102,8 +104,9 @@ import socket
 import subprocess
 import tempfile
 import time
-import tomllib
 from pathlib import Path
+
+import tomllib
 
 EXIT_FAILED = 1
 EXIT_CONFIG = 2
@@ -493,7 +496,7 @@ def generated_settings(timeout):
     script = 'source "$0" || exit; for name; do machine_setting "$name"; printf "\\0"; done'
     try:
         p = subprocess.run(['/bin/bash', '-c', script, str(helper), *SETTINGS], env=env, capture_output=True,
-                           text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+                           text=True, timeout=timeout, stdin=subprocess.DEVNULL, check=False)
     except subprocess.TimeoutExpired as e:
         raise Failure(f'reading the dotfiles settings with {helper}: no answer within {timeout}s') from e
     values = p.stdout.split('\0')
@@ -628,7 +631,7 @@ class Resolver:
     def run(self, argv, what):
         try:
             return subprocess.run(argv, capture_output=True, text=True, timeout=self.timeout,
-                                  stdin=subprocess.DEVNULL)
+                                  stdin=subprocess.DEVNULL, check=False)
         except FileNotFoundError as e:
             raise Failure(f'{argv[0]} is missing') from e
         except subprocess.TimeoutExpired as e:
@@ -714,7 +717,8 @@ class Resolver:
 def interface_addresses(ifconfig, timeout):
     """This Mac's addresses, from ifconfig."""
     try:
-        p = subprocess.run([ifconfig], capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        p = subprocess.run([ifconfig], capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+                           check=False)
     except subprocess.TimeoutExpired as e:
         raise Failure(f'ifconfig: no answer within {timeout}s') from e
     if p.returncode != 0:
@@ -905,7 +909,7 @@ class Muxy:
             env['MUXY_DIR'] = str(profile)
         try:
             p = subprocess.run([str(self.tool), *args], capture_output=True, text=True, env=env,
-                               timeout=self.timeout, stdin=subprocess.DEVNULL)
+                               timeout=self.timeout, stdin=subprocess.DEVNULL, check=False)
         except FileNotFoundError as e:
             raise Unavailable(f'{self.tool} is missing') from e
         except subprocess.TimeoutExpired as e:

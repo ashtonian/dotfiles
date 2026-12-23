@@ -191,7 +191,7 @@ def restart_agent(path):
     """Load the new store and stop the aerial, then confirm the agent kept it."""
     for process in ('WallpaperAgent', 'WallpaperAerialsExtension'):
         # Exit 1 means it was not running; launchd starts the agent again on demand.
-        subprocess.run(['/usr/bin/killall', process], capture_output=True, timeout=10)
+        subprocess.run(['/usr/bin/killall', process], capture_output=True, timeout=10, check=False)
     deadline = time.monotonic() + SETTLE_SECONDS
     while True:
         time.sleep(1)

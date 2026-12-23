@@ -571,7 +571,8 @@ class WebSocket:
                 raise RpcError(f'{method}: {message["error"]}')
             result = message.get('result')
             if not isinstance(result, dict):
-                raise ValueError(f'{method} answered {result!r}, not an object')
+                # A malformed answer, which callers handle as they do one that is not JSON.
+                raise ValueError(f'{method} answered {result!r}, not an object')  # noqa: TRY004
             return result
 
 

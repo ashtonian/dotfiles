@@ -102,8 +102,8 @@ runs no hook for it.
 ## Build / Run / Test
 
 ```sh
-python3 -B -m unittest tests.test_dotfiles.LocalNetwork -v
-python3 -B -m unittest tests.test_dotfiles.RealFeatures.test_the_local_network_allow_lists_wait_for_apply_sudo_then_for_a_restart -v
+python3 -B -m unittest tests.test_macos.LocalNetwork -v
+python3 -B -m unittest tests.test_engine.RealFeatures.test_the_local_network_allow_lists_wait_for_apply_sudo_then_for_a_restart -v
 
 dotfiles apply --sudo     # write the lists from the settings
 dotfiles doctor           # `waiting macos.local-network: restart this Mac …` until the restart
@@ -181,4 +181,5 @@ prints `000` and exits 7.
 | [features/macos.local-network/feature.toml](../features/macos.local-network/feature.toml) | The feature: its two settings, the sudo hooks and the check |
 | [features/macos.local-network/hooks/](../features/macos.local-network/hooks/) | `check`, `install`, `uninstall`: each calls `bin/dotfiles-local-network` |
 | [bin/dotfiles-local-network](../bin/dotfiles-local-network) | Validates the settings, compares, writes and deletes both lists, and reports a pending restart |
-| [tests/test_dotfiles.py](../tests/test_dotfiles.py) | `LocalNetwork` (the script), `RealFeatures` (the engine running the feature end to end) |
+| [tests/test_macos.py](../tests/test_macos.py) | `LocalNetwork` (the script) |
+| [tests/test_engine.py](../tests/test_engine.py) | `RealFeatures` (the engine running the feature end to end) |

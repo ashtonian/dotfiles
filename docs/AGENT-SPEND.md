@@ -98,7 +98,7 @@ defect. Include known failures among the tasks before changing defaults.
 
 `agents.delegation` links the command on the next apply. There is no build.
 From the repository root, run the focused checks with
-`cd tests && python3 -B -m unittest test_agent_spend test_dotfiles.SubagentEconomics`.
+`python3 -B -m unittest tests.test_agent_spend tests.test_agents.SubagentEconomics`.
 
 ## Operations
 

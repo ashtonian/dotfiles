@@ -15,7 +15,7 @@ pref for the macOS passkey service. Safari has only a setting in the Passwords a
 feature `browser.passkeys-off` works at each layer:
 
 | Layer | What turns it off | How it is set |
-|---|---|---|
+| --- | --- | --- |
 | Websites in Brave and Chrome | The **Passkeys Off** extension: sites are told no passkey support exists, so they stop offering; creating a passkey is refused; the background request behind passkey autofill never completes | Managed copy at `~/.local/share/browser-extensions/passkeys-off`, loaded once per browser profile with "Load unpacked" |
 | Firefox | `security.webauthn.enable_macos_passkeys = false` (no macOS passkey sheet, iCloud Keychain or phone QR code; USB security keys still work through Firefox's own handler) and `security.webauthn.enable_conditional_mediation = false` (no passkey suggestions in sign-in fields) | `passkeys-off apply` writes them to every profile's `user.js` |
 | 1Password extension | "Offer to sign in with passkeys" and "Offer to save passkeys" off | By hand in each browser: 1Password > account menu > **Settings** > **Autofill & save** |
@@ -38,7 +38,7 @@ are symlinks (measured in Chrome for Testing 156), so the feature installs real 
 ## Config
 
 | Setting | Type | Default | Description |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `PASSKEYS_OFF_EXTENSION` | path | `~/.local/share/browser-extensions/passkeys-off` | Where the extension is installed; `check` looks for an unpacked extension loaded from here |
 | `PASSKEYS_OFF_FIREFOX` | path | `~/Library/Application Support/Firefox` | Firefox's root; profiles come from its `profiles.ini` (relative and absolute paths) |
 | `PASSKEYS_OFF_CHROMIUM` | colon-separated paths | `~/Library/Application Support/BraveSoftware/Brave-Browser:~/Library/Application Support/Google/Chrome` | Chromium user-data folders whose profiles `check` reports; missing folders are skipped |
@@ -72,7 +72,7 @@ wording by an earlier version is recognized by its prefix and replaced.
 The extension is `manifest.json` plus `passkeys-off.js`. Its behaviour:
 
 | Call | Result |
-|---|---|
+| --- | --- |
 | `PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()` | `false` |
 | `PublicKeyCredential.isConditionalMediationAvailable()` | `false` |
 | `PublicKeyCredential.getClientCapabilities()` | every capability `false` |
@@ -95,7 +95,7 @@ Set up a Mac once (after `dotfiles apply` installs the feature):
 4. **Passwords** app > **Settings** > turn off **Automatically Create Passkeys**.
 5. `passkeys-off check` should exit 0.
 
-Tests: `python3 -B -m unittest tests.test_dotfiles.PasskeysOff -v`. They run the extension
+Tests: `python3 -B -m unittest tests.test_passkeys.PasskeysOff -v`. They run the extension
 script under Node against stand-in WebAuthn objects, and `apply`/`check` against temporary
 Firefox and Chromium profiles.
 
@@ -108,7 +108,7 @@ Firefox and Chromium profiles.
 Troubleshooting:
 
 | Symptom | Check | Fix |
-|---|---|---|
+| --- | --- | --- |
 | A site still offers to create a passkey in Brave | `passkeys-off check` shows the profile `ok`? | If not loaded or disabled, load or enable it. If `ok`, the prompt is 1Password's: turn off its two passkey offers in that browser |
 | The prompt is the macOS passkey sheet or a QR code in Brave | Did a page action start it (a "Sign in with a passkey" button, a security-key step)? | Explicit sign-ins pass through by design. Use a password instead, or remove the passkey from that account |
 | `check` says "not loaded" right after loading it | Was it loaded from another folder (a repository checkout)? | Remove it and load `~/.local/share/browser-extensions/passkeys-off`; `check` compares real paths |
@@ -130,9 +130,9 @@ Troubleshooting:
 ## Code Map
 
 | Path | Purpose |
-|---|---|
+| --- | --- |
 | [features/browser.passkeys-off/feature.toml](../features/browser.passkeys-off/feature.toml) | Feature: the extension as a managed copy, `passkeys-off` as a link |
 | [features/browser.passkeys-off/home/.local/share/browser-extensions/passkeys-off/manifest.json](../features/browser.passkeys-off/home/.local/share/browser-extensions/passkeys-off/manifest.json) | MV3 manifest: one MAIN-world content script in every frame at `document_start` |
 | [features/browser.passkeys-off/home/.local/share/browser-extensions/passkeys-off/passkeys-off.js](../features/browser.passkeys-off/home/.local/share/browser-extensions/passkeys-off/passkeys-off.js) | The capability answers and `create`/`get` handling |
 | [features/browser.passkeys-off/home/.local/bin/passkeys-off](../features/browser.passkeys-off/home/.local/bin/passkeys-off) | `apply` (Firefox prefs) and `check` (every browser profile) |
-| [tests/test_dotfiles.py](../tests/test_dotfiles.py) (`PasskeysOff`) | Extension behaviour under Node; `apply`/`check` against fixture profiles |
+| [tests/test_passkeys.py](../tests/test_passkeys.py) (`PasskeysOff`) | Extension behaviour under Node; `apply`/`check` against fixture profiles |

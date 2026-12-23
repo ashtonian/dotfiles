@@ -87,9 +87,6 @@ processors:
         value: ${env:OTEL_AGENT_HOST}
         action: upsert
 
-  batch:
-    timeout: 5s
-
 # One exporter per signal, and one for hardware metrics, so each queue is sized
 # for its own volume and a backlog in one never starves another. Queues are
 # measured in serialized bytes and sized for a week off the LAN at studio's
@@ -97,7 +94,8 @@ processors:
 # about 480 bytes (~270 MB/day), hardware metric points about 84 bytes (~290 a
 # minute, ~35 MB/day). Loki and Mimir refuse data more than a week old, which
 # bounds a lossless outage whatever the queue holds. When a queue is full, new
-# data is dropped and counted in otelcol_exporter_enqueue_failed_*.
+# data is refused (its sender is answered 503) and counted in
+# otelcol_exporter_enqueue_failed_*.
 exporters:
   otlp_http/logs: &gateway
     endpoint: ${env:OTEL_AGENT_GATEWAY}
@@ -116,6 +114,13 @@ exporters:
       storage: file_storage/queue
       sizer: bytes
       queue_size: 805306368 # 768 MiB, about 9 days
+      # Requests are written to the disk queue as they arrive and combined as
+      # they leave it: one export every 5 s, or sooner at 8,192 items.
+      batch: &batch
+        enabled: true
+        sizer: items
+        min_size: 8192
+        flush_timeout: 5s
   otlp_http/metrics:
     <<: *gateway
     sending_queue:
@@ -123,6 +128,7 @@ exporters:
       storage: file_storage/queue
       sizer: bytes
       queue_size: 2147483648 # 2 GiB, about 8 days
+      batch: *batch
   # Hardware metrics, for the conf.d pipeline macos.host-metrics adds; never
   # started on a Mac without it.
   otlp_http/host:
@@ -132,6 +138,7 @@ exporters:
       storage: file_storage/queue
       sizer: bytes
       queue_size: 335544320 # 320 MiB, about 9.5 days
+      batch: *batch
 
 service:
   extensions: [health_check, file_storage/queue]
@@ -149,9 +156,9 @@ service:
   pipelines:
     metrics:
       receivers: [otlp, prometheus/collector]
-      processors: [memory_limiter, resource/redact, attributes/redact, resource/host, batch]
+      processors: [memory_limiter, resource/redact, attributes/redact, resource/host]
       exporters: [otlp_http/metrics]
     logs:
       receivers: [otlp]
-      processors: [memory_limiter, resource/redact, attributes/redact, resource/host, batch]
+      processors: [memory_limiter, resource/redact, attributes/redact, resource/host]
       exporters: [otlp_http/logs]

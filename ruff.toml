@@ -1,0 +1,8 @@
+# The oldest Python a script here runs on: macOS's /usr/bin/python3, which is
+# what `python3` finds on a Mac before Homebrew's is installed and in a job
+# whose PATH leaves Homebrew out. Ruff then reports syntax that version cannot
+# parse and suggests no rewrite that needs a later one.
+target-version = "py39"
+
+# The width the scripts are written to; it decides where an import is wrapped.
+line-length = 120

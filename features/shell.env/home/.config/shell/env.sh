@@ -1,3 +1,4 @@
+# shellcheck shell=sh
 # ~/.config/shell/env.sh - the environment every shell and agent gets.
 #
 # POSIX sh, sourced by ~/.zshenv (every zsh, including Codex's command shells
@@ -99,6 +100,8 @@ export VISUAL="${VISUAL:-$EDITOR}"
 # such as a host profile's PLAYWRIGHT_BROWSERS_PATH.
 _env_g="$HOME/.config/dotfiles/generated/env.sh"
 if [ -r "$_env_g" ]; then
+    # apply writes it on each machine; no checkout holds one to follow.
+    # shellcheck source=/dev/null
     . "$_env_g"
 fi
 }

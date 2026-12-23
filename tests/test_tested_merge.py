@@ -1,11 +1,11 @@
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / '.github/scripts/tested-merge.sh'
@@ -146,7 +146,7 @@ class TestedMerge(unittest.TestCase):
         }
         # One stream, as the job log shows it.
         result = subprocess.run([SCRIPT], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, timeout=60)
+                                text=True, timeout=60, check=False)
         self.assertEqual(result.returncode, 0, result.stdout)
         return output.read_text(), result.stdout, calls.read_text().splitlines()
 

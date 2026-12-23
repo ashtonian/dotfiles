@@ -1076,7 +1076,10 @@ key is registered on the account and its UID email matches the commit email.
 
 `apply` imports the account's published keys and the web-flow key so local
 verification works. Sync depends on it: a commit whose signature it cannot
-check is one it does not merge. Importing a key does not trust it; which keys
+check is one it does not merge. The feature is step 10 of the
+[rollout](#rollout) and is not in the tree: until it is, import the keys on
+each machine by hand
+([Setting a machine up](OPERATIONS.md#setting-a-machine-up)). Importing a key does not trust it; which keys
 a machine installs commits from is its own `~/.config/dotfiles/trusted-signers`
 ([Trusted signers](OPERATIONS.md#trusted-signers)), which no feature writes.
 Registering a new machine's key needs the `admin:gpg_key`
@@ -1239,13 +1242,6 @@ and its status. Decided entries record who decided.
 
 ### Open
 
-**D5. Delete stale inventories?**
-`software_list.md`, `Software.md`, `chrome_extensions.md`, `win10/`,
-`.zshrc.omz-backup` and `lib_sh/requirers.sh` duplicate
-or contradict current sources.
-Recommendation: delete; the generated feature catalog replaces them.
-Status: open.
-
 **D9. Encrypt the Mackup store at rest?**
 Preference plists can contain license keys and session tokens that gitleaks
 does not recognise.
@@ -1396,5 +1392,4 @@ Each step is a pull request with its tests and docs.
    including Bypass Paywalls Clean.
 10. **Toggl and signing.** The `toggl-focus` client and its secrets; the
     `tool.gpg-signing` checks and key import.
-11. **Docs.** README restructure, generated feature catalog, removal of stale
-    inventories.
+11. **Docs.** README restructure and the generated feature catalog.

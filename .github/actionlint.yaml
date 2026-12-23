@@ -1,0 +1,5 @@
+# Runner labels actionlint's own list does not hold. xcode-27 is the hosted
+# macOS 27 image the Finder job runs on.
+self-hosted-runner:
+  labels:
+    - xcode-27

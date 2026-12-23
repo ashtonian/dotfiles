@@ -172,7 +172,7 @@ The source hash covers `features/macos.night-shift/night-shift.m` and the
 compiler flags; a change to either rebuilds on the next apply. Tests:
 
 ```sh
-python3 -B -m unittest tests.test_dotfiles.NightShift -v
+python3 -B -m unittest tests.test_macos.NightShift -v
 ```
 
 They stub the compiler, so no test changes this Mac's Night Shift. One test
@@ -265,4 +265,4 @@ entitlement or privacy grant, and is not on PATH. The feature reads no secrets.
 | `features/macos.night-shift/bin/dotfiles-night-shift` | Builds the helper when its source changes; check and apply for the hooks; status |
 | `features/macos.night-shift/hooks/` | `check`, `apply`, and the standalone `teardown` |
 | `features/macos.night-shift/launchagents/com.ashtonian.night-shift.plist` | `hold` at load and daily at 23:50 |
-| `tests/test_dotfiles.py` (`NightShift`) | The script's tests, with a stub compiler; one read-only test of the real helper |
+| `tests/test_macos.py` (`NightShift`) | The script's tests, with a stub compiler; one read-only test of the real helper |

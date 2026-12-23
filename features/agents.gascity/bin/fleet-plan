@@ -33,9 +33,10 @@ def decision(comments, owner, record, finish):
         body = (comment.get("body") or "").strip()
         if user.get("id") != owner or user.get("type") != "User" or comment.get("performed_via_github_app"):
             continue
-        if body == hold or re.fullmatch(other_approvals, body):
-            if latest is None or comment["id"] > latest["id"]:
-                latest = comment
+        if body != hold and not re.fullmatch(other_approvals, body):
+            continue
+        if latest is None or comment["id"] > latest["id"]:
+            latest = comment
     if latest is None or latest["body"].strip() != approve:
         return approve, None
     # Editing another user's comment can preserve the original author ID.

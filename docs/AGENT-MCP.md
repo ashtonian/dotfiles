@@ -104,7 +104,7 @@ mise -C ~ which codebase-memory-mcp  # the pinned server the launcher runs
 claude mcp get github
 codex mcp get github
 opencode mcp list
-python3 -m unittest tests.test_dotfiles.AgentMcp
+python3 -m unittest tests.test_agents.AgentMcp
 cd <clone> && claude mcp list                                        # project servers connected?
 cd <clone> && ~/.local/libexec/codex-stable/bin/codex mcp list       # needs a trusted clone
 cd <clone> && claude -p "/context" --strict-mcp-config --mcp-config '{"mcpServers":{}}'   # baseline context, no API call
@@ -199,4 +199,4 @@ To add a server to a repository, add its name to that repository's
 | [features/agents.agent-mcp/home/.claude/mcp/github-headers.sh](../features/agents.agent-mcp/home/.claude/mcp/github-headers.sh) | `headersHelper`: the GitHub server's `Authorization` header from `gh auth token` |
 | [features/agents.agent-mcp/home/.claude/mcp/context7-headers.sh](../features/agents.agent-mcp/home/.claude/mcp/context7-headers.sh) | `headersHelper`: Context7's API key from keychain service `claude-mcp-context7`, or no header |
 | [features/agents.agent-mcp/home/.claude/mcp/grafana.sh](../features/agents.agent-mcp/home/.claude/mcp/grafana.sh) | Starts `bin/mcp-grafana` beside it with the URL and token from keychain service `claude-mcp-grafana` |
-| [tests/test_dotfiles.py](../tests/test_dotfiles.py) | `AgentMcp` tests |
+| [tests/test_agents.py](../tests/test_agents.py) | `AgentMcp` tests |

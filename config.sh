@@ -10,11 +10,10 @@ set -uo pipefail
 # bot code inspired from https://github.com/atomantic/dotfiles/commit/5ed89376558b23f9ba0a4c361586ab888f6e29a2 last-sync 21-1-24
 #######################################################################################################################################
 
-# include library helpers for colorized echo and require_brew
+# include library helpers for colorized echo
 export DOTDIR="$HOME/.dotfiles"
 # Source helpers relative to THIS script, not the caller's cwd.
 source "${0:A:h}/lib_sh/echos.sh"
-source "${0:A:h}/lib_sh/requirers.sh"
 
 bot "Hi! I'm going to install tooling and tweak your system settings."
 

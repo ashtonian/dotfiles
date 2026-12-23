@@ -291,8 +291,8 @@ Explore: `up{job=~"mac-node|macmon", host_name="<host>"}`.
 Tests:
 
 ```sh
-python3 -m unittest tests.test_dotfiles.HostMetrics tests.test_dotfiles.OtelAgent
-python3 -m unittest tests.test_dotfiles.RealFeatures.test_hardware_metrics_are_an_overlays_choice_and_wait_for_enrollment
+python3 -m unittest tests.test_telemetry.HostMetrics tests.test_telemetry.OtelAgent
+python3 -m unittest tests.test_engine.RealFeatures.test_hardware_metrics_are_an_overlays_choice_and_wait_for_enrollment
 ```
 
 `HostMetrics` runs `bin/host-metrics` against stand-ins for the exporters and
@@ -418,5 +418,6 @@ them).
 | [features/macos.host-metrics/hooks/](../features/macos.host-metrics/hooks/) | `check`, `apply` and `teardown` |
 | [features/agents.otel-agent/home/.config/otel-agent/config.yaml](../features/agents.otel-agent/home/.config/otel-agent/config.yaml) | `otlp_http/host`, the exporter and queue the fragment sends through |
 | [bin/otel-agent](../bin/otel-agent) | Passes each `conf.d` fragment to the collector and restarts it when the set changes |
-| [tests/test_dotfiles.py](../tests/test_dotfiles.py) | `HostMetrics`, `OtelAgent`, and the feature through the real engine in `RealFeatures` |
+| [tests/test_telemetry.py](../tests/test_telemetry.py) | `HostMetrics` and `OtelAgent` |
+| [tests/test_engine.py](../tests/test_engine.py) | The feature through the real engine, in `RealFeatures` |
 | [tests/fixtures/smartctl/](../tests/fixtures/smartctl/) | smartctl's JSON for three drives, as the `HostMetrics` tests replay it |

@@ -146,7 +146,9 @@ drives() {
 relocate_caches() {
     local entry rel name src dst aside
     [[ -n $cache_drive ]] || return 0
-    if ! drives | grep -qxF -- "$cache_drive"; then
+    # Not a pipeline: under pipefail one fails when grep leaves at its match
+    # while drives is still writing.
+    if ! grep -qxF -- "$cache_drive" < <(drives); then
         echo "$(now) cache drive $cache_drive is not mounted; caches stay where they are"
         return 0
     fi

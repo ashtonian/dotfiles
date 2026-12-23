@@ -1,12 +1,13 @@
 """Exercise the installed command's interface with separate local transcripts."""
 import json
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
+from pathlib import Path
+
+import tomllib
 
 FEATURES = Path(__file__).resolve().parents[1] / 'features'
 SPEND = FEATURES / 'agents.delegation/bin/agent-spend'
@@ -52,7 +53,7 @@ class SpendFixture(unittest.TestCase):
 
     def invoke(self, *args):
         return subprocess.run([sys.executable, '-I', str(SPEND), *args], cwd=self.root, text=True,
-                              capture_output=True, timeout=20)
+                              capture_output=True, timeout=20, check=False)
 
     def report(self, provider):
         result = self.invoke(provider, '--root', str(self.logs), '--days', '100000', '--json')
@@ -70,15 +71,15 @@ class ModelVersions(SpendFixture):
         claude_zsh = (FEATURES / 'agents.claude/zshrc.zsh').read_text()
         codex_zsh = (FEATURES / 'agents.codex/zshrc.zsh').read_text()
         self.claude = {family.lower(): model for family, model in
-                       re.findall(r'^export ANTHROPIC_DEFAULT_(\w+)_MODEL=(\S+)$', claude_zsh, re.M)}
+                       re.findall(r'^export ANTHROPIC_DEFAULT_(\w+)_MODEL=(\S+)$', claude_zsh, re.MULTILINE)}
         self.codex = {model.rsplit('-', 1)[1]: model for model in
-                      re.findall(r'^  _gpt_session \w+ (gpt-\S+) ', codex_zsh, re.M)}
+                      re.findall(r'^  _gpt_session \w+ (gpt-\S+) ', codex_zsh, re.MULTILINE)}
         self.assertEqual((set(self.claude), set(self.codex)), ({'opus', 'sonnet'}, {'sol', 'astra'}))
 
     def test_the_opencode_delegate_runs_what_the_launchers_run(self):
         plugin = (FEATURES / 'agents.opencode/home/.config/opencode/plugins/delegate.ts').read_text()
         for worker, pins in (('claude', self.claude), ('codex', self.codex)):
-            row = re.search(rf'^  {worker}: \{{ (\w+: "[^"]+"(?:, \w+: "[^"]+")+) \}},$', plugin, re.M)
+            row = re.search(rf'^  {worker}: \{{ (\w+: "[^"]+"(?:, \w+: "[^"]+")+) \}},$', plugin, re.MULTILINE)
             self.assertIsNotNone(row, worker)
             models = dict(re.findall(r'(\w+): "([^"]+)"', row[1]))
             self.assertEqual({alias: models.get(alias) for alias in pins}, pins)
@@ -215,7 +216,7 @@ class AgentSpend(SpendFixture):
 
         def result(name, report, ok=True):
             (self.root / name).write_text(json.dumps(report))
-            return dict(report=name, accepted=ok, checks_passed=True, critical_misses=0)
+            return {'report': name, 'accepted': ok, 'checks_passed': True, 'critical_misses': 0}
 
         # Neither side solves the last task, and both still pay for it.
         pairs = [{'baseline': result(f'b{i}', baseline, i < 4), 'trial': result(f't{i}', trial, i < 4)}

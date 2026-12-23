@@ -5,9 +5,7 @@ the `dotfiles` engine, Homebrew tooling, signed Git sync, app backups, and local
 coding-agent services.
 
 See [Operations](docs/OPERATIONS.md) for configuration, signing, backup restore,
-and failure recovery; [Structure](STRUCTURE.md) maps the implementation. The
-[software notes](Software.md), [installed-software snapshot](software_list.md),
-and [Windows files](win10/readme.md) are historical references.
+and failure recovery; [Structure](STRUCTURE.md) maps the implementation.
 
 ## Quick Start
 
@@ -144,7 +142,7 @@ under [Multi-Machine Setup](#multi-machine-setup) before relying on automatic sy
 │   ├── git/, ssh/              # Shared git and ssh settings
 │   ├── tool.*/, agents.*/      # Tool and coding-agent configs
 │   └── brew.*/                 # Package lists, split by role
-├── profiles/                   # Named feature sets: base, dev, desktop, server, work, studio
+├── profiles/                   # Named feature sets (Profiles and machines, below)
 ├── cmd/dotfiles/, internal/    # The feature engine (Go)
 ├── lib_sh/                     # Shell libraries
 ├── bin/                        # Scripts
@@ -553,8 +551,9 @@ mise trust              # let a project's mise.toml set env vars and run tasks
 
 - Real sessions activate mise at each prompt. Agents, LaunchAgents and GUI apps
   get mise's shims from `env.sh`, so they run the same versions.
-- **Go** is one pinned release (`go = "1.27.4"` in the shared defaults, the
-  official build CI's setup-go installs) for every machine, shell, agent and
+- **Go** is one pinned release (the `go` line of the
+  [shared defaults](features/tool.mise/home/.config/mise/conf.d/dotfiles.toml),
+  the official build CI's setup-go installs) for every machine, shell, agent and
   checkout. mise does not read `go.mod` or `go.work`: their `go` and
   `toolchain` lines are the oldest Go a module accepts, and with
   `GOTOOLCHAIN=auto` (setting `go.toolchain`, exported by `env.sh`) the `go`
@@ -1424,8 +1423,16 @@ Run the local regression suite without updating packages, contacting model APIs,
 changing real credentials, or committing/pushing repository changes:
 
 ```sh
-python3 -B -m unittest discover -s tests -v
+python3 -B -m unittest discover -s tests -t . -v      # everything
+python3 -B -m unittest tests.test_sync -v             # one file
+python3 -B -m unittest tests.test_sync.SyncLock -v    # one class
 ```
+
+`tests/` holds one file per area, named for what it tests, and
+[`support.py`](tests/support.py) holds what they share: the fixture every test
+starts from (a temporary home, a stub `launchctl` and `sudo`), repositories
+that sign with throwaway keys, and the engine's sources. Run from the
+repository root, so a file imports it as `tests.support`.
 
 The suite uses temporary files and mock external commands. Git operation guards
 use temporary clones. `RealFeatures` builds the engine with the installed Go and
@@ -1442,26 +1449,73 @@ plugin dependencies OpenCode installs in `~/.config/opencode` (or a directory
 holding `node_modules/@opencode-ai/plugin` named by
 `DOTFILES_TEST_OPENCODE_DEPS`).
 
-Tests with missing platform/tool prerequisites are skipped. Run from the
-repository root, and use `git diff --check` to check whitespace. Warm
-`time zsh -ic exit` measures configuration loading; it does not exercise every
-plugin deferred until after the first prompt.
+A test whose platform or tool is missing skips itself. That is the right
+answer on a developer's machine and hides a test that never runs in CI, so CI
+runs the suite through [`run-suite.py`](.github/scripts/run-suite.py), which
+fails the run on a skip unless an `--allow-skip REGEX` in the workflow matches
+its reason, and on a pattern that loads no test:
+
+```sh
+python3 -B .github/scripts/run-suite.py --allow-skip '^Muxy\.app required'
+```
+
+Use `git diff --check` to check whitespace. Warm `time zsh -ic exit` measures
+configuration loading; it does not exercise every plugin deferred until after
+the first prompt.
+
+Script lint is one command, over the files git tracks:
+
+```sh
+.github/scripts/lint.py                  # all four kinds
+.github/scripts/lint.py shell python     # only these
+```
+
+| Kind | Linter | Files |
+| --- | --- | --- |
+| `shell` | shellcheck 0.12.0 | sh and bash scripts |
+| `zsh` | `zsh -n` | zsh scripts |
+| `python` | Ruff 0.17.8 with [`ruff.toml`](ruff.toml) | Python scripts and tests |
+| `workflows` | actionlint 1.7.12 | `.github/workflows` |
+
+A file's first line names its interpreter, and a file without one goes by its
+extension, so a new script is linted without joining a list. `ruff.toml` names
+the oldest Python a script here runs on, macOS's own 3.9, and the 120 columns
+the scripts are written to. There is no list of accepted findings: fix what a
+linter reports, or silence the one line with the linter's own directive and
+say why. `lint.py` exits 0 clean, 1 on findings, 64 on a kind it does not
+know and 69 when a linter is not installed.
+
+[`install-linters.sh DIR`](.github/scripts/install-linters.sh) installs the
+three pinned releases into `DIR` for macOS on Apple silicon, each checked
+against its SHA-256 before it is unpacked; on another machine install the same
+versions another way. It exits 65 when a download does not match its digest
+and 69 when one fails.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `LINTERS_CONNECT_TIMEOUT` | `15` | Seconds to wait for a connection |
+| `LINTERS_DOWNLOAD_TIMEOUT` | `300` | Seconds one download may take |
 
 Documentation lint requires Node.js/npm:
 
 ```sh
-npx --yes markdownlint-cli2@0.23.3 \
+npx --yes markdownlint-cli2@0.25.0 \
   "*.md" "docs/*.md" features/agents.opencode/README.md \
-  features/agents.opencode/home/.config/opencode/agents/coordinator.md win10/readme.md
+  features/agents.opencode/home/.config/opencode/agents/coordinator.md
 ```
 
 The [Markdown configuration](.markdownlint.json) permits wide command tables and
 keyboard markup, and keeps table spacing consistent.
 
 CI ([`ci.yml`](.github/workflows/ci.yml)) runs the engine's lint and tests on
-macOS and Linux, this suite on macOS and the Finder checks on macOS 27, for pushes to
-`master` and pull requests from this repository's own branches; gofmt runs once,
-on Linux. A push to `master` skips all of them when it lands exactly a merge
+macOS and Linux, this suite and the script lint on macOS and the Finder checks
+on macOS 27, for pushes to `master` and pull requests from this repository's
+own branches; gofmt runs once, on Linux. The suite's job installs what the
+tests skip without (bash 4 or later, fzf, gitleaks, the pinned linters, Bun
+and the OpenCode plugin API) and allows two skips: Muxy.app and a Codex
+release, which a runner does not have. Every job has a timeout, and every
+action is pinned to a commit with its version beside it; a test holds the
+workflow to both. A push to `master` skips all of them when it lands exactly a merge
 that CI already tested: the pushed commit is a merge whose first parent is the
 previous tip, and the latest pull request run for its second parent came from
 this repository, passed every job on its first attempt, and tested a merge
@@ -1475,6 +1529,12 @@ moved, and pushes whose pull request run is missing, failed, re-run or
 unreadable. Re-running a push run also runs them all. A pull request from a
 fork runs nothing, and its skipped jobs count as passing, so check an outside
 change by pushing its commits to a branch here.
+
+Dependabot ([`dependabot.yml`](.github/dependabot.yml)) opens one grouped pull
+request a month for the actions and one for the Go modules. GitHub signs its
+commits with the key it merges with, which a machine trusts for merges only,
+so sign them yourself before merging
+([What a `merges` key refuses](docs/OPERATIONS.md#what-a-merges-key-refuses)).
 
 ## Security
 

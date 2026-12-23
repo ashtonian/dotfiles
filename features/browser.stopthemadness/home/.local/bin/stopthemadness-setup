@@ -4,11 +4,11 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import plistlib
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 BROWSERS = {
     'brave': ('Brave Browser', 'com.brave.Browser', 'BraveSoftware/Brave-Browser', 'brave://extensions/'),
@@ -60,7 +60,7 @@ def installed(profile, extension_id):
 
 
 def command(*args, timeout=12):
-    proc = subprocess.run(args, capture_output=True, timeout=timeout)
+    proc = subprocess.run(args, capture_output=True, timeout=timeout, check=False)
     if proc.returncode:
         error = proc.stderr.decode(errors='replace').strip()
         if args[0] == '/usr/bin/osascript' and '(-1743)' in error:

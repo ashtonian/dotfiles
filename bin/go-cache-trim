@@ -65,7 +65,7 @@ gib() { awk -v b="$1" 'BEGIN { printf "%.1f", b / 1073741824 }'; }
 # trim CACHE logs one line for the cache. It fails only for a directory that
 # is not a Go build cache.
 trim() {
-    local cache=$1 total old_n old_b lru_n lru_b n b verb tail=""
+    local cache=$1 total old_n old_b lru_n lru_b n b verb tail="" readme=""
     if [[ ! -d $cache ]]; then
         echo "$(stamp) cache $cache absent (volume not mounted?); nothing to trim"
         return 0
@@ -76,7 +76,10 @@ trim() {
         return 0
     fi
     # Refuse anything that is not a Go build cache: this deletes files.
-    if [[ $cache != /* ]] || ! head -1 "$cache/README" 2>/dev/null | grep -q '^This directory holds cached build artifacts from the Go build system\.$'; then
+    if [[ $cache == /* && -f $cache/README ]]; then
+        IFS= read -r readme < "$cache/README" || true
+    fi
+    if [[ $readme != 'This directory holds cached build artifacts from the Go build system.' ]]; then
         echo "go-cache-trim: $cache is not a Go build cache" >&2
         return 1
     fi
