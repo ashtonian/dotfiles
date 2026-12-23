@@ -36,7 +36,8 @@ type Client struct {
 // New returns a client that runs the launchctl binary at path for the GUI
 // domain of uid, giving each launchctl call at most timeout.
 func New(path string, uid int, timeout time.Duration) *Client {
-	return &Client{launchctl: path, domain: "gui/" + strconv.Itoa(uid), timeout: timeout, retryWait: 250 * time.Millisecond}
+	client := &Client{launchctl: path, domain: "gui/" + strconv.Itoa(uid), timeout: timeout, retryWait: 250 * time.Millisecond}
+	return client
 }
 
 // State reports whether the domain has a job with label, and whether it runs.
@@ -52,11 +53,14 @@ func (c *Client) State(ctx context.Context, label string) (State, error) {
 	// The job's own state is the one line indented once; deeper ones describe
 	// its endpoints and event sources.
 	for line := range strings.Lines(string(out)) {
-		if value, ok := strings.CutPrefix(line, "\tstate = "); ok {
-			return State{Loaded: true, Running: strings.TrimSpace(value) == "running"}, nil
+		value, ok := strings.CutPrefix(line, "\tstate = ")
+		if ok {
+			state := State{Loaded: true, Running: strings.TrimSpace(value) == "running"}
+			return state, nil
 		}
 	}
-	return State{Loaded: true}, nil
+	state := State{Loaded: true}
+	return state, nil
 }
 
 // Load bootstraps the plist at path into the domain. launchd starts the job
@@ -64,7 +68,8 @@ func (c *Client) State(ctx context.Context, label string) (State, error) {
 func (c *Client) Load(ctx context.Context, path string) error {
 	var err error
 	for attempt := 1; attempt <= loadAttempts; attempt++ {
-		if _, err = c.run(ctx, "bootstrap", c.domain, path); err == nil {
+		_, err = c.run(ctx, "bootstrap", c.domain, path)
+		if err == nil {
 			return nil
 		}
 		if attempt == loadAttempts {
@@ -86,7 +91,8 @@ func (c *Client) Unload(ctx context.Context, label string) error {
 	if err == nil {
 		return nil
 	}
-	if state, serr := c.State(ctx, label); serr == nil && !state.Loaded {
+	state, serr := c.State(ctx, label)
+	if serr == nil && !state.Loaded {
 		return nil
 	}
 	return err
@@ -100,7 +106,8 @@ func (c *Client) run(ctx context.Context, args ...string) ([]byte, error) {
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return out, fmt.Errorf("launchctl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		err = fmt.Errorf("launchctl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		return out, err
 	}
 	return out, nil
 }
