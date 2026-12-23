@@ -334,13 +334,14 @@ syncs_aux_repos() {
 # installs it. Whatever needs a commit (local edits, local commits, a branch
 # that diverged) waits for NEED and fails the run. GATE is sync_git_repo's.
 receive_only() {
-    local repo_dir="$1" branch="$2" has_remote="$3" gate="$4" need="$5" result=0
+    local repo_dir="$1" branch="$2" has_remote="$3" gate="$4" need="$5" result=0 incoming
     if [[ "$has_remote" == true ]]; then
-        if [[ -n "$gate" ]] && ! "$gate" "$repo_dir" "origin/$branch"; then return "$SYNC_HELD_BACK"; fi
-        if ! run_logged git merge --ff-only "origin/$branch"; then
+        incoming=$(incoming_commit "$branch") || return
+        if [[ -n "$gate" ]] && ! "$gate" "$repo_dir" "$incoming" "origin/$branch"; then return "$SYNC_HELD_BACK"; fi
+        if ! run_logged git merge --ff-only "$incoming"; then
             log "ERROR: ${repo_dir##*/} cannot fast-forward to origin/$branch; merging needs $need"
             result=1
-        elif [[ -n "$(git rev-list --max-count=1 "origin/$branch..HEAD")" ]]; then
+        elif [[ -n "$(git rev-list --max-count=1 "$incoming..HEAD")" ]]; then
             log "ERROR: ${repo_dir##*/} has local commits; publishing them needs $need"
             result=1
         fi
@@ -352,43 +353,68 @@ receive_only() {
     return "$result"
 }
 
+# scan_dotfiles --staged | --commits BASE TIP: scan what the public checkout is
+# about to publish, for secrets and for the names an overlay keeps private:
+# the index a commit is made from, or every commit in BASE..TIP with its
+# message, which is what pushing TIP publishes. Other repositories are not
+# scanned.
 scan_dotfiles() {
     [[ "$PWD" == "$DOTFILES_DIR" ]] || return 0
+    local what="$1" found status=0 leaks=(--staged)
+    [[ "$what" == --staged ]] || leaks=("--log-opts=$2..$3")
     if ! command -v gitleaks >/dev/null; then
         log "ERROR: Install gitleaks before automatically publishing dotfiles"
         return 1
     fi
-    if ! run_logged gitleaks git --no-banner --redact=100 --ignore-gitleaks-allow "$@" .; then
+    if ! run_logged gitleaks git --no-banner --redact=100 --ignore-gitleaks-allow "${leaks[@]}" .; then
         log "ERROR: Secret scan failed; no commit or push will be attempted"
         return 1
     fi
     # The public repository names nothing an overlay keeps private.
-    local found status=0
     [[ -f "$MACHINE_FILE" ]] || return 0
-    found=$(private_names_found . "$DOTFILES_BIN") || status=$?
+    if [[ "$what" == --staged ]]; then
+        found=$(private_names_found . "$DOTFILES_BIN" --cached) || status=$?
+    else
+        found=$(private_names_in_commits . "$DOTFILES_BIN" "$2" "$3") || status=$?
+    fi
     case $status in
-        0) log "ERROR: Tracked files name what an overlay keeps private; no commit or push will be attempted. Reword them or move them to the overlay:"
+        0) if [[ "$what" == --staged ]]; then
+               log "ERROR: Tracked files name what an overlay keeps private; no commit or push will be attempted. Reword them or move them to the overlay:"
+           else
+               log "ERROR: Outgoing commits name what an overlay keeps private; nothing is pushed. Each line starts with its commit, and one marked \`message\` is that commit's message. Reword the commits (git rebase -i), or move what they name to the overlay:"
+           fi
            printf '%s\n' "$found" | tee -a "$LOG_FILE"
            return 1 ;;
         1) ;;
-        *) log "ERROR: Cannot list the overlays in $MACHINE_FILE for the private-name check; no commit or push will be attempted"; return 1 ;;
+        *) log "ERROR: The private-name check could not run (the overlays in $MACHINE_FILE could not be listed, or git could not read the checkout); no commit or push will be attempted"; return 1 ;;
     esac
 }
 
+# incoming_commit BRANCH: the commit the last fetch left at origin/BRANCH. A
+# run reads the ref once and works with that commit from then on, so what it
+# checks is what it merges, whatever fetches in the meantime.
+incoming_commit() {
+    local branch="$1" rev
+    if ! rev=$(git rev-parse --quiet --verify "refs/remotes/origin/$branch^{commit}"); then
+        log "ERROR: ${PWD##*/} has no origin/$branch to sync with"
+        return 1
+    fi
+    printf '%s\n' "$rev"
+}
+
+# integrate_remote REV NAME AUTO_RESOLVE: merge REV, the commit fetched as NAME.
 integrate_remote() {
-    local branch="$1" auto_resolve="$2" before after remote
-    remote="refs/remotes/origin/$branch"
-    git rev-parse --verify "$remote" >/dev/null || return
+    local rev="$1" name="$2" auto_resolve="$3" before after
     before=$(git rev-parse HEAD) || return
-    local options=(--no-edit --gpg-sign)
+    local options=(--no-edit --gpg-sign -m "Merge remote-tracking branch '$name'")
     [[ "$auto_resolve" == true ]] && options+=(-X ours)
-    if ! run_logged git merge "${options[@]}" "$remote"; then
+    if ! run_logged git merge "${options[@]}" "$rev"; then
         log "ERROR: Remote integration failed; aborting merge and skipping push"
         git merge --abort 2>/dev/null || true
         return 1
     fi
     after=$(git rev-parse HEAD) || return
-    if [[ "$after" != "$before" && "$after" != "$(git rev-parse "$remote")" ]]; then
+    if [[ "$after" != "$before" && "$after" != "$rev" ]]; then
         run_logged git verify-commit "$after" || return
     fi
 }
@@ -436,23 +462,24 @@ plans_machine() {
     return "$status"
 }
 
-# upstream_ready DIR REF: merging REF into the dotfiles checkout at DIR must
-# leave this machine installable. When REF uses the feature engine, this
-# machine needs its manifest, and REF's own engine has to build here and plan
-# that manifest, before the merge. A merge that brought a layout the engine
-# cannot install would leave every link the current layout made pointing at
-# moved or changed files, with nothing to replace them: no shell config, no
-# git identity for the next sync. The plan reads the overlays as they are on
-# disk; when that fails and overlay_ready held some back this run, it is tried
-# with their incoming commits too, since a change made in both (a feature
-# renamed in dotfiles and in the profile that enables it) needs both merges.
-# Those overlays follow in this run, once dotfiles has moved.
+# upstream_ready DIR REV NAME: merging REV, the commit fetched as NAME, into
+# the dotfiles checkout at DIR must leave this machine installable. When REV
+# uses the feature engine, this machine needs its manifest, and REV's own
+# engine has to build here and plan that manifest, before the merge. A merge
+# that brought a layout the engine cannot install would leave every link the
+# current layout made pointing at moved or changed files, with nothing to
+# replace them: no shell config, no git identity for the next sync. The plan
+# reads the overlays as they are on disk; when that fails and overlay_ready
+# held some back this run, it is tried with their incoming commits too, since a
+# change made in both (a feature renamed in dotfiles and in the profile that
+# enables it) needs both merges. Those overlays follow in this run, once
+# dotfiles has moved.
 upstream_ready() {
-    local dir="$1" ref="$2" profiles tree overlay incoming held=() status=0
-    git -C "$dir" cat-file -e "$ref:features" 2>/dev/null || return 0
-    [[ -n "$(git -C "$dir" rev-list --max-count=1 "HEAD..$ref")" ]] || return 0
+    local dir="$1" rev="$2" ref="$3" profiles tree overlay incoming held=() status=0
+    git -C "$dir" cat-file -e "$rev:features" 2>/dev/null || return 0
+    [[ -n "$(git -C "$dir" rev-list --max-count=1 "HEAD..$rev")" ]] || return 0
     if [[ ! -f "$MACHINE_FILE" ]]; then
-        profiles=$(git -C "$dir" ls-tree --name-only "$ref:profiles" 2>/dev/null | sed 's/\.toml$//' | tr '\n' ' ')
+        profiles=$(git -C "$dir" ls-tree --name-only "$rev:profiles" 2>/dev/null | sed 's/\.toml$//' | tr '\n' ' ')
         log "ERROR: $ref installs machine features and this machine has no $MACHINE_FILE; skipping merge and push until it lists this machine's profiles, such as: profiles = [\"base\", \"dev\"] (available: ${profiles% })"
         return 1
     fi
@@ -461,7 +488,7 @@ upstream_ready() {
         return 1
     fi
     tree=$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-upstream.XXXXXX") || return
-    if ! { git -C "$dir" archive --format=tar "$ref" | tar -x -f - -C "$tree" &&
+    if ! { git -C "$dir" archive --format=tar "$rev" | tar -x -f - -C "$tree" &&
         go_build_engine "$tree" "$tree/.dotfiles-check"; }; then
         log "ERROR: $ref's engine does not build with this machine's Go (see above); skipping merge and push"
         rm -rf -- "$tree"
@@ -486,16 +513,16 @@ upstream_ready() {
     return "$status"
 }
 
-# overlay_ready DIR REF: merging REF into the overlay at DIR must leave this
-# machine installable as well. The engine and features this run leaves on
-# disk (the dotfiles checkout as it is, merged or held back) plan machine.toml
-# with REF's tree in DIR's place. Otherwise the overlay keeps its commit:
-# a commit that enables a feature this checkout of dotfiles lacks waits for
-# dotfiles to have it, and sync_overlays tries it again once dotfiles moves.
+# overlay_ready DIR REV: merging the commit REV into the overlay at DIR must
+# leave this machine installable as well. The engine and features this run
+# leaves on disk (the dotfiles checkout as it is, merged or held back) plan
+# machine.toml with REV's tree in DIR's place. Otherwise the overlay keeps its
+# commit: a commit that enables a feature this checkout of dotfiles lacks waits
+# for dotfiles to have it, and sync_overlays tries it again once dotfiles moves.
 overlay_ready() {
-    local dir="$1" ref="$2"
-    [[ -n "$(git -C "$dir" rev-list --max-count=1 "HEAD..$ref")" ]] || return 0
-    plans_machine "$DOTFILES_BIN" "$DOTFILES_DIR" "$dir" "$ref" && return 0
+    local dir="$1" rev="$2"
+    [[ -n "$(git -C "$dir" rev-list --max-count=1 "HEAD..$rev")" ]] || return 0
+    plans_machine "$DOTFILES_BIN" "$DOTFILES_DIR" "$dir" "$rev" && return 0
     log "INFO: ${dir##*/}'s incoming commits cannot be planned with this checkout of dotfiles (see above); holding them back until dotfiles has synced"
     return 1
 }
@@ -533,12 +560,13 @@ verify_github_commits() {
 }
 
 # sync_git_repo REPO_DIR [AUTO_RESOLVE] [GATE]: publish the repository's tracked
-# edits and merge its remote. GATE, a function given REPO_DIR and the incoming
-# ref, runs before each merge, so a commit fetched for a retried push is
-# checked too; when it refuses, nothing is merged or pushed and the status is
-# SYNC_HELD_BACK.
+# edits and merge its remote. GATE, a function given REPO_DIR, the incoming
+# commit and the name of the ref it was fetched as, runs before each merge, so
+# a commit fetched for a retried push is checked too; when it refuses, nothing
+# is merged or pushed and the status is SYNC_HELD_BACK.
 sync_git_repo() (
     local repo_dir="$1" auto_resolve="${2:-false}" gate="${3:-}" branch changes untracked sha commits repo attempt status=0
+    local incoming tip
     cd "$repo_dir" || return
     git rev-parse --git-dir >/dev/null 2>&1 || { log "WARN: Not a Git repository: $repo_dir"; return 1; }
     repo_idle || return
@@ -588,14 +616,21 @@ sync_git_repo() (
         log "ERROR: Install gh to verify GitHub commit signatures before publishing"
         return 1
     fi
+    # Each attempt names its range once: the commit fetched and the commit to
+    # publish. The signature checks, the scans, the push and GitHub's
+    # verification all read those two, so what is pushed is exactly what
+    # passed, whatever moves the branch or the remote-tracking ref meanwhile. A
+    # retry fetches, and so checks its own range.
     for attempt in 1 2 3; do
-        if [[ -n "$gate" ]] && ! "$gate" "$repo_dir" "origin/$branch"; then return "$SYNC_HELD_BACK"; fi
-        integrate_remote "$branch" "$auto_resolve" || return
-        commits=$(git rev-list "origin/$branch..HEAD") || return
+        incoming=$(incoming_commit "$branch") || return
+        if [[ -n "$gate" ]] && ! "$gate" "$repo_dir" "$incoming" "origin/$branch"; then return "$SYNC_HELD_BACK"; fi
+        integrate_remote "$incoming" "origin/$branch" "$auto_resolve" || return
+        tip=$(git rev-parse --verify 'HEAD^{commit}') || return
+        commits=$(git rev-list "$incoming..$tip") || return
         [[ -n "$commits" ]] || return 0
         while IFS= read -r sha; do run_logged git verify-commit "$sha" || return; done <<< "$commits"
-        scan_dotfiles "--log-opts=origin/$branch..HEAD" || return
-        if run_logged git push origin "HEAD:refs/heads/$branch"; then
+        scan_dotfiles --commits "$incoming" "$tip" || return
+        if run_logged git push origin "$tip:refs/heads/$branch"; then
             verify_github_commits "$repo" "$commits" || return
             log "INFO: Pushed verified commits for ${repo_dir##*/}"
             return 0

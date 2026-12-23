@@ -1168,8 +1168,11 @@ printf '#!/bin/sh\\n' > "$out" && chmod +x "$out"''')
         self.assertIn('git commit -S ', audit)
         self.assertIn('git verify-commit ', audit)
         self.assertIn('git merge --no-edit --gpg-sign', audit)
-        self.assertIn('git push origin HEAD:refs/heads/master', audit)
-        self.assertIn('gh api repos/example/dotfiles/commits/', audit)
+        # The commit that was checked, by name: HEAD may have moved since.
+        self.assertIn('git verify-commit fixture-new', audit)
+        self.assertIn('git push origin fixture-new:refs/heads/master', audit)
+        self.assertNotIn('git push origin HEAD', audit)
+        self.assertIn('gh api repos/example/dotfiles/commits/fixture-new', audit)
 
     def test_github_bad_email_is_reported_as_failure(self):
         p = self.mock_sync('github')
@@ -1352,6 +1355,7 @@ class ReceivingRepo(SignedRepo):
         self.git('push', '-q', '-u', 'origin', 'master')
         self.other = self.path / 'other'
         subprocess.run(['git', 'clone', '-q', str(origin), str(self.other)], check=True, env=self.env)
+        self.configure_signing(self.other)
 
     def upstream_commit(self, name):
         """Another machine publishes NAME, a new file."""
@@ -1516,6 +1520,84 @@ class PrivateNames(SignedRepo):
         self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn('name what an overlay keeps private', p.stdout)
         self.assertEqual(self.git('log', '-1', '--format=%s'), 'initial\n')
+
+
+class SyncPublishedRange(ReceivingRepo):
+    """sync_dotfiles checks the commits it is about to push, and pushes those."""
+
+    def setUp(self):
+        super().setUp()
+        overlay = self.path / 'overlays/personal'
+        overlay.mkdir(parents=True)
+        (overlay / 'denylist.txt').write_text('secret-repo\n')
+        machine = Path(self.env['HOME']) / '.config/dotfiles/machine.toml'
+        machine.parent.mkdir(parents=True)
+        machine.write_text('overlays = ["personal"]\nprofiles = ["base"]\n')
+        self.cli('dotfiles', f'[ "$1" = overlays ] && echo {overlay}\nexit 0')
+        (self.repo / 'logs').mkdir()
+        self.scans = self.path / 'scans'
+        self.env.update(DOTFILES_BIN=str(self.bin / 'dotfiles'), DOTFILES_DIR=str(self.repo),
+                        FIXTURE_SCANS=str(self.scans), FIXTURE_REPO=str(self.repo), FIXTURE_OTHER=str(self.other))
+        # The secret scan passes, records the range it was given, and runs
+        # FIXTURE_DURING_SCAN on its first call: what happens while a run checks.
+        self.cli('gitleaks', '\n'.join([
+            'for arg in "$@"; do case $arg in --log-opts=*) range=${arg#--log-opts=} ;; esac; done',
+            '[ -n "${range:-}" ] || exit 0',
+            'first=true; [ ! -e "$FIXTURE_SCANS" ] || first=false',
+            'printf "%s\\n" "$range" >> "$FIXTURE_SCANS"',
+            'if $first && [ -n "${FIXTURE_DURING_SCAN:-}" ]; then eval "$FIXTURE_DURING_SCAN" >/dev/null 2>&1 || exit 3; fi']))
+
+    def sync(self):
+        # No waiting between a refused push and its retry.
+        return self.bash('sleep() { :; }; sync_dotfiles')
+
+    def commit(self, text, message):
+        (self.repo / 'tracked').write_text(text)
+        self.git('commit', '-q', '-am', message)
+        return self.git('rev-parse', 'HEAD')
+
+    def test_a_name_in_a_commit_a_later_one_removes_is_not_published(self):
+        published = self.origin_head()
+        named = self.commit('moved to secret-repo\n', 'note where it moved').strip()
+        self.commit('moved\n', 'drop the note')
+        p = self.sync()
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('Outgoing commits name what an overlay keeps private', p.stdout)
+        self.assertIn(f'{named}:tracked:1:moved to secret-repo', p.stdout)
+        self.assertEqual(self.origin_head(), published, 'nothing was pushed')
+
+    def test_a_name_in_a_commit_message_is_not_published(self):
+        published = self.origin_head()
+        named = self.commit('moved\n', 'tidy\n\nIt lives in Secret-Repo now.').strip()
+        p = self.sync()
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn(f'{named}:message:3:It lives in Secret-Repo now.', p.stdout)
+        self.assertEqual(self.origin_head(), published, 'nothing was pushed')
+
+    def test_the_remote_receives_the_commit_that_was_checked(self):
+        published = self.origin_head().strip()
+        checked = self.commit('two\n', 'an edit')
+        self.env['FIXTURE_DURING_SCAN'] = 'git -C "$FIXTURE_REPO" commit -q --allow-empty -m "made during the scan"'
+        p = self.sync()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.scans.read_text(), f'{published}..{checked}')
+        self.assertEqual(self.git('log', '-1', '--format=%s'), 'made during the scan\n')
+        self.assertEqual(self.origin_head(), checked, 'the commit made during the scan waits for a run that checks it')
+
+    def test_a_retried_push_checks_what_it_fetched(self):
+        published = self.origin_head().strip()
+        first = self.commit('two\n', 'an edit').strip()
+        self.env['FIXTURE_DURING_SCAN'] = (
+            'cd "$FIXTURE_OTHER" && echo upstream > arrived && git add arrived && '
+            'git commit -q -m "arrived during the scan" && git push -q origin master')
+        p = self.sync()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        arrived = subprocess.run(['git', '-C', str(self.other), 'rev-parse', 'HEAD'], env=self.env, check=True,
+                                 capture_output=True, text=True).stdout.strip()
+        merged = self.git('rev-parse', 'HEAD')
+        self.assertEqual(self.scans.read_text().split(), [f'{published}..{first}', f'{arrived}..{merged.strip()}'])
+        self.assertEqual(self.git('rev-list', '--parents', '-1', 'HEAD').split()[1:], [first, arrived])
+        self.assertEqual(self.origin_head(), merged)
 
 
 MISE_PIN = 'features/tool.mise/home/.config/mise/conf.d/dotfiles.toml'
@@ -3705,7 +3787,7 @@ git() {
           --path-format=absolute) printf '%s/.git/%s\n' "$DOTFILES_DIR" "$4" ;;
           --git-path) printf '%s/.git/%s\n' "$DOTFILES_DIR" "$3" ;;
           --abbrev-ref) echo origin/master ;;
-          HEAD) if [[ -f "$DOTFILES_DIR/committed" ]]; then echo fixture-new; else echo fixture-old; fi ;;
+          HEAD|--verify) if [[ -f "$DOTFILES_DIR/committed" ]]; then echo fixture-new; else echo fixture-old; fi ;;
           *) echo fixture-old ;;
         esac ;;
       symbolic-ref) echo master ;;
