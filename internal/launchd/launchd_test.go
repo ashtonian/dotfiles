@@ -152,7 +152,8 @@ func (f *fakeLaunchctl) calls(t *testing.T) []string {
 		return nil
 	}
 	require.NoError(t, err)
-	return strings.Split(strings.TrimSpace(string(data)), "\n")
+	calls := strings.Split(strings.TrimSpace(string(data)), "\n")
+	return calls
 }
 
 func TestClientLoadsChecksAndUnloadsInTheGUIDomain(t *testing.T) {
