@@ -3,7 +3,6 @@ package prefs
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -41,7 +40,10 @@ func fakeMuxy(t *testing.T, mode string, settings map[string]any) (home, state s
 // fakeMuxyDefaults are the settings the stand-in lists while nothing sets
 // them, as Muxy lists every setting with a default; both keep their floats as
 // 32-bit numbers, as Muxy does.
-var fakeMuxyDefaults = map[string]any{"terminal.font_size": 13.0, "composer.line_height": float64(float32(1.2))}
+func fakeMuxyDefaults() map[string]any {
+	defaults := map[string]any{"terminal.font_size": 13.0, "composer.line_height": float64(float32(1.2))}
+	return defaults
+}
 
 // TestFakeMuxy is not a test: fakeMuxy runs the test binary through it to
 // answer `muxy config` the way Muxy 2.5 does: set and unset save the change,
@@ -82,10 +84,11 @@ func TestFakeMuxy(t *testing.T) {
 	case len(args) == 3 && args[0] == "config" && args[1] == "list":
 		fail("list takes no arguments")
 	case len(args) == 2 && args[0] == "config" && args[1] == "list":
-		listed := maps.Clone(fakeMuxyDefaults)
+		defaults := fakeMuxyDefaults()
+		listed := maps.Clone(defaults)
 		for k, v := range settings {
 			f, isFloat := v.(float64)
-			if isFloat && fakeMuxyDefaults[k] != nil {
+			if isFloat && defaults[k] != nil {
 				v = float64(float32(f))
 			}
 			listed[k] = v
@@ -160,8 +163,8 @@ func TestMuxyReportsWhatTheAppRefused(t *testing.T) {
 	ctx := context.Background()
 	home, _ := fakeMuxy(t, "", map[string]any{})
 	err := NewMuxy(MuxyCommands(home, ""), 10*time.Second).Set(ctx, "terminal.font_size", "big")
-	assert.EqualError(t, err, "muxy config set: terminal.font_size: invalid type: string, expected f32")
-	assert.False(t, errors.Is(err, ErrNotApplied))
+	require.EqualError(t, err, "muxy config set: terminal.font_size: invalid type: string, expected f32")
+	assert.NotErrorIs(t, err, ErrNotApplied)
 }
 
 func TestMuxyTellsASavedButUnappliedChangeApart(t *testing.T) {
@@ -170,16 +173,16 @@ func TestMuxyTellsASavedButUnappliedChangeApart(t *testing.T) {
 	m := NewMuxy(MuxyCommands(home, ""), 10*time.Second)
 
 	err := m.Set(ctx, "terminal.font_families", []any{"Menlo"})
-	assert.ErrorIs(t, err, ErrNotApplied)
-	assert.ErrorContains(t, err, "unknown field")
+	require.ErrorIs(t, err, ErrNotApplied)
+	require.ErrorContains(t, err, "unknown field")
 
 	// Read back as 1.2999999523162842, which is not the 1.3 asked for, but
 	// the setting moved, so Muxy saved it.
-	assert.ErrorIs(t, m.Set(ctx, "composer.line_height", 1.3), ErrNotApplied)
+	require.ErrorIs(t, m.Set(ctx, "composer.line_height", 1.3), ErrNotApplied)
 
 	// Back to its default, which Muxy still lists.
 	err = m.Unset(ctx, "terminal.font_size")
-	assert.ErrorIs(t, err, ErrNotApplied)
+	require.ErrorIs(t, err, ErrNotApplied)
 	assert.ErrorContains(t, err, "no response from Muxy")
 }
 
@@ -187,7 +190,7 @@ func TestMuxyGivesUpOnAToolThatDoesNotAnswer(t *testing.T) {
 	home, _ := fakeMuxy(t, "hang", map[string]any{})
 	start := time.Now()
 	_, _, err := NewMuxy(MuxyCommands(home, ""), 200*time.Millisecond).Get(context.Background(), "appearance.dark_theme")
-	assert.EqualError(t, err, "muxy config list: no answer within 200ms")
+	require.EqualError(t, err, "muxy config list: no answer within 200ms")
 	assert.Less(t, time.Since(start), 10*time.Second)
 }
 
@@ -195,7 +198,7 @@ func TestMuxyWithoutTheAppIsUnavailable(t *testing.T) {
 	home := t.TempDir()
 	m := NewMuxy([]string{filepath.Join(home, "Applications", "Muxy.app", toolInApp)}, time.Second)
 	_, _, err := m.Get(context.Background(), "appearance.dark_theme")
-	assert.ErrorIs(t, err, ErrUnavailable)
+	require.ErrorIs(t, err, ErrUnavailable)
 	assert.ErrorContains(t, err, "Muxy is not installed")
 }
 

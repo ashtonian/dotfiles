@@ -129,8 +129,14 @@ func expectStart(dec *xml.Decoder, name string) error {
 	return nil
 }
 
-// containers are the property list elements that hold other elements.
-var containers = map[string]bool{"plist": true, "dict": true, "array": true}
+// isContainer reports whether a property list element holds other elements.
+func isContainer(element string) bool {
+	switch element {
+	case "plist", "dict", "array":
+		return true
+	}
+	return false
+}
 
 // Definition fingerprints what launchd reads from a property list: its
 // elements, attributes and values, without comments, the XML declaration, the
@@ -158,19 +164,19 @@ func Definition(data []byte) (string, error) {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			open = append(open, t.Name.Local)
-			fmt.Fprintf(sum, "<%s", t.Name.Local)
+			sum.Write([]byte("<" + t.Name.Local))
 			for _, a := range t.Attr {
-				fmt.Fprintf(sum, " %s=%q", a.Name.Local, a.Value)
+				sum.Write(fmt.Appendf(nil, " %s=%q", a.Name.Local, a.Value))
 			}
 			sum.Write([]byte{'>'})
 		case xml.EndElement:
 			open = open[:len(open)-1]
-			fmt.Fprintf(sum, "</%s>", t.Name.Local)
+			sum.Write([]byte("</" + t.Name.Local + ">"))
 		case xml.CharData:
 			// Text between a container's elements lays them out; inside any
 			// other element (key, string, integer, real, date, data) it is a value.
-			if len(open) > 0 && !containers[open[len(open)-1]] {
-				fmt.Fprintf(sum, "%q", string(t))
+			if len(open) > 0 && !isContainer(open[len(open)-1]) {
+				sum.Write(fmt.Appendf(nil, "%q", string(t)))
 			}
 		}
 	}

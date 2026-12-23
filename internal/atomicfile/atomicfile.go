@@ -3,6 +3,7 @@
 package atomicfile
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -20,35 +21,30 @@ func Write(path string, data []byte, mode fs.FileMode) error {
 		return err
 	}
 	name := tmp.Name()
-	defer os.Remove(name)
-	_, err = tmp.Write(data)
-	if err != nil {
-		tmp.Close()
-		err = fmt.Errorf("write %s: %w", path, err)
-		return err
+	err = fill(tmp, data, mode)
+	if err == nil {
+		err = os.Rename(name, path)
 	}
-	err = tmp.Chmod(mode)
 	if err != nil {
-		tmp.Close()
-		err = fmt.Errorf("write %s: %w", path, err)
-		return err
-	}
-	err = tmp.Sync()
-	if err != nil {
-		tmp.Close()
-		err = fmt.Errorf("write %s: %w", path, err)
-		return err
-	}
-	err = tmp.Close()
-	if err != nil {
-		err = fmt.Errorf("write %s: %w", path, err)
-		return err
-	}
-	err = os.Rename(name, path)
-	if err != nil {
-		err = fmt.Errorf("write %s: %w", path, err)
+		// The temporary file never became path, so it is this call's to remove.
+		removeErr := os.Remove(name)
+		err = fmt.Errorf("write %s: %w", path, errors.Join(err, removeErr))
 		return err
 	}
 	err = syncDir(dir)
+	return err
+}
+
+// fill writes data to tmp with mode, flushes it to disk and closes it.
+func fill(tmp *os.File, data []byte, mode fs.FileMode) error {
+	_, err := tmp.Write(data)
+	if err == nil {
+		err = tmp.Chmod(mode)
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	closeErr := tmp.Close()
+	err = errors.Join(err, closeErr)
 	return err
 }

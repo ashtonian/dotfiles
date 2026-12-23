@@ -25,7 +25,10 @@ const checkOutputLimit = 64 << 10
 const hookWaitDelay = 5 * time.Second
 
 // checkStates are the states a check reports; see manifest.Check.
-var checkStates = []string{"ok", "pending", "drift", "missing", "error"}
+func checkStates() []string {
+	states := []string{"ok", "pending", "drift", "missing", "error"}
+	return states
+}
 
 type checkResult struct {
 	State  string `json:"state"`
@@ -168,8 +171,9 @@ func (r *runner) check(h plan.Hook) (checkResult, error) {
 		err = fmt.Errorf("check.script printed more than one JSON object")
 		return checkResult{}, err
 	}
-	if !slices.Contains(checkStates, res.State) {
-		err = fmt.Errorf("check.script reported state %q (want one of %s)", res.State, strings.Join(checkStates, ", "))
+	states := checkStates()
+	if !slices.Contains(states, res.State) {
+		err = fmt.Errorf("check.script reported state %q (want one of %s)", res.State, strings.Join(states, ", "))
 		return checkResult{}, err
 	}
 	return res, nil
@@ -184,7 +188,11 @@ func (r *runner) runTeardown(feature string, rec TeardownRecord) error {
 		return err
 	}
 	path := f.Name()
-	defer os.Remove(path)
+	defer func() {
+		// The copy sits in the system's temporary directory, which the system
+		// clears; a failed removal changes nothing for the run.
+		_ = os.Remove(path)
+	}()
 	_, werr := f.Write(rec.Script)
 	cerr := f.Close()
 	err = errors.Join(werr, cerr, os.Chmod(path, 0o700))

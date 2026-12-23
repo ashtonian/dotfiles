@@ -79,7 +79,7 @@ func parseLine(line string) (string, any, error) {
 	keyText, _, _, _ := lineParts(line)
 	parts := keyParts(keyText)
 	if len(parts) > 1 {
-		err = fmt.Errorf("%s is a dotted key, which TOML reads as a table; to name one setting whose key holds a dot, quote it, as %s = ...",
+		err = fmt.Errorf("%s is a dotted key, which TOML reads as a table; to name one setting whose key holds a dot, quote it, as %s = <value>",
 			strings.TrimSpace(keyText), encodeString(strings.Join(parts, ".")))
 		return "", nil, err
 	}
@@ -264,8 +264,8 @@ func CheckSetting(store, key string, value any) error {
 // `dotfiles adopt` and [prefs] overrides write it.
 func ParseID(id string) (store, key string, err error) {
 	store, key, ok := strings.Cut(id, ":")
-	if !ok || !slices.Contains(Stores, store) {
-		err = fmt.Errorf("%q does not name an app setting; write <store>:<key> with a store from %v, as \"muxy:terminal.font_size\"", id, Stores)
+	if !ok || !slices.Contains(Stores(), store) {
+		err = fmt.Errorf("%q does not name an app setting; write <store>:<key> with a store from %v, as \"muxy:terminal.font_size\"", id, Stores())
 		return "", "", err
 	}
 	if key == "" {

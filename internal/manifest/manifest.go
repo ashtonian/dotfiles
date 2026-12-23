@@ -20,11 +20,18 @@ import (
 	"github.com/ashtonian/dotfiles/internal/prefs"
 )
 
-// Platforms a feature can declare; the values match runtime.GOOS.
-var Platforms = []string{"darwin", "linux", "windows"}
+// Platforms lists the platforms a feature can declare; the values match
+// runtime.GOOS.
+func Platforms() []string {
+	platforms := []string{"darwin", "linux", "windows"}
+	return platforms
+}
 
-// SettingTypes are the value types a feature setting can declare.
-var SettingTypes = []string{"bool", "int", "string", "path", "secret"}
+// SettingTypes lists the value types a feature setting can declare.
+func SettingTypes() []string {
+	types := []string{"bool", "int", "string", "path", "secret"}
+	return types
+}
 
 var (
 	idPattern = regexp.MustCompile(`^[a-z0-9]+(?:[.-][a-z0-9]+)*$`)
@@ -296,7 +303,7 @@ func checkOverlayNames(names []string) error {
 	seen := map[string]bool{}
 	for _, name := range names {
 		if !overlayPattern.MatchString(name) {
-			err := fmt.Errorf("%w: overlay name %q must be lowercase words joined by -", ErrInvalid, name)
+			err := fmt.Errorf("%w: overlay name %q must be lowercase words joined by '-'", ErrInvalid, name)
 			return err
 		}
 		if seen[name] {
@@ -450,7 +457,7 @@ func LoadProfiles(roots ...Root) (map[string]*Profile, error) {
 			p.Name = strings.TrimSuffix(filepath.Base(path), ".toml")
 			p.Path = path
 			if !idPattern.MatchString(p.Name) {
-				err = fmt.Errorf("%w: %s: profile name %q must be lowercase words joined by - or .", ErrInvalid, path, p.Name)
+				err = fmt.Errorf("%w: %s: profile name %q must be lowercase words joined by '-' or '.'", ErrInvalid, path, p.Name)
 				return nil, err
 			}
 			err = checkOwner("profile", p.Name, root, overlays)
@@ -551,7 +558,7 @@ func decodeStrict(path string, v any, freeform func(toml.Key) bool) error {
 
 func validateFeature(f *Feature, dirName string) error {
 	if !idPattern.MatchString(f.ID) {
-		err := fmt.Errorf("id %q must be lowercase words joined by - or .", f.ID)
+		err := fmt.Errorf("id %q must be lowercase words joined by '-' or '.'", f.ID)
 		return err
 	}
 	if f.ID != dirName {
@@ -559,8 +566,8 @@ func validateFeature(f *Feature, dirName string) error {
 		return err
 	}
 	for _, p := range f.Platforms {
-		if !slices.Contains(Platforms, p) {
-			err := fmt.Errorf("unknown platform %q (want one of %s)", p, strings.Join(Platforms, ", "))
+		if !slices.Contains(Platforms(), p) {
+			err := fmt.Errorf("unknown platform %q (want one of %s)", p, strings.Join(Platforms(), ", "))
 			return err
 		}
 	}
@@ -617,8 +624,8 @@ func validateFeature(f *Feature, dirName string) error {
 		}
 	}
 	for _, store := range slices.Sorted(maps.Keys(f.Provides.Prefs)) {
-		if !slices.Contains(prefs.Stores, store) {
-			err := fmt.Errorf("prefs names unknown store %q (want one of %s)", store, strings.Join(prefs.Stores, ", "))
+		if !slices.Contains(prefs.Stores(), store) {
+			err := fmt.Errorf("prefs names unknown store %q (want one of %s)", store, strings.Join(prefs.Stores(), ", "))
 			return err
 		}
 		err := checkRelative(f.Provides.Prefs[store])
@@ -693,8 +700,8 @@ func validateFeature(f *Feature, dirName string) error {
 			err = fmt.Errorf("setting name %q must be dotted lowercase words", name)
 			return err
 		}
-		if !slices.Contains(SettingTypes, s.Type) {
-			err = fmt.Errorf("setting %q has unknown type %q (want one of %s)", name, s.Type, strings.Join(SettingTypes, ", "))
+		if !slices.Contains(SettingTypes(), s.Type) {
+			err = fmt.Errorf("setting %q has unknown type %q (want one of %s)", name, s.Type, strings.Join(SettingTypes(), ", "))
 			return err
 		}
 		if len(s.Values) > 0 && s.Type != "string" {

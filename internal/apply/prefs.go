@@ -72,6 +72,8 @@ func (r *runner) pref(p plan.Pref) error {
 		record.HadPrevious = true
 	}
 
+	// Whether the app still holds what the last run read back after setting it.
+	asRecorded := present && rawEqual(live, prev.Value)
 	switch {
 	case present && prefs.Equal(live, p.Value):
 		record.Value, err = prefs.EncodeJSON(live)
@@ -81,12 +83,12 @@ func (r *runner) pref(p plan.Pref) error {
 		}
 		r.next.Prefs[id] = record
 		return nil
-	case hadPrev && !prev.Pending && bytes.Equal(prev.Want, want) && present && rawEqual(live, prev.Value):
+	case hadPrev && !prev.Pending && bytes.Equal(prev.Want, want) && asRecorded:
 		// What the app stored for this value, read back when apply set it.
 		record.Value = prev.Value
 		r.next.Prefs[id] = record
 		return nil
-	case hadPrev && !prev.Pending && !(present && rawEqual(live, prev.Value)):
+	case hadPrev && !prev.Pending && !asRecorded:
 		setTo := prev.Want
 		if len(setTo) == 0 {
 			setTo = prev.Value // a version 1 record: Value is what apply set
@@ -207,7 +209,8 @@ func (r *runner) teardownPrefs(p *plan.Plan) error {
 		if (rec.HadPrevious && present && rawEqual(live, rec.Previous)) || (!rec.HadPrevious && !present) {
 			continue // it has its earlier value: never changed, or put back by a run that stopped before saving
 		}
-		if !rec.Pending && !(present && rawEqual(live, rec.Value)) {
+		asRecorded := present && rawEqual(live, rec.Value)
+		if !rec.Pending && !asRecorded {
 			r.problem(id, "no longer managed, but changed since dotfiles set it, so it was left as it is")
 			continue
 		}

@@ -3,6 +3,7 @@
 package atomicfile
 
 import (
+	"errors"
 	"fmt"
 	"os"
 )
@@ -14,8 +15,9 @@ func syncDir(dir string) error {
 		err = fmt.Errorf("sync %s: %w", dir, err)
 		return err
 	}
-	defer d.Close()
-	err = d.Sync()
+	syncErr := d.Sync()
+	closeErr := d.Close()
+	err = errors.Join(syncErr, closeErr)
 	if err != nil {
 		err = fmt.Errorf("sync %s: %w", dir, err)
 		return err

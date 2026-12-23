@@ -28,7 +28,10 @@ import (
 
 // Stores names the apps a feature can own settings in, as the keys of its
 // `[provides.prefs]` table.
-var Stores = []string{"claude", "muxy"}
+func Stores() []string {
+	stores := []string{"claude", "muxy"}
+	return stores
+}
 
 var (
 	// ErrUnavailable means the app a store talks to is not installed here.
