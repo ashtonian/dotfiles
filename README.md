@@ -525,10 +525,28 @@ leftover cask: `brew uninstall --cask claude-code`.
 
 | Command | Model | Effort | Behavior |
 | --------- | ------- | -------- | ---------- |
-| `gptmore [args...]` | GPT-6.1 Sol | `xhigh` | Connects to the local remote-control server in the current directory (`-C "$PWD"`; without it the session runs in the server's `~`) and skips Codex approvals and sandboxing. Leaves out the ChatGPT connectors (`--disable apps`) unless the launch sets `CODEX_CONNECTORS=1`. The server gives the session the delegation policy |
-| `gptmax [args...]` | GPT-6 Astra | `max` | Same, with Astra |
-| `claudemore [args...]` | `opus[1m]` | `xhigh` | Names the session, enables Remote Control, skips Claude permission checks, and compacts near 300K tokens (`--autocompact 335000`). Leaves out the claude.ai connectors (`ENABLE_CLAUDEAI_MCP_SERVERS=false`) unless the launch sets `CLAUDE_CONNECTORS=1`, artifacts (`CLAUDE_CODE_DISABLE_ARTIFACT=1`) unless it sets `CLAUDE_ARTIFACTS=1`, and the `ScheduleWakeup` tool (`--disallowedTools`) unless it sets `CLAUDE_WAKEUPS=1`. Started on a drive under `/Volumes`, the session keeps its scratch and its commands' caches on that drive (`CLAUDE_CODE_TMPDIR`, `DOTFILES_CACHE_HOME`; docs/OPERATIONS.md). Claude Code's per-user scratch under that base (`/tmp` off the drives), `claude-<uid>`, is a working directory of the session (`--add-dir`), so a `cd` into the session's scratch persists |
+| `gptmore [args...]` | GPT-6.2 Sol | `xhigh` | Connects to the local remote-control server in the current directory (`-C "$PWD"`; without it the session runs in the server's `~`) and skips Codex approvals and sandboxing. Leaves out the ChatGPT connectors (`--disable apps`) unless the launch sets `CODEX_CONNECTORS=1`. The server gives the session the delegation policy |
+| `gptmax [args...]` | GPT-6.3 Astra | `max` | Same, with Astra |
+| `claudemore [args...]` | `opus[1m]`, pinned to Opus 5.6 | `xhigh` | Names the session, enables Remote Control, skips Claude permission checks, and compacts near 300K tokens (`--autocompact 335000`). Leaves out the claude.ai connectors (`ENABLE_CLAUDEAI_MCP_SERVERS=false`) unless the launch sets `CLAUDE_CONNECTORS=1`, artifacts (`CLAUDE_CODE_DISABLE_ARTIFACT=1`) unless it sets `CLAUDE_ARTIFACTS=1`, and the `ScheduleWakeup` tool (`--disallowedTools`) unless it sets `CLAUDE_WAKEUPS=1`. Started on a drive under `/Volumes`, the session keeps its scratch and its commands' caches on that drive (`CLAUDE_CODE_TMPDIR`, `DOTFILES_CACHE_HOME`; docs/OPERATIONS.md). Claude Code's per-user scratch under that base (`/tmp` off the drives), `claude-<uid>`, is a working directory of the session (`--add-dir`), so a `cd` into the session's scratch persists |
 | `claudemax [args...]` | `fable[1m]` | `xhigh` | Same behavior with the Fable alias |
+
+The zsh fragment pins the `opus` and `sonnet` aliases
+(`ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`), which covers
+the launchers, a plain `claude`, `copus` and `reader`. Unpinned, sessions started
+minutes apart on one Claude Code build have run different Opus versions. `fable`
+and `haiku` follow Claude Code's own aliases. A machine that needs another
+version, or another provider's model ID, exports it in `~/.zshrc.local`.
+
+A new model version is one change to all of these, and `ModelVersions` in
+`tests/test_agent_spend.py` fails while they disagree:
+
+- **Launchers:** `features/agents.claude/zshrc.zsh` and `features/agents.codex/zshrc.zsh`.
+- **OpenCode delegate:** `MODELS` in `features/agents.opencode/home/.config/opencode/plugins/delegate.ts`.
+- **Codex subagents:** `features/agents.delegation/home/.codex/agents/*.toml`.
+- **Prices:** `RATES` in `features/agents.delegation/lib/agent_cost.py`, and the
+  credit rates in `features/agents.delegation/bin/agent-spend`.
+
+Sessions already running keep their model; `/model` changes it in place.
 
 Started in a gitstead workspace's folder or one of its replicas, each launcher
 starts through `gitstead ws run` instead, so the session gets a replica of its

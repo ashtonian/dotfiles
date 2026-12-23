@@ -44,7 +44,7 @@ option_defaults = { permission_mode = "auto-edit" }
 
 [providers.codex]
 base = "builtin:codex"
-option_defaults = { permission_mode = "suggest", model = "gpt-6.2-astra" }
+option_defaults = { permission_mode = "suggest", model = "gpt-6.3-astra" }
 ```
 
 Use an implementation identity without branch-protection bypass, and require review on the target branch. Give the reviewer read access. Inspect the resolved configuration with `command gc --city "$CITY" config show`, including pack providers, permission modes, startup hooks, standing sessions and refinery/landing orders. Disable auto-landing and additional worker pools before pointing the city at real repos. Count coordinator, patrol and review sessions against the host budget. Start with a disposable copy and one named worker.
@@ -109,7 +109,7 @@ A reviewer's `agents/parser-review/agent.toml` selects the brief explicitly:
 scope = "city"
 work_dir = "/work/slots/parser-review"
 provider = "codex"
-option_defaults = { permission_mode = "suggest", model = "gpt-6.2-astra" }
+option_defaults = { permission_mode = "suggest", model = "gpt-6.3-astra" }
 prompt_template = "prompts/fleet-architecture-review.md"
 nudge = "Review the assigned revision and return the evidence to the dispatcher."
 ```
@@ -364,7 +364,7 @@ Let an idle implementation seat use the approved signed-in account with availabl
 scope = "city"
 work_dir = "/work/slots/parser-one"
 provider = "codex"
-option_defaults = { permission_mode = "auto-edit", model = "gpt-6.2-astra" }
+option_defaults = { permission_mode = "auto-edit", model = "gpt-6.3-astra" }
 nudge = "Use the claimed issue and approved plan. Return scope changes to the owner and hand the draft to the independent reviewer."
 ```
 

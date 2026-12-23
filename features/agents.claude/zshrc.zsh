@@ -5,6 +5,13 @@
 # Enable Claude Code agent teams
 export CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1
 
+# The versions the opus and sonnet aliases run, here and in subagents. Unpinned,
+# one Claude Code build has resolved them to the previous version in some sessions
+# and the current one in others. Set outright, so a value inherited from an older
+# shell never outlives an update. README (AI CLI Helpers) lists what moves with them.
+export ANTHROPIC_DEFAULT_OPUS_MODEL=claude-opus-5-6
+export ANTHROPIC_DEFAULT_SONNET_MODEL=claude-sonnet-5-6
+
 # _claude_drive_env VOLUMES: set reply to the environment that keeps a session
 # working under VOLUMES/<drive> on that drive: its scratch (CLAUDE_CODE_TMPDIR)
 # and its commands' caches (DOTFILES_CACHE_HOME, which env.sh turns into
