@@ -86,7 +86,7 @@ type PrefRecord struct {
 }
 
 func newState() *State {
-	return &State{
+	state := &State{
 		Version:   stateVersion,
 		Links:     map[string]string{},
 		Copies:    map[string]CopyRecord{},
@@ -96,6 +96,7 @@ func newState() *State {
 		Agents:    map[string]AgentRecord{},
 		Teardowns: map[string]TeardownRecord{},
 	}
+	return state
 }
 
 func (s *State) clone() *State {
@@ -123,21 +124,27 @@ func (s *State) overlay(o *State) {
 func LoadState(path string) (*State, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return newState(), nil
+		state := newState()
+		return state, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read state %s: %w", path, err)
+		err = fmt.Errorf("read state %s: %w", path, err)
+		return nil, err
 	}
 	s := newState()
 	s.Version = 0 // the file's own, or none
-	if err := json.Unmarshal(data, s); err != nil {
-		return nil, fmt.Errorf("parse state %s: %w", path, err)
+	err = json.Unmarshal(data, s)
+	if err != nil {
+		err = fmt.Errorf("parse state %s: %w", path, err)
+		return nil, err
 	}
 	if s.Version > stateVersion {
-		return nil, fmt.Errorf("state %s has version %d; this dotfiles build reads versions 1 to %d, so a newer dotfiles wrote it: update dotfiles (git pull in the repository) and run that", path, s.Version, stateVersion)
+		err = fmt.Errorf("state %s has version %d; this dotfiles build reads versions 1 to %d, so a newer dotfiles wrote it: update dotfiles (git pull in the repository) and run that", path, s.Version, stateVersion)
+		return nil, err
 	}
 	if s.Version < 1 {
-		return nil, fmt.Errorf("state %s has no version; dotfiles did not write it", path)
+		err = fmt.Errorf("state %s has no version; dotfiles did not write it", path)
+		return nil, err
 	}
 	s.Version = stateVersion
 	if s.Prefs == nil {
@@ -153,10 +160,14 @@ func LoadState(path string) (*State, error) {
 func (s *State) Save(path string) error {
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
-		return fmt.Errorf("encode state: %w", err)
+		err = fmt.Errorf("encode state: %w", err)
+		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("create state directory: %w", err)
+	err = os.MkdirAll(filepath.Dir(path), 0o700)
+	if err != nil {
+		err = fmt.Errorf("create state directory: %w", err)
+		return err
 	}
-	return atomicfile.Write(path, append(data, '\n'), 0o600)
+	err = atomicfile.Write(path, append(data, '\n'), 0o600)
+	return err
 }
