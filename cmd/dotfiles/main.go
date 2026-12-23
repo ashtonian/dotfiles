@@ -95,10 +95,11 @@ type applyOptions struct {
 
 // prefStores builds the store for each app in prefs.Stores.
 func prefStores(home, muxyApp string, appTimeout time.Duration) map[string]apply.PrefStore {
-	return map[string]apply.PrefStore{
+	stores := map[string]apply.PrefStore{
 		"claude": prefs.NewClaude(home),
 		"muxy":   prefs.NewMuxy(prefs.MuxyCommands(home, muxyApp), appTimeout),
 	}
+	return stores
 }
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -129,14 +130,16 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	launchAgents := flags.Bool("launch-agents", true, "apply: install, load and remove LaunchAgents; false leaves them as they are")
 	appTimeout := flags.Duration("app-timeout", 15*time.Second, "apply, doctor, adopt: how long one call to an app's settings command may take")
 	sudo := flags.Bool("sudo", false, "apply: also run the hooks that need administrator rights, which ask for your password in this terminal")
-	if err := flags.Parse(args[1:]); err != nil {
+	err = flags.Parse(args[1:])
+	if err != nil {
 		return exitUsage
 	}
 	if *sudo && (cmd != "apply" || *dryRun) {
 		fmt.Fprintln(stderr, "dotfiles: --sudo runs hooks, so it goes with apply and not with --dry-run")
 		return exitUsage
 	}
-	if cmd != "adopt" && cmd != "forget" && flags.NArg() > 0 {
+	strayArgs := cmd != "adopt" && cmd != "forget" && flags.NArg() > 0
+	if strayArgs {
 		fmt.Fprintf(stderr, "dotfiles %s: unexpected arguments %v\n", cmd, flags.Args())
 		return exitUsage
 	}
@@ -166,22 +169,30 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		stores: stores, sudo: *sudo, stdin: stdin}
 	switch cmd {
 	case "init":
-		return cmdInit(p, *overlays, *profiles, *force, stdout, stderr)
+		code := cmdInit(p, *overlays, *profiles, *force, stdout, stderr)
+		return code
 	case "apply":
-		return cmdApply(ctx, p, opts, false, stdout, stderr)
+		code := cmdApply(ctx, p, opts, false, stdout, stderr)
+		return code
 	case "doctor":
 		opts.dryRun = true
-		return cmdApply(ctx, p, opts, true, stdout, stderr)
+		code := cmdApply(ctx, p, opts, true, stdout, stderr)
+		return code
 	case "status":
-		return cmdStatus(ctx, p, *jsonOut, *gitTimeout, stdout, stderr)
+		code := cmdStatus(ctx, p, *jsonOut, *gitTimeout, stdout, stderr)
+		return code
 	case "check":
-		return cmdCheck(p, stdout, stderr)
+		code := cmdCheck(p, stdout, stderr)
+		return code
 	case "overlays":
-		return cmdOverlays(p, stdout, stderr)
+		code := cmdOverlays(p, stdout, stderr)
+		return code
 	case "adopt":
-		return cmdAdopt(ctx, p, stores, flags.Args(), *lockWait, stdout, stderr)
+		code := cmdAdopt(ctx, p, stores, flags.Args(), *lockWait, stdout, stderr)
+		return code
 	case "forget":
-		return cmdForget(ctx, p, flags.Args(), *lockWait, stdout, stderr)
+		code := cmdForget(ctx, p, flags.Args(), *lockWait, stdout, stderr)
+		return code
 	default:
 		fmt.Fprintf(stderr, "dotfiles: unknown command %q; want init, apply, doctor, status, check, overlays, adopt or forget\n", cmd)
 		return exitUsage
@@ -200,7 +211,8 @@ func (p paths) roots(overlays []string) ([]manifest.Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append([]manifest.Root{{Dir: p.repo}}, extra...), nil
+	roots := append([]manifest.Root{{Dir: p.repo}}, extra...)
+	return roots, nil
 }
 
 func load(p paths) (*loaded, error) {
@@ -210,7 +222,8 @@ func load(p paths) (*loaded, error) {
 		if perr != nil {
 			return nil, perr
 		}
-		return nil, fmt.Errorf("%w; run `dotfiles init --profiles <names>` with profiles from %v", err, sortedKeys(profiles))
+		err = fmt.Errorf("%w; run `dotfiles init --profiles <names>` with profiles from %v", err, sortedKeys(profiles))
+		return nil, err
 	}
 	if err != nil {
 		return nil, err
@@ -231,13 +244,15 @@ func load(p paths) (*loaded, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &loaded{roots: roots, features: features, result: result}, nil
+	tree := &loaded{roots: roots, features: features, result: result}
+	return tree, nil
 }
 
 // plan builds the desired state for this machine from what load resolved.
 func (l *loaded) plan(p paths) (*plan.Plan, error) {
-	return plan.Build(l.features, l.result.Runnable(l.features), l.result.Values(), l.result.PrefLayers,
+	built, err := plan.Build(l.features, l.result.Runnable(l.features), l.result.Values(), l.result.PrefLayers,
 		plan.Env{Home: p.home, GeneratedDir: p.generated, GOOS: runtime.GOOS})
+	return built, err
 }
 
 func exitFor(err error, stderr io.Writer) int {
@@ -259,11 +274,13 @@ func cmdApply(ctx context.Context, p paths, opts applyOptions, doctor bool, stdo
 	dryRun := opts.dryRun
 	l, err := load(p)
 	if err != nil {
-		return exitFor(err, stderr)
+		code := exitFor(err, stderr)
+		return code
 	}
 	pl, err := l.plan(p)
 	if err != nil {
-		return exitFor(err, stderr)
+		code := exitFor(err, stderr)
+		return code
 	}
 
 	if !dryRun {
@@ -271,23 +288,32 @@ func cmdApply(ctx context.Context, p paths, opts applyOptions, doctor bool, stdo
 		unlock, err := apply.Lock(lockCtx, p.lock)
 		cancel()
 		if err != nil {
-			return exitFor(err, stderr)
+			code := exitFor(err, stderr)
+			return code
 		}
 		defer unlock()
 	}
 	prev, err := apply.LoadState(p.state)
 	if err != nil {
-		return exitFor(err, stderr)
+		code := exitFor(err, stderr)
+		return code
 	}
 	env := apply.Env{Home: p.home, StowTree: filepath.Join(p.repo, retiredStowTree), Prefs: opts.stores,
-		Checkpoint: func(s *apply.State) error { return s.Save(p.state) }}
+		Checkpoint: func(s *apply.State) error {
+			saveErr := s.Save(p.state)
+			return saveErr
+		}}
 	for _, root := range l.roots {
 		tracked, err := trackedFiles(ctx, root.Dir, opts.gitTimeout)
 		if err != nil {
-			return exitFor(err, stderr)
+			code := exitFor(err, stderr)
+			return code
 		}
 		env.Roots = append(env.Roots, apply.Root{Dir: root.Dir,
-			Tracked: func(rel string) bool { return tracked[filepath.ToSlash(rel)] }})
+			Tracked: func(rel string) bool {
+				isTracked := tracked[filepath.ToSlash(rel)]
+				return isTracked
+			}})
 	}
 	env.LeaveLaunchAgents = !opts.launchAgents
 	env.Sudo, env.HookOutput = opts.sudo, stderr
@@ -303,12 +329,15 @@ func cmdApply(ctx context.Context, p paths, opts applyOptions, doctor bool, stdo
 	// A run that fails partway still returns what it did, which the next
 	// run needs: an app setting's earlier value, a link it made.
 	if !dryRun && next != nil {
-		if saveErr := next.Save(p.state); saveErr != nil {
-			return exitFor(errors.Join(err, saveErr), stderr)
+		saveErr := next.Save(p.state)
+		if saveErr != nil {
+			code := exitFor(errors.Join(err, saveErr), stderr)
+			return code
 		}
 	}
 	if err != nil {
-		return exitFor(err, stderr)
+		code := exitFor(err, stderr)
+		return code
 	}
 
 	verb := ""
@@ -345,13 +374,17 @@ func cmdApply(ctx context.Context, p paths, opts applyOptions, doctor bool, stdo
 	for _, id := range sortedKeys(l.result.Missing) {
 		problem(id, fmt.Sprintf("skipped until these settings have values: %v", l.result.Missing[id]))
 	}
-	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" && filepath.Clean(xdg) != p.config {
+	xdg := os.Getenv("XDG_CONFIG_HOME")
+	elsewhere := xdg != "" && filepath.Clean(xdg) != p.config
+	if elsewhere {
 		problem("XDG_CONFIG_HOME", fmt.Sprintf("it is %s, but dotfiles installs into %s, so git and zsh miss the shared configuration; unset it or set it to %s", xdg, p.config, p.config))
 	}
 	problems := len(attention)
 	if !dryRun {
-		if err := writeAttention(p.attention, attention); err != nil {
-			return exitFor(err, stderr)
+		err = writeAttention(p.attention, attention)
+		if err != nil {
+			code := exitFor(err, stderr)
+			return code
 		}
 	}
 	if dryRun && len(report.Actions) > 0 {
@@ -369,16 +402,22 @@ func cmdApply(ctx context.Context, p paths, opts applyOptions, doctor bool, stdo
 // once there are none.
 func writeAttention(path string, problems []string) error {
 	if len(problems) == 0 {
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("removing %s: %w", path, err)
+		err := os.Remove(path)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			err = fmt.Errorf("removing %s: %w", path, err)
+			return err
 		}
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("creating the state directory: %w", err)
+	err := os.MkdirAll(filepath.Dir(path), 0o700)
+	if err != nil {
+		err = fmt.Errorf("creating the state directory: %w", err)
+		return err
 	}
-	if err := atomicfile.Write(path, []byte(strings.Join(problems, "\n")+"\n"), 0o600); err != nil {
-		return fmt.Errorf("writing %s: %w", path, err)
+	err = atomicfile.Write(path, []byte(strings.Join(problems, "\n")+"\n"), 0o600)
+	if err != nil {
+		err = fmt.Errorf("writing %s: %w", path, err)
+		return err
 	}
 	return nil
 }
@@ -387,7 +426,8 @@ func writeAttention(path string, problems []string) error {
 func splitList(list string) []string {
 	var items []string
 	for _, item := range strings.Split(list, ",") {
-		if item = strings.TrimSpace(item); item != "" {
+		item = strings.TrimSpace(item)
+		if item != "" {
 			items = append(items, item)
 		}
 	}
@@ -404,35 +444,47 @@ func cmdInit(p paths, overlayList, list string, force bool, stdout, stderr io.Wr
 		fmt.Fprintln(stderr, "dotfiles init: --profiles is required, such as --profiles base,dev")
 		return exitUsage
 	}
-	if _, err := os.Lstat(p.machine); err == nil && !force {
+	_, err := os.Lstat(p.machine)
+	if err == nil && !force {
 		fmt.Fprintf(stderr, "dotfiles init: %s exists; edit it, or pass --force to replace it\n", p.machine)
 		return exitUsage
 	}
 	roots, err := p.roots(overlays)
 	if err != nil {
-		return exitFor(err, stderr)
+		code := exitFor(err, stderr)
+		return code
 	}
 	features, err := manifest.LoadFeatures(roots...)
 	if err != nil {
-		return exitFor(err, stderr)
+		code := exitFor(err, stderr)
+		return code
 	}
 	profiles, err := manifest.LoadProfiles(roots...)
 	if err != nil {
-		return exitFor(err, stderr)
+		code := exitFor(err, stderr)
+		return code
 	}
-	if _, err := resolve.Resolve(features, profiles, &manifest.Machine{Overlays: overlays, Profiles: names}, runtime.GOOS); err != nil {
-		return exitFor(err, stderr)
+	_, err = resolve.Resolve(features, profiles, &manifest.Machine{Overlays: overlays, Profiles: names}, runtime.GOOS)
+	if err != nil {
+		code := exitFor(err, stderr)
+		return code
 	}
-	if err := os.MkdirAll(filepath.Dir(p.machine), 0o700); err != nil {
-		return exitFor(err, stderr)
+	err = os.MkdirAll(filepath.Dir(p.machine), 0o700)
+	if err != nil {
+		code := exitFor(err, stderr)
+		return code
 	}
 	tmp := p.machine + ".tmp"
-	if err := os.WriteFile(tmp, manifest.MachineFile(overlays, names), 0o644); err != nil {
-		return exitFor(err, stderr)
+	err = os.WriteFile(tmp, manifest.MachineFile(overlays, names), 0o644)
+	if err != nil {
+		code := exitFor(err, stderr)
+		return code
 	}
-	if err := os.Rename(tmp, p.machine); err != nil {
+	err = os.Rename(tmp, p.machine)
+	if err != nil {
 		_ = os.Remove(tmp)
-		return exitFor(err, stderr)
+		code := exitFor(err, stderr)
+		return code
 	}
 	fmt.Fprintf(stdout, "wrote %s with overlays %v and profiles %v; run `dotfiles apply`\n", p.machine, overlays, names)
 	return exitOK
@@ -445,11 +497,13 @@ func cmdInit(p paths, overlayList, list string, force bool, stdout, stderr io.Wr
 func cmdCheck(p paths, stdout, stderr io.Writer) int {
 	l, err := load(p)
 	if err != nil {
-		return exitFor(err, stderr)
+		code := exitFor(err, stderr)
+		return code
 	}
 	pl, err := l.plan(p)
 	if err != nil {
-		return exitFor(err, stderr)
+		code := exitFor(err, stderr)
+		return code
 	}
 	for _, id := range sortedKeys(l.result.Missing) {
 		fmt.Fprintf(stdout, "note: %s is skipped until these settings have values: %v\n", id, l.result.Missing[id])
@@ -473,7 +527,8 @@ func cmdCheck(p paths, stdout, stderr io.Writer) int {
 func cmdOverlays(p paths, stdout, stderr io.Writer) int {
 	machine, err := manifest.LoadMachine(p.machine)
 	if err != nil {
-		return exitFor(err, stderr)
+		code := exitFor(err, stderr)
+		return code
 	}
 	for _, name := range machine.Overlays {
 		fmt.Fprintln(stdout, filepath.Join(p.overlays, name))
@@ -491,29 +546,36 @@ func cmdForget(ctx context.Context, p paths, ids []string, lockWait time.Duratio
 	}
 	l, err := load(p)
 	if err != nil {
-		return exitFor(err, stderr)
+		code := exitFor(err, stderr)
+		return code
 	}
 	pl, err := l.plan(p)
 	if err != nil {
-		return exitFor(err, stderr)
+		code := exitFor(err, stderr)
+		return code
 	}
 	lockCtx, cancel := context.WithTimeout(ctx, lockWait)
 	unlock, err := apply.Lock(lockCtx, p.lock)
 	cancel()
 	if err != nil {
-		return exitFor(err, stderr)
+		code := exitFor(err, stderr)
+		return code
 	}
 	defer unlock()
 	prev, err := apply.LoadState(p.state)
 	if err != nil {
-		return exitFor(err, stderr)
+		code := exitFor(err, stderr)
+		return code
 	}
 	report, next, err := apply.Forget(pl, prev, ids)
 	if err != nil {
-		return exitFor(err, stderr)
+		code := exitFor(err, stderr)
+		return code
 	}
-	if err := next.Save(p.state); err != nil {
-		return exitFor(err, stderr)
+	err = next.Save(p.state)
+	if err != nil {
+		code := exitFor(err, stderr)
+		return code
 	}
 	for _, a := range report.Actions {
 		fmt.Fprintf(stdout, "%-11s %s -> %s\n", a.Kind, a.Path, a.Detail)
@@ -531,41 +593,50 @@ func cmdAdopt(ctx context.Context, p paths, stores map[string]apply.PrefStore, t
 	}
 	resolved := make([]string, len(targets))
 	for i, t := range targets {
-		if store, _, ok := strings.Cut(t, ":"); ok && slices.Contains(prefs.Stores, store) {
+		store, _, ok := strings.Cut(t, ":")
+		if ok && slices.Contains(prefs.Stores, store) {
 			resolved[i] = t // an app setting, <store>:<key>
 			continue
 		}
 		a, err := filepath.Abs(t)
 		if err != nil {
-			return exitFor(err, stderr)
+			code := exitFor(err, stderr)
+			return code
 		}
 		resolved[i] = a
 	}
 	l, err := load(p)
 	if err != nil {
-		return exitFor(err, stderr)
+		code := exitFor(err, stderr)
+		return code
 	}
 	pl, err := l.plan(p)
 	if err != nil {
-		return exitFor(err, stderr)
+		code := exitFor(err, stderr)
+		return code
 	}
 	lockCtx, cancel := context.WithTimeout(ctx, lockWait)
 	unlock, err := apply.Lock(lockCtx, p.lock)
 	cancel()
 	if err != nil {
-		return exitFor(err, stderr)
+		code := exitFor(err, stderr)
+		return code
 	}
 	defer unlock()
 	prev, err := apply.LoadState(p.state)
 	if err != nil {
-		return exitFor(err, stderr)
+		code := exitFor(err, stderr)
+		return code
 	}
 	report, next, err := apply.Adopt(ctx, pl, prev, resolved, stores)
 	if err != nil {
-		return exitFor(err, stderr)
+		code := exitFor(err, stderr)
+		return code
 	}
-	if err := next.Save(p.state); err != nil {
-		return exitFor(err, stderr)
+	err = next.Save(p.state)
+	if err != nil {
+		code := exitFor(err, stderr)
+		return code
 	}
 	for _, a := range report.Actions {
 		fmt.Fprintf(stdout, "%-11s %s -> %s\n", a.Kind, a.Path, a.Detail)
@@ -578,7 +649,8 @@ func cmdAdopt(ctx context.Context, p paths, stores map[string]apply.PrefStore, t
 func cmdStatus(ctx context.Context, p paths, jsonOut bool, gitTimeout time.Duration, stdout, stderr io.Writer) int {
 	l, err := load(p)
 	if err != nil {
-		return exitFor(err, stderr)
+		code := exitFor(err, stderr)
+		return code
 	}
 	// A plan error is reported after the rest, which still helps find it.
 	pl, planErr := l.plan(p)
@@ -631,11 +703,14 @@ func cmdStatus(ctx context.Context, p paths, jsonOut bool, gitTimeout time.Durat
 	if jsonOut {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(out); err != nil {
-			return exitFor(err, stderr)
+		err = enc.Encode(out)
+		if err != nil {
+			code := exitFor(err, stderr)
+			return code
 		}
 		if planErr != nil {
-			return exitFor(planErr, stderr)
+			code := exitFor(planErr, stderr)
+			return code
 		}
 		return exitOK
 	}
@@ -664,11 +739,14 @@ func cmdStatus(ctx context.Context, p paths, jsonOut bool, gitTimeout time.Durat
 			fmt.Fprintf(w, "%s\t%s\t%s\n", pr.ID(), tomlValue(pr.Value), setBy)
 		}
 	}
-	if err := w.Flush(); err != nil {
-		return exitFor(err, stderr)
+	err = w.Flush()
+	if err != nil {
+		code := exitFor(err, stderr)
+		return code
 	}
 	if planErr != nil {
-		return exitFor(planErr, stderr)
+		code := exitFor(planErr, stderr)
+		return code
 	}
 	return exitOK
 }
@@ -686,16 +764,18 @@ func describePref(pr plan.Pref) string {
 
 // describeIgnored says why a machine manifest override changes nothing here.
 func describeIgnored(ig plan.IgnoredPref) string {
-	return fmt.Sprintf("%s: %s [prefs] sets it, but %s, which owns it, is off here, so it is ignored", ig.ID, ig.File, ig.Feature)
+	ignored := fmt.Sprintf("%s: %s [prefs] sets it, but %s, which owns it, is off here, so it is ignored", ig.ID, ig.File, ig.Feature)
+	return ignored
 }
 
 // tomlValue renders a setting value as a prefs file or [prefs] table writes it.
 func tomlValue(v any) string {
-	s, err := prefs.EncodeTOML(v)
+	encoded, err := prefs.EncodeTOML(v)
 	if err != nil {
-		return fmt.Sprint(v)
+		text := fmt.Sprint(v)
+		return text
 	}
-	return s
+	return encoded
 }
 
 // gitState returns the checkout's short commit and whether a tracked file has
@@ -709,18 +789,22 @@ func gitState(ctx context.Context, dir string, timeout time.Duration) (commit st
 		cmd.Stderr = &stderr
 		out, err := cmd.Output()
 		if err != nil {
-			return "", fmt.Errorf("git %s in %s: %w: %s", args[0], dir, err, strings.TrimSpace(stderr.String()))
+			err = fmt.Errorf("git %s in %s: %w: %s", args[0], dir, err, strings.TrimSpace(stderr.String()))
+			return "", err
 		}
-		return strings.TrimSpace(string(out)), nil
+		printed := strings.TrimSpace(string(out))
+		return printed, nil
 	}
-	if commit, err = git("rev-parse", "--short", "HEAD"); err != nil {
+	commit, err = git("rev-parse", "--short", "HEAD")
+	if err != nil {
 		return "", false, err
 	}
 	changes, err := git("status", "--porcelain", "--untracked-files=no")
 	if err != nil {
 		return commit, false, err
 	}
-	return commit, changes != "", nil
+	dirty = changes != ""
+	return commit, dirty, nil
 }
 
 // trackedFiles lists the files git tracks in repo, slash-separated and
@@ -733,7 +817,8 @@ func trackedFiles(ctx context.Context, repo string, timeout time.Duration) (map[
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("list tracked files in %s: %w: %s", repo, err, strings.TrimSpace(stderr.String()))
+		err = fmt.Errorf("list tracked files in %s: %w: %s", repo, err, strings.TrimSpace(stderr.String()))
+		return nil, err
 	}
 	tracked := map[string]bool{}
 	for _, name := range strings.Split(string(out), "\x00") {
@@ -745,8 +830,9 @@ func trackedFiles(ctx context.Context, repo string, timeout time.Duration) (map[
 }
 
 func envOr(name, fallback string) string {
-	if v := os.Getenv(name); v != "" {
-		return v
+	value := os.Getenv(name)
+	if value != "" {
+		return value
 	}
 	return fallback
 }
