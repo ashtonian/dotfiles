@@ -1,5 +1,5 @@
 id = "brew.homelab"
-description = "Command-line tools for the home cluster and its hardware: Talos, Cilium, CloudNativePG, vSphere and IPMI"
+description = "Command-line tools for the home cluster and its hardware: Talos, Cilium, CloudNativePG, browser sign-in for kubectl, vSphere and IPMI"
 category = "packages"
 platforms = ["darwin", "linux"]
 requires = ["brew.base"]
@@ -11,5 +11,6 @@ brew = [
   "govc",
   "ipmitool",
   "kubectl-cnpg",
+  "kubelogin",
   "siderolabs/tap/talosctl",
 ]

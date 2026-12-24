@@ -88,7 +88,7 @@ A feature's `hooks/` holds the scripts its `[hooks]` and `[check]` tables name
 | `brew.dev-apps` | dev | darwin | Brewfile: 9 cask |
 | `brew.dev-apps.personal` | desktop | darwin | Brewfile: 1 cask (OrbStack: personal licence) |
 | `brew.go-tools` | dev | darwin, linux | Brewfile: 13 go |
-| `brew.homelab` | desktop | darwin, linux | Brewfile: 1 tap, 5 brew (the home cluster's tools) |
+| `brew.homelab` | desktop | darwin, linux | Brewfile: 1 tap, 6 brew (the home cluster's tools) |
 | `brew.macos` | base | darwin | Brewfile: 2 brew |
 | `brew.mas` | desktop | darwin | Brewfile: 1 brew, 8 mas |
 | `brew.mas.personal` | desktop | darwin | Brewfile: 3 mas |
