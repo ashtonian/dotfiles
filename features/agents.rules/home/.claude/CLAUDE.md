@@ -117,7 +117,7 @@ Before drafting anything for a project I don't own (an issue, a PR title and des
 - **Linear, explicit data flow.** Avoid syntactic sugar, compressed expressions, deep nesting, and clever boolean logic. The plain version that reads top to bottom, without mentally taking anything apart, wins.
 - **Minimize syntactic coupling.** Adding instrumentation, a validation or a parameter, or widening a variable's scope, is a local edit, not a restructuring of the statements around it. Each statement can be moved, duplicated, inspected, debugged and changed with ordinary editor operations.
 - **No speculative performance.** Don't trade readability for a gain you haven't shown. The evidence is compiler output (escape analysis, inlining, generated code) or a profile read per *Analyze the profiles*; a benchmark number alone is not.
-- **Keep code comments minimal.** Comment WHY, never what — the code already says what. Cover the non-obvious and stop; cut narration, restatement of the next line, and hedging. This is the common failure mode: comments are routinely far too verbose. (READMEs and package docs are the exception — keep those thorough, see Documentation.)
+- **Keep code comments minimal.** Comment WHY, never what — the code already says what. Cover the non-obvious and stop; cut narration, restatement of the next line, and hedging. This is the common failure mode: comments are routinely far too verbose. (Doc comments on exported API are the exception: they are its reference and state the contract in full, see Documentation.)
 - **No premature abstraction.** Write generalized, reusable code only once you actually need it in more than one place. This does not weaken DRY: deduplicate *knowledge*, not code that merely looks alike.
 
 ## Dependency Injection
@@ -141,11 +141,16 @@ Before drafting anything for a project I don't own (an issue, a PR title and des
 
 ## Documentation
 
-- Every package and service README must include: Overview, Config table, External Dependencies, API/Interfaces, Build/Run/Test, Operations (health, metrics, failure modes), Security, and Code Map.
+Before writing or restructuring a README, guide, reference page or `CONTRIBUTING.md`, read `~/.claude/references/documentation.md` in full and follow it: it holds where each topic lives, the kinds of page, the README and index layouts, the writing rules and the checks before finishing. What always applies:
+
+- **Thorough as a set, navigable page by page.** Every package and service documents eight topics, each in one place: overview, configuration, external dependencies, API and interfaces, build/run/test, operations (health, metrics, failure modes), security and code map. Most of them do not belong in the README.
+- **The README is the front door:** what the thing is and who it is for, one runnable example, and a link to where each other topic lives. Reference tables, export lists and failure-mode catalogues go on their own pages.
+- **One purpose per page, one home per fact.** A page is a guide (one task), a reference (facts looked up), an explanation (why), operations or internals; split one that serves two readers. State a fact once and link to it from everywhere else. API reference is the language's own (godoc, TSDoc), never a hand-kept list of exports.
+- **Direct and concise.** Lead with what the reader does, say it once, and cut what doesn't change what they do. Length follows the subject: never pad, and never drop a fact a reader needs.
+- **Checked against the code** wherever the repository can: examples that run under test, tables rendered from code, links and identifiers held by a docs check.
 - Config tables are the source of truth. Every config value in code must appear in the table with its type, default, and description.
+- Operations pages are for the on-call engineer debugging at 2am. Troubleshooting must be actionable: "check X, if Y then Z."
 - Update docs in the same PR as the code change — never as a follow-up.
-- Write for the on-call engineer debugging at 2am. Troubleshooting sections must be actionable: "check X, if Y then Z."
-- READMEs and package docs are meant to be thorough — cover every section above properly. Brevity is not a goal here; the minimalism rule applies to code comments, not to these.
 - Never put personal reminders, asides, or working notes in documentation.
 - Plans and specs live in the repository they concern, in its established format and place; personal, site-specific or sensitive detail goes in the private repository where there is one. Publish to an external destination, such as a hosted page or doc, only when I ask.
 - **Docs change once, at the end of each unit of work.** Write the plan or spec once, before the work, and change it again only when the plan itself changes. Progress, interim findings and what is left go in the PR description, or the issue where the repository keeps status, edited as the work moves. READMEs, RFCs, ledgers, inventories and other committed docs change in one pass after the code meets its acceptance criteria and before it merges, in the same PR; don't edit them commit by commit while planning and implementing. Records a repository coordinates through, such as a claimed ledger row, stay current as its rules say.
