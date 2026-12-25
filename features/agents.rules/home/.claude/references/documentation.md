@@ -15,7 +15,7 @@ Every package and service documents eight topics. Each has one home, and most ar
 | External dependencies | The README when the list is short, otherwise beside the configuration |
 | Operations: health, metrics, failure modes | An operations page |
 | Security | A security page, or a section of the operations page |
-| Code map and design | An internals page, or the package comment |
+| Code map and design | A package's own files: the last section of its README, one line per file. How the packages fit together: an internals page |
 
 - **A small package keeps all eight in its README**, under these headings, when they fit on a screen or two.
 - **A package inside a larger repository shares the repository's pages.** Its README links to the sections that cover it.
@@ -33,7 +33,7 @@ In this order:
 4. **Where everything else is:** the topics that are not on this page, as links, and the documentation index.
 5. **Status, compatibility, contributing and licence**, a line or a link each.
 
-Reference tables, lists of exports, option tables, failure-mode catalogues and architecture detail go on their own pages. Nothing a newcomer has to scroll past sits between the first paragraph and the example.
+Reference tables, lists of exports, option tables, failure-mode catalogues and architecture detail go on their own pages. Nothing a newcomer has to scroll past sits between the first paragraph and the example. A package's code map may close its README: it is for the maintainer already in that directory, and it says where things are, not how they behave.
 
 A package README inside a larger repository is shorter still: what the package is, when to use it instead of its siblings, one example, and links to its reference and to the guides that cover it.
 
@@ -47,7 +47,7 @@ Each page serves one reader doing one thing.
 | Reference | Looking up a fact | Tables and uniform entries: options, configuration, operators, error codes, limits. Rendered from the code, or checked against it, wherever the repository can |
 | Explanation | Wants to know why | Architecture, trade-offs, design notes. No instructions |
 | Operations | On call at 2am | Symptom, check, action: "check X, if Y then Z." Health, metrics, failure modes, runbooks |
-| Internals | Changing the code | Code map, test layout, build, CI and release mechanics |
+| Internals | Changing the code | Architecture and how the packages fit together, test layout, build, CI and release mechanics |
 
 - **Split by purpose, not by length.** A long reference table is one page. A guide that covers six tasks is six guides. Split a page when it serves two kinds of reader, when a reader after one task has to pass the others, or when its headings no longer read as one subject.
 - **Open with what the page covers and who it is for**, in one or two sentences, then what to read first, if anything.
@@ -107,8 +107,8 @@ docs/
   reference/            options, configuration, errors: looked up, not read through
   operations.md         health, metrics, failure modes, runbooks
   security.md
-  internals/            architecture, code map, CI and release mechanics
-<package>/README.md     what the package is, one example, links
+  internals/            architecture, CI and release mechanics
+<package>/README.md     what the package is, one example, links, its code map
 ```
 
 A small repository needs less of it: a README and one or two pages. Use the folders once a kind has more than a few pages.
