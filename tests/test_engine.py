@@ -925,7 +925,7 @@ else:
         for rel in ('.claude/agents/scout.md', '.claude/agents/reader.md', '.config/agent-delegation/policy.md',
                     '.claude/statusline-p10k.sh', '.claude/mcp/github-headers.sh',
                     '.local/bin/claude-subagent-economics', '.local/bin/agent-spend',
-                    '.claude/references/upstream-writing.md'):
+                    '.claude/references/upstream-writing.md', '.claude/references/documentation.md'):
             self.assertTrue((self.home / rel).is_symlink(), rel)
         for rel in ('.codex/agents/scout.toml', '.codex/agents/reader.toml'):
             role = self.home / rel

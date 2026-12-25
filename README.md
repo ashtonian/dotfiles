@@ -700,6 +700,7 @@ short section saying when to read it:
 | Reference | Read before | What stays in the rules |
 | --- | --- | --- |
 | `~/.claude/references/upstream-writing.md` | Drafting an issue, PR, comment or review reply for a project the user does not own | That each post needs approval, the voice in one line, nothing private, no AI attribution |
+| `~/.claude/references/documentation.md` | Writing or restructuring a README, guide, reference page or `CONTRIBUTING.md` | The eight topics and that each has one home, the README as the front door, one purpose per page, direct prose, and the config-table, operations and same-PR rules |
 
 The mechanics of the host gate lock are in its `gate-lock` skill, which the
 lock's own installer links for both harnesses; the rules keep which lane each
