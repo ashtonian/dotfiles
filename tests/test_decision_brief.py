@@ -69,6 +69,7 @@ class Brief(unittest.TestCase):
         self.assertIn('data-note="0"', page)
         self.assertIn('id="send"', page)
         self.assertIn('<p id="status" class="outcome" role="status"', page, 'the result of sending is its own block, styled apart from an evidence tag')
+        self.assertIn('<td data-label="Recommended"><strong>B</strong></td>', page, 'on a narrow screen each index cell names itself')
         data = page.split('id="brief-data">', 1)[1].split('</script>', 1)[0]
         self.assertEqual(json.loads(data)['decisions'],
                          [{'id': 'D1', 'recommended': 'B', 'names': {'A': 'Keep 90 days', 'B': 'Keep one year'}}])

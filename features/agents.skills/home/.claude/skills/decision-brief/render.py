@@ -239,13 +239,13 @@ def decision_html(decision, index):
 STYLE = '''
 :root{--bg:#fff;--fg:#1c1e21;--muted:#5b6370;--line:#d9dde3;--soft:#f5f6f8;--accent:#0b5fa5;--good:#1a7f37;--bad:#b3261e;--warn:#9a6700}
 @media(prefers-color-scheme:dark){:root{--bg:#15171a;--fg:#e6e8eb;--muted:#9aa3ae;--line:#30353c;--soft:#1e2126;--accent:#6cb6ff;--good:#57c26b;--bad:#ff8a80;--warn:#e3b341}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
+*{box-sizing:border-box}body{margin:0;overflow-wrap:break-word;background:var(--bg);color:var(--fg);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
 main{max-width:58rem;margin:0 auto;padding:2rem 1.25rem 5rem}h1{font-size:1.9rem;line-height:1.2;margin:0 0 .4rem}
 h2{font-size:1.5rem;line-height:1.25;margin:.2rem 0 .3rem}h3{font-size:1.05rem;margin:1.7rem 0 .4rem;color:var(--accent)}
 h4{font-size:1.05rem;margin:0 0 .5rem}h5{font-size:.8rem;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin:.9rem 0 .25rem}
 p{margin:.5rem 0}ul{margin:.4rem 0;padding-left:1.25rem}li{margin:.2rem 0}a{color:var(--accent)}
 code{font:.9em ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--soft);padding:.08em .3em;border-radius:4px}
-pre{background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:.8rem 1rem;overflow-x:auto}pre code{background:none;padding:0}
+code{overflow-wrap:anywhere}pre{background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:.8rem 1rem;overflow-x:auto;max-width:100%}pre code{background:none;padding:0;overflow-wrap:normal}
 .meta,.id,.source,.tracker{color:var(--muted);font-size:.9rem}.question{font-size:1.1rem;font-weight:600;margin:.3rem 0 0}
 table{border-collapse:collapse;width:100%;margin:1rem 0;font-size:.95rem}th,td{border-bottom:1px solid var(--line);padding:.5rem .6rem;text-align:left;vertical-align:top}
 th{color:var(--muted);font-weight:600}article{border-top:3px solid var(--line);margin-top:3rem;padding-top:1.5rem}
@@ -253,7 +253,7 @@ th{color:var(--muted);font-weight:600}article{border-top:3px solid var(--line);m
 .key{display:inline-block;min-width:1.7rem;text-align:center;border:1px solid var(--line);border-radius:6px;padding:0 .35rem;margin-right:.3rem;font-weight:700}
 .pick{font-size:.75rem;color:var(--accent);border:1px solid var(--accent);border-radius:999px;padding:.05rem .5rem;margin-left:.4rem;vertical-align:middle}
 .after{border-left:3px solid var(--line);padding-left:.8rem;margin:.6rem 0}.pair{display:grid;grid-template-columns:1fr 1fr;gap:1.2rem}
-@media(max-width:40rem){.pair{grid-template-columns:1fr}}.fact{display:grid;grid-template-columns:11rem 1fr;gap:.6rem;border-top:1px solid var(--line);padding:.35rem 0}
+@media(max-width:40rem){.pair{grid-template-columns:1fr}table,tbody,tr,td{display:block}thead{display:none}tr{border-bottom:1px solid var(--line);padding:.5rem 0}td{border:0;padding:.1rem 0}td[data-label]::before{content:attr(data-label) ": ";color:var(--muted)}}.pair>div{min-width:0}.fact{display:grid;grid-template-columns:11rem 1fr;gap:.6rem;border-top:1px solid var(--line);padding:.35rem 0}
 @media(max-width:40rem){.fact{grid-template-columns:1fr;gap:0}}dl{margin:.6rem 0 0}dt{color:var(--muted);font-size:.9rem}dd{margin:0}dd p{margin:0}
 .example{margin:.8rem 0;background:var(--soft);border-radius:8px;padding:.7rem 1rem}.example figcaption{font-size:.8rem;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
 .example pre{background:var(--bg)}.recommendation{background:var(--soft);border-left:4px solid var(--accent);border-radius:0 8px 8px 0;padding:.4rem 1.1rem 1rem;margin-top:1.5rem}
@@ -387,8 +387,8 @@ def render(brief):
     decisions = brief['decisions']
     rows = ''.join(
         f'<tr><td><a href="#{html.escape(d["id"], quote=True)}">{inline(d["id"])}</a></td><td>{inline(d["question"])}</td>'
-        f'<td><strong>{inline(d["recommendation"]["option"])}</strong></td>'
-        f'<td><span class="badge {d.get("blocking", "medium")}">{d.get("blocking", "medium")}</span></td></tr>'
+        f'<td data-label="Recommended"><strong>{inline(d["recommendation"]["option"])}</strong></td>'
+        f'<td data-label="Blocks work"><span class="badge {d.get("blocking", "medium")}">{d.get("blocking", "medium")}</span></td></tr>'
         for d in decisions)
     project = f' · {inline(brief["project"])}' if text_of(brief.get('project')) else ''
     count = len(decisions)
