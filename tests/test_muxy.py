@@ -62,6 +62,46 @@ default_size = [
 '''
 
 
+class MuxyAtThePrompt(Fixture):
+    """The zsh function muxy, with open, pgrep and the command line tool stood in."""
+    FRAGMENT = FEATURES / 'tool.muxy/zshrc.zsh'
+
+    def setUp(self):
+        super().setUp()
+        self.calls = self.path / 'calls'
+        self.env['MUXY_CALLS'] = str(self.calls)
+        self.env.pop('SSH_CONNECTION', None)
+        self.cli('open', 'echo "open $*" >>"$MUXY_CALLS"')
+        self.cli('muxy', 'echo "muxy $*" >>"$MUXY_CALLS"; exit 7')
+        self.cli('pgrep', 'exit 1')
+
+    def muxy(self, *args):
+        p = subprocess.run(['/bin/zsh', '-fc', f'source {self.FRAGMENT}; muxy "$@"', 'test', *args],
+                           env=self.env, capture_output=True, text=True, timeout=20, check=False)
+        return p, self.calls.read_text()
+
+    def test_on_its_own_it_opens_the_app_with_motion(self):
+        p, calls = self.muxy()
+        self.assertEqual((p.returncode, p.stderr), (0, ''))
+        self.assertEqual(calls, 'open -b com.muxy.app --args -reduceMotion 0\n')
+
+    def test_arguments_go_to_the_command_line_tool(self):
+        p, calls = self.muxy('ls', '--project', 'my app')
+        self.assertEqual((p.returncode, calls), (7, 'muxy ls --project my app\n'))
+
+    def test_over_ssh_it_is_the_command_line_tool(self):
+        self.env['SSH_CONNECTION'] = '192.0.2.91 50000 192.0.2.94 22'
+        p, calls = self.muxy()
+        self.assertEqual((p.returncode, calls), (7, 'muxy \n'))
+
+    def test_a_muxy_already_open_without_motion_is_named(self):
+        self.cli('pgrep', 'exit 0')
+        p, calls = self.muxy()
+        self.assertEqual(p.returncode, 0)
+        self.assertIn('quit it and run muxy again', p.stderr)
+        self.assertEqual(calls, 'open -b com.muxy.app --args -reduceMotion 0\n')
+
+
 class MuxyReconcile(Fixture):
     """muxy-reconcile against a real Muxy profile directory and Muxy's own parser;
     ssh -G and this Mac's addresses are stand-ins."""
