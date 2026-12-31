@@ -940,12 +940,15 @@ else:
 
     def test_claude_code_and_codex_read_one_copy_of_each_shared_skill(self):
         self.converge('base,dev')
-        claude = self.home / '.claude/skills/domain-research'
-        codex = self.home / '.codex/skills/domain-research'
-        self.assertTrue((claude / 'SKILL.md').is_symlink(), 'linked file by file')
-        self.assertTrue(codex.is_symlink(), 'one link to the folder')
-        self.assertTrue((codex / 'SKILL.md').samefile(claude / 'SKILL.md'))
-        self.assertTrue((codex / 'agents/openai.yaml').samefile(claude / 'agents/openai.yaml'))
+        for skill in ('domain-research', 'decision-brief'):
+            with self.subTest(skill=skill):
+                claude = self.home / '.claude/skills' / skill
+                codex = self.home / '.codex/skills' / skill
+                self.assertTrue((claude / 'SKILL.md').is_symlink(), 'linked file by file')
+                self.assertTrue(codex.is_symlink(), 'one link to the folder')
+                self.assertTrue((codex / 'SKILL.md').samefile(claude / 'SKILL.md'))
+                self.assertTrue((codex / 'agents/openai.yaml').samefile(claude / 'agents/openai.yaml'))
+        self.assertTrue((self.home / '.claude/skills/decision-brief/render.py').is_symlink(), 'the renderer comes with it')
 
     def test_an_overlays_host_profile_sets_the_paths_features_here_declare(self):
         overlays = self.path / 'overlays'

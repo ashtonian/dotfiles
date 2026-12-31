@@ -1050,6 +1050,7 @@ repositories, such as `review`, live in that context's overlay instead.
 | Skill | Invoke | What it does |
 | ----- | ------ | ------------ |
 | `domain-research` | `/domain-research <domain> [focus areas]` in Claude Code, `$domain-research` in Codex | Researches a technical domain across standards, papers and implementations and writes a cited Markdown reference: concepts, the dimensions they vary along, term-by-term mapping matrices, semantic distinctions and open questions |
+| `decision-brief` | The agent starts it when it has more than three decisions, or one complex one, to put to you; by name it is `/decision-brief` in Claude Code and `$decision-brief` in Codex | Writes the decisions as one self-contained HTML report you answer in: what each thing is, how it behaves today, the problem, the options with before and after, the trade-offs and a recommendation, with a choice per option and one button to send. Its renderer refuses a decision that lacks that context |
 
 `domain-research` runs only when invoked by name. Claude Code keeps its
 description out of the model's context (`disable-model-invocation: true`), so
@@ -1058,6 +1059,20 @@ sessions that do not use it carry none of it; Codex never picks it on its own
 The document goes where the current repository keeps research or design
 documents; the skill asks where to save it when there is no such place and
 never commits or publishes it unasked.
+
+`decision-brief` is the one shared skill an agent starts by itself, so its
+description rides in the model's context. The agent writes the brief as JSON.
+`render.py` turns it into the report, or lists what is missing and exits with
+status 2: a decision without its background, an example, two options and a
+reasoned recommendation does not render. `serve.py` serves the report at a
+URL with a random token, on loopback unless given `--bind`, and takes the
+answers from it: the reader picks an option in each decision, adds notes and
+sends, and the answers land in a file beside the brief, checked against it.
+With `--once` the server then exits, which tells the agent they are in. The
+report is never published unasked; the answers are recorded where the project
+tracks its decisions. It serves the rule *Decision prompts
+carry their own context* in the shared rules, which covers decisions asked in
+the conversation.
 
 If `/domain-research` is missing from Claude Code's `/` menu, check that
 `~/.claude/skills/domain-research/SKILL.md` exists and links into the dotfiles
