@@ -25,12 +25,21 @@ The brief is read again when its file changes: a corrected brief is served
 without a restart, and a page that is open offers the reader a reload. A
 change that does not pass the checks is refused and the last good brief stays.
 
+One server keeps an answers file. It holds a lock on <answers>.lock for as
+long as it runs, and a second server on the same answers is refused with exit
+status 3 and the process that holds them: two would each replace what the
+other saved, and two sessions that wrote their briefs to one path would serve
+each other's. The system drops the lock when the process ends, however it
+ends, so a server that was killed never refuses the next one.
+
 The token is a capability: only someone given the printed URL can read the
 brief or answer it. The default address is loopback; pass --bind with a LAN
 address for a reader on another device.
 """
 import argparse
+import contextlib
 import datetime
+import fcntl
 import http.server
 import json
 import os
@@ -48,6 +57,7 @@ MAX_NOTE = 2000          # matches the note field's maxlength in the page
 ENTRY_BYTES = 8192       # the most one decision's answer takes on the wire: a note of MAX_NOTE in UTF-8, and its fields
 REQUEST_SECONDS = 30     # a client that stalls does not hold a thread for ever
 RELOAD_SECONDS = 1.0     # how often, at most, the brief's file is looked at for a change
+HELD = 3                 # exit status when another server keeps the same answers
 # When an answer was given, as the page writes it. Two of these compare as text in the order of the times they name.
 GIVEN_AT = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z')
 
@@ -174,6 +184,42 @@ class Brief:
         os.replace(temporary, self.answers_path)
 
 
+def claim(path):
+    """Take the answers for this server alone, by a lock on the file at path.
+
+    Returns the open file and None, or None and what the server that holds the lock wrote there.
+    """
+    while True:
+        handle = open(path, 'a+', encoding='utf-8')  # noqa: SIM115  held open for as long as the server runs
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            handle.seek(0)
+            holder = handle.read().strip()
+            handle.close()
+            return None, holder
+        # A server that was ending may have removed its file between our open and our lock. The lock is then on a
+        # file no later server would find: take the one at the path now.
+        try:
+            found = os.stat(path).st_ino
+        except FileNotFoundError:
+            found = None
+        if found == os.fstat(handle.fileno()).st_ino:
+            break
+        handle.close()
+    handle.truncate(0)
+    handle.write(f'{os.getpid()}\n')
+    handle.flush()
+    return handle, None
+
+
+def release(handle, path):
+    """Give the answers up. The file goes while the lock is held, so no server locks one that is about to go."""
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(path)
+    handle.close()
+
+
 def handler_for(served, token, sent):
     home = f'/{token}/'
     routes = {f'{home}api/answers', f'{home}api/build', f'{home}api/send'}
@@ -292,6 +338,20 @@ def main(argv):
         return 2
     stem = args.brief.removesuffix('.json')
     answers_path = args.answers or f'{stem}.answers.json'
+    claimed, holder = claim(f'{answers_path}.lock')
+    if claimed is None:
+        sys.stderr.write(f'{answers_path} is kept by the server that is process {holder}: one server keeps an answers file\n')
+        sys.stderr.write('If that server is another session\'s, the two briefs share a path and it may now serve this '
+                         'one: tell the user, and give this brief a directory of its own\n')
+        return HELD
+    try:
+        return run(args, answers_path)
+    finally:
+        release(claimed, f'{answers_path}.lock')
+
+
+def run(args, answers_path):
+    """Serve the brief until the reader is done or the process is told to stop."""
     token = args.token or secrets.token_urlsafe(6)
     served = Brief(args.brief, answers_path)
     sent = threading.Event()

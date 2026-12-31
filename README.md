@@ -1067,11 +1067,13 @@ status 2: a decision without its background, an example, two options and a
 reasoned recommendation does not render. The report is one file with no
 outside assets. `serve.py` serves it at a URL with a random token and keeps
 each answer in a file beside the brief as the reader gives it, so the agent
-can read them at any time. The agent serves it on the LAN, with `--bind` and
-the machine's own address, so any of your devices can open it; without
-`--bind` it is on loopback. When the reader sends, a server started with
-`--once` exits, which tells the agent they are done. What the page does for
-the reader is in the skill's
+can read them at any time. Each brief is written in a directory of its own,
+since sessions can share a scratch directory, and one server keeps an answers
+file: a second one on it exits with status 3 and names the first. The agent
+serves it on the LAN, with `--bind` and the machine's own address, so any of
+your devices can open it; without `--bind` it is on loopback. When the reader
+sends, a server started with `--once` exits, which tells the agent they are
+done. What the page does for the reader is in the skill's
 [`SKILL.md`](features/agents.skills/home/.claude/skills/decision-brief/SKILL.md),
 and the server's routes are in the first lines of `serve.py`. The report is
 never published unasked; the answers are recorded where the project tracks its

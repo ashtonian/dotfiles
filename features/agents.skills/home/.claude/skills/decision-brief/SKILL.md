@@ -39,8 +39,18 @@ ever put to the user as a line or a label.
    independent decisions separate; put a decision that depends on another
    after it and say so in its text. Past about a dozen, group them into
    `sections`, the most blocking section first.
-3. **Write the brief as JSON** in the session's scratch directory. The fields
-   are below; `example.json` beside this file is a complete one.
+3. **Write the brief as JSON in a directory of its own.** Make one inside
+   the session's scratch directory and write `brief.json` there:
+
+   ```bash
+   mktemp -d <scratch directory>/decision-brief.XXXXXX
+   ```
+
+   Sessions can share a scratch directory, and the server reads the brief
+   again whenever its file changes: a brief written over another session's is
+   served at that session's link. Never write it to a path you did not just
+   create. The fields are below; `example.json` beside this file is a
+   complete one.
 4. **Check it:**
 
    ```bash
@@ -69,6 +79,12 @@ ever put to the user as a line or a label.
    started it in the background learns they are done. A server started again
    on the same brief carries on from the saved answers; give it the same
    `--port` and `--token` to keep the link.
+
+   One server keeps a brief's answers. A second one on them exits with
+   status 3 and names the process that holds them. When that process is not
+   a server this session started, another session's brief is at this path:
+   do not stop it. Tell the user, since that server may now be serving this
+   brief, and write this one in a directory of its own.
 6. **Put it in front of the user at once.** Give the URL as soon as the
    server prints it, before anything else you have to say, and repeat it in
    every status while they read. Open it where there is a display (`open
@@ -147,9 +163,9 @@ Tell the user this much when you give the link; the page says the rest.
   answers are in.
 - Never on a hosted page or an outside service unless the user asks: a brief
   holds private project detail.
-- The brief, the answers file and any copy go in the session's scratch
-  directory, unless the repository keeps decision records and the user asks
-  for them there. A brief the user will answer over days goes where a reboot
+- The brief, the answers file and any copy go in the brief's own directory
+  inside the session's scratch directory, unless the repository keeps
+  decision records and the user asks for them there. A brief the user will answer over days goes where a reboot
   does not clear it; started again on the same brief and answers file, the
   server carries on from the saved answers.
 

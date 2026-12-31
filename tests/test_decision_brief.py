@@ -334,6 +334,32 @@ class Served(unittest.TestCase):
         self.assertFalse(self.answers.exists())
         self.assertIsNone(self.server.poll(), 'a refused send does not end --once')
 
+    def start_another(self):
+        return subprocess.Popen(
+            [sys.executable, str(SKILL / 'serve.py'), str(SKILL / 'example.json'), '--port', '0',
+             '--answers', str(self.answers)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def test_a_second_server_on_the_same_answers_is_refused_and_names_the_first(self):
+        second = self.start_another()
+        said, refusal = second.communicate(timeout=30)
+        self.assertEqual(second.returncode, 3)
+        self.assertIn(f'process {self.server.pid}:', refusal)
+        self.assertEqual(said, '', 'it never listened')
+        self.call('api/answers', {'D1': answer('A', 5)})
+        self.assertEqual(json.loads(self.answers.read_text())['answers'][0]['option'], 'A', 'the first server carries on')
+
+    def test_a_server_that_ended_or_was_killed_leaves_the_answers_to_the_next(self):
+        held = Path(f'{self.answers}.lock')
+        self.assertEqual(held.read_text().strip(), str(self.server.pid))
+        self.stop()
+        self.assertFalse(held.exists(), 'a server that ends takes its lock file with it')
+        for ending in ('kill', 'terminate'):
+            with self.subTest(ending=ending):
+                server = self.start_another()
+                self.assertIn('serving', server.stdout.readline(), server.stderr)
+                getattr(server, ending)()
+                server.communicate(timeout=10)
+
     def test_sending_ends_a_server_started_with_once_and_tells_what_was_answered(self):
         self.call('api/answers', {'D1': answer('A', 5, ' ninety days is enough ')})
         status, body = self.call('api/send', {})
