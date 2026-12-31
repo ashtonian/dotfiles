@@ -1,7 +1,10 @@
-"""The decision brief renders a complete brief, refuses one a reader could not decide from, and takes the answers."""
+"""The decision brief renders a complete brief, refuses one a reader could not decide from, and keeps the answers."""
+import contextlib
 import copy
 import importlib.util
+import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -12,9 +15,17 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 SKILL = Path(__file__).resolve().parents[1] / 'features/agents.skills/home/.claude/skills/decision-brief'
-SPEC = importlib.util.spec_from_file_location('decision_brief_render', SKILL / 'render.py')
-render = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(render)
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(f'decision_brief_{name}', SKILL / f'{name}.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+render = load('render')
+serve = load('serve')
 
 VOID = {'meta', 'br', 'hr', 'img', 'input', 'link'}
 
@@ -43,6 +54,19 @@ class Brief(unittest.TestCase):
         self.brief = json.loads((SKILL / 'example.json').read_text())
         self.decision = self.brief['decisions'][0]
 
+    def sectioned(self, count=9):
+        """The example's decision, `count` times over three sections."""
+        brief = copy.deepcopy(self.brief)
+        brief['sections'] = [{'id': 's1', 'title': 'Retention', 'background': 'Every table grows without bound today.'},
+                             {'id': 's2', 'title': 'Exports', 'intro': 'What customers can take out.'},
+                             {'id': 's3', 'title': 'Smaller items'}]
+        brief['decisions'] = []
+        for n in range(count):
+            decision = copy.deepcopy(self.decision)
+            decision.update(id=f'D{n + 1}', section=f's{n % 3 + 1}', tags=['user-visible'] if n == 0 else [])
+            brief['decisions'].append(decision)
+        return brief
+
     def test_the_example_is_a_brief_a_reader_can_decide_from(self):
         self.assertEqual(render.gaps(self.brief), [])
 
@@ -69,10 +93,59 @@ class Brief(unittest.TestCase):
         self.assertIn('data-note="0"', page)
         self.assertIn('id="send"', page)
         self.assertIn('<p id="status" class="outcome" role="status"', page, 'the result of sending is its own block, styled apart from an evidence tag')
-        self.assertIn('<td data-label="Recommended"><strong>B</strong></td>', page, 'on a narrow screen each index cell names itself')
-        data = page.split('id="brief-data">', 1)[1].split('</script>', 1)[0]
-        self.assertEqual(json.loads(data)['decisions'],
-                         [{'id': 'D1', 'recommended': 'B', 'names': {'A': 'Keep 90 days', 'B': 'Keep one year'}}])
+        self.assertIn('Recommended: <strong>B</strong>, Keep one year', page, 'the index names each recommendation')
+        self.assertEqual(page.count('<span class="tag rec">Recommended</span>'), 1, 'one option is marked as the recommendation')
+        data = json.loads(page.split('id="brief-data">', 1)[1].split('</script>', 1)[0])
+        self.assertEqual(data['decisions'], [{'id': 'D1', 'section': 'all', 'title': 'How long order audit records are kept',
+                                              'recommended': 'B', 'names': {'A': 'Keep 90 days', 'B': 'Keep one year'}}])
+        self.assertEqual(data['build'], render.build(self.brief), 'the page knows which rendering it is')
+
+    def test_a_title_collapses_its_decision_and_the_page_carries_its_own_script_and_style(self):
+        page = render.render(self.brief)
+        self.assertIn('<h3 class="head" title="Click to collapse or open this decision"><button type="button" class="tw" aria-expanded="true" aria-label="Collapse or open D1"></button>',
+                      page, 'every decision starts open, under a title that collapses it and a button that says so')
+        self.assertIn((SKILL / 'page.js').read_text(), page)
+        self.assertIn((SKILL / 'page.css').read_text(), page)
+
+    def test_a_short_brief_drops_what_only_a_long_one_needs(self):
+        self.assertIn('<body class="few nonav">', render.render(self.brief), 'one decision needs no list, filter or search')
+        long = self.sectioned(9)
+        page = render.render(long)
+        self.assertIn('<body class="">', page)
+        self.assertEqual(page.count('<span class="ci">'), 9, 'the list beside the text names every decision')
+        self.assertIn('<option value="tag:user-visible">Tagged: user-visible</option>', page, 'a tag in the brief is a filter in the page')
+
+    def test_sections_group_the_decisions_and_give_their_background_once(self):
+        brief = self.sectioned(9)
+        self.assertEqual(render.gaps(brief), [])
+        page = render.render(brief)
+        parser = Balance()
+        parser.feed(page)
+        self.assertEqual((parser.errors, parser.open), ([], []))
+        self.assertEqual(page.count('Every table grows without bound today.'), 1, 'a long brief does not carry a background once per decision')
+        self.assertEqual(page.count('data-from="bg-s1"'), 2, 'each later decision of the section offers it in place')
+        order = [d['id'] for d in json.loads(page.split('id="brief-data">', 1)[1].split('</script>', 1)[0])['decisions']]
+        self.assertEqual(order, ['D1', 'D4', 'D7', 'D2', 'D5', 'D8', 'D3', 'D6', 'D9'], 'section by section, in the order given')
+
+    def test_a_brief_whose_sections_do_not_hold_together_is_refused(self):
+        cases = {
+            'section': lambda b: b['decisions'][0].update(section='s9'),
+            'no decision is in it': lambda b: b['sections'].append({'id': 's4', 'title': 'Empty'}),
+            'section ids repeat': lambda b: b['sections'].append({'id': 's1', 'title': 'Again'}),
+            '`title` is required': lambda b: b['sections'][0].pop('title'),
+        }
+        for name, spoil in cases.items():
+            with self.subTest(wrong=name):
+                brief = self.sectioned(9)
+                spoil(brief)
+                self.assertTrue(any(name in line for line in render.gaps(brief)), render.gaps(brief))
+
+    def test_an_id_the_page_could_not_link_to_is_refused(self):
+        for bad, reason in (('send', 'the page uses'), ('sec-1', 'the page uses'), ('D 1', 'letters, digits'), ('#1', 'letters, digits')):
+            with self.subTest(id=bad):
+                brief = copy.deepcopy(self.brief)
+                brief['decisions'][0]['id'] = bad
+                self.assertTrue(any(reason in line for line in render.gaps(brief)), render.gaps(brief))
 
     def test_a_brief_cannot_close_the_pages_data_element(self):
         self.decision['options'][0]['name'] = 'Keep </script><b>90</b> days'
@@ -89,6 +162,22 @@ class Brief(unittest.TestCase):
         self.assertIn('Keep &lt;script&gt;alert(1)&lt;/script&gt; &amp; co', page)
         self.assertEqual(page.count('</script>'), 2, 'the data element and the script, and no third')
 
+    def test_text_marks_code_bold_emphasis_and_links_and_leaves_the_rest_as_written(self):
+        cases = {
+            'one *publication*; (*producers*) state it': 'one <em>publication</em>; (<em>producers</em>) state it',
+            'a `x*y*z` and 2 * 3 * 4': 'a <code>x*y*z</code> and 2 * 3 * 4',
+            '**bold** and *two words*': '<strong>bold</strong> and <em>two words</em>',
+            '**After (commit `abc`).** Then': '<strong>After (commit <code>abc</code>).</strong> Then',
+            'file_*.go and *.md': 'file_*.go and *.md',
+            '`a` then ` b and *c*': '<code>a</code> then ` b and <em>c</em>',
+            '[the issue](https://example.com/i/1) and <b>': '<a href="https://example.com/i/1" target="_blank" rel="noopener noreferrer">the issue</a> and &lt;b&gt;',
+            '[not a link](javascript:alert(1))': '[not a link](javascript:alert(1))',
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(render.inline(text), expected)
+        self.assertEqual(render.bare('The `gate` of *one* [queue](https://example.com/q)'), 'The gate of one queue')
+
     def test_a_decision_without_its_context_is_refused_by_name(self):
         cases = {
             'what_it_is': lambda d: d.update(what_it_is='The audit table.'),
@@ -99,12 +188,17 @@ class Brief(unittest.TestCase):
             'example': lambda d: d.pop('example'),
             'question': lambda d: d.update(question='Retention'),
             'at least two options': lambda d: d.update(options=d['options'][:1]),
+            'what': lambda d: d['options'][0].update(what='A job.'),
             'after': lambda d: d['options'][0].update(after='Smaller.'),
             'drawbacks': lambda d: d['options'][0].update(drawbacks=[]),
             'recommendation.why': lambda d: d['recommendation'].update(why='It is better.'),
             'recommendation.option': lambda d: d['recommendation'].update(option='Z'),
             'after_answer': lambda d: d.update(after_answer=[]),
             'evidence': lambda d: d['evidence'].append({'claim': 'c', 'source': 's', 'status': 'certain'}),
+            'tags': lambda d: d.update(tags=['User Visible']),
+            '`blocks` is a list': lambda d: d.update(blocks=1),
+            '`evidence` is a list': lambda d: d.update(evidence=None),
+            '`recommendation.assumptions` is a list': lambda d: d['recommendation'].update(assumptions='none'),
         }
         for name, strip in cases.items():
             with self.subTest(missing=name):
@@ -136,8 +230,15 @@ class Brief(unittest.TestCase):
             self.assertTrue(target.read_text().startswith('<!DOCTYPE html>'))
 
 
+def answer(choice, at, note='', confirmed=True):
+    return {'choice': choice, 'note': note, 'confirmed': confirmed, 'at': f'2026-01-15T10:{at:02d}:00.000Z'}
+
+
+READ = object()   # call() with no payload reads; any other payload, None included, is sent
+
+
 class Served(unittest.TestCase):
-    """serve.py gives the report to whoever holds the link and takes checked answers from it."""
+    """serve.py gives the report to whoever holds the link and keeps the answers as they are given."""
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -157,49 +258,152 @@ class Served(unittest.TestCase):
         self.server.wait(timeout=10)
         self.server.stdout.close()
 
-    def post(self, answers):
-        request = urllib.request.Request(self.url + 'answers', data=json.dumps({'answers': answers}).encode(),
-                                         headers={'Content-Type': 'application/json'}, method='POST')
+    def call(self, path, payload=READ):
+        data = None if payload is READ else json.dumps(payload).encode()
+        request = urllib.request.Request(self.url + path, data=data, headers={'Content-Type': 'application/json'},
+                                         method='GET' if payload is READ else 'POST')
         try:
             with urllib.request.urlopen(request, timeout=10) as reply:
-                return reply.status, json.load(reply)
+                return reply.status, reply.read().decode()
         except urllib.error.HTTPError as refused:
             with refused:
-                return refused.code, json.load(refused)
+                return refused.code, refused.read().decode()
 
     def test_the_report_is_at_the_link_and_nowhere_else(self):
         self.assertTrue(self.url.startswith('http://127.0.0.1:'), 'loopback unless told otherwise')
-        with urllib.request.urlopen(self.url, timeout=10) as reply:
-            self.assertIn('Review and send', reply.read().decode())
-        for elsewhere in (self.url.replace('/link/', '/'), self.url.replace('/link/', '/guess/')):
+        status, page = self.call('')
+        self.assertEqual(status, 200)
+        self.assertIn('Review and send', page)
+        self.assertEqual(self.call('api/build'), (200, render.build(json.loads((SKILL / 'example.json').read_text()))))
+        self.assertEqual(self.call('api/answers'), (200, '{}'), 'nothing is answered yet')
+        for elsewhere in (self.url.replace('/link/', '/'), self.url.replace('/link/', '/guess/'), self.url + 'api/other'):
             with self.assertRaises(urllib.error.HTTPError) as refused:
                 urllib.request.urlopen(elsewhere, timeout=10)
             self.assertEqual(refused.exception.code, 404)
             refused.exception.close()
 
-    def test_answers_the_brief_does_not_offer_are_refused_and_write_nothing(self):
-        for answers, reason in (([{'id': 'D1', 'option': 'Z'}], 'no option'), ([{'id': 'D9', 'option': 'A'}], 'no decision'),
-                                ([], 'no decision is answered'),
-                                ([{'id': 'D1', 'option': 'A'}, {'id': 'D1', 'option': 'B'}], 'answered twice'),
-                                ([{'id': 'D1', 'option': 'A', 'note': 'x' * 2001}], 'at most')):
-            with self.subTest(answers=str(answers)[:40]):
-                status, body = self.post(answers)
-                self.assertEqual(status, 400)
-                self.assertIn(reason, body['error'])
-        self.assertFalse(self.answers.exists())
-        self.assertIsNone(self.server.poll(), 'a refused submission does not end --once')
-
-    def test_an_accepted_answer_is_written_and_ends_a_server_started_with_once(self):
-        status, body = self.post([{'id': 'D1', 'option': 'A', 'note': ' ninety days is enough '}])
-        self.assertEqual((status, body), (200, {'ok': True, 'answered': 1, 'unanswered': 0}))
-        self.assertEqual(self.server.wait(timeout=10), 0)
+    def test_each_answer_is_saved_as_it_is_given_and_the_last_one_given_wins(self):
+        status, body = self.call('api/answers', {'D1': answer('A', 5, ' ninety days is enough ')})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)['D1']['choice'], 'A')
         record = json.loads(self.answers.read_text())
         self.assertEqual(record['answers'], [{'id': 'D1', 'title': 'How long order audit records are kept', 'option': 'A',
                                               'option_name': 'Keep 90 days', 'recommended': 'B',
                                               'note': 'ninety days is enough'}])
-        self.assertEqual(record['unanswered'], [])
+        self.assertEqual((record['unanswered'], record['sent']), ([], None), 'saved, and not yet sent')
+        # Another tab that still holds an older answer does not undo it; a newer one replaces it.
+        self.assertEqual(json.loads(self.call('api/answers', {'D1': answer('B', 2)})[1])['D1']['choice'], 'A')
+        self.assertEqual(json.loads(self.call('api/answers', {'D1': answer('B', 9)})[1])['D1']['choice'], 'B')
+        self.assertEqual(json.loads(self.call('api/answers')[1])['D1']['choice'], 'B', 'what a page that opens later is given')
+        self.assertIsNone(self.server.poll(), 'saving does not end --once: only sending does')
+
+    def test_an_option_that_is_selected_but_not_confirmed_is_not_an_answer(self):
+        self.call('api/answers', {'D1': answer('A', 5, 'thinking about it', confirmed=False)})
+        record = json.loads(self.answers.read_text())
+        self.assertEqual((record['answers'], record['unanswered']), ([], ['D1']))
+        self.assertEqual(record['open_notes'], [{'id': 'D1', 'title': 'How long order audit records are kept',
+                                                 'note': 'thinking about it'}], 'a note on an open decision reaches the agent')
+        self.assertEqual(record['state']['D1']['note'], 'thinking about it', 'the note is kept for the page to show again')
+
+    def test_an_answer_recorded_without_a_note_keeps_the_note_the_reader_wrote(self):
+        self.call('api/answers', {'D1': answer('A', 5, 'only if support agrees', confirmed=False)})
+        recorded = {'choice': 'B', 'confirmed': True, 'at': '2026-01-15T10:30:00.000Z'}
+        self.assertEqual(json.loads(self.call('api/answers', {'D1': recorded})[1])['D1'],
+                         {'choice': 'B', 'note': 'only if support agrees', 'confirmed': True, 'at': '2026-01-15T10:30:00.000Z'})
+
+    def test_answers_that_fit_no_decision_are_left_out_and_malformed_ones_are_refused(self):
+        # A page opened before the brief was corrected may still hold a decision or an option the brief no longer has.
+        status, body = self.call('api/answers', {'D9': answer('A', 5), 'D1': answer('Z', 5)})
+        self.assertEqual((status, sorted(json.loads(body))), (200, ['D1']))
+        record = json.loads(self.answers.read_text())
+        self.assertEqual((record['answers'], record['unanswered']), ([], ['D1']), 'an option the brief does not offer answers nothing')
+        local_time = dict(answer('A', 6), at='2026-01-15T12:06:00+02:00')
+        for payload, reason in (([], 'object of answers'), (None, 'object of answers'), ({'D1': 'A'}, 'is an object'),
+                                ({'D1': answer('A', 6, 'x' * 2001)}, 'at most'), ({'D1': {'choice': 7}}, 'option key'),
+                                ({'D1': local_time}, 'is UTC')):
+            with self.subTest(payload=str(payload)[:40]):
+                status, body = self.call('api/answers', payload)
+                self.assertEqual(status, 400)
+                self.assertIn(reason, json.loads(body)['error'])
+        self.assertEqual(json.loads(self.answers.read_text())['state']['D1']['choice'], 'Z', 'a refused save changes nothing')
+
+    def test_sending_with_nothing_answered_is_refused_and_does_not_end_the_server(self):
+        status, body = self.call('api/send', {})
+        self.assertEqual(status, 400)
+        self.assertIn('no decision is answered', json.loads(body)['error'])
+        self.assertFalse(self.answers.exists())
+        self.assertIsNone(self.server.poll(), 'a refused send does not end --once')
+
+    def test_sending_ends_a_server_started_with_once_and_tells_what_was_answered(self):
+        self.call('api/answers', {'D1': answer('A', 5, ' ninety days is enough ')})
+        status, body = self.call('api/send', {})
+        self.assertEqual((status, json.loads(body)), (200, {'ok': True, 'answered': 1, 'unanswered': 0}))
+        self.assertEqual(self.server.wait(timeout=10), 0)
+        record = json.loads(self.answers.read_text())
+        self.assertIsNotNone(record['sent'])
         self.assertIn('D1: A  (ninety days is enough)', self.server.stdout.read())
 
 
-if __name__ == '__main__':
-    unittest.main()
+class Corrected(unittest.TestCase):
+    """A brief corrected while it is served is taken up without a restart, and a broken correction is not."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / 'brief.json'
+        self.answers = Path(directory.name) / 'brief.answers.json'
+        self.brief = json.loads((SKILL / 'example.json').read_text())
+        self.path.write_text(json.dumps(self.brief))
+        self.now = 100.0
+        self.served = serve.Brief(str(self.path), str(self.answers), clock=lambda: self.now)
+
+    def rewrite(self, brief):
+        """Write the brief and move both clocks on, as an edit a moment later would."""
+        changed = self.path.stat().st_mtime_ns + 1_000_000_000
+        self.path.write_text(json.dumps(brief))
+        os.utime(self.path, ns=(changed, changed))
+        self.now += 5
+
+    def refresh(self):
+        """Let the server look at the file, and return what it said about it."""
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.served.refresh()
+        return said.getvalue()
+
+    def test_a_corrected_brief_is_served_under_a_new_build_and_keeps_the_answers_that_still_fit(self):
+        first = self.served.build
+        self.served.merge({'D1': answer('A', 5)}, 'here')
+        self.brief['decisions'][0]['title'] = 'How long audit records are kept'
+        self.rewrite(self.brief)
+        self.assertIn('serving it as build', self.refresh())
+        self.assertNotEqual(self.served.build, first, 'an open page learns from the build that it is out of date')
+        self.assertIn(b'How long audit records are kept', self.served.page)
+        self.assertEqual([a['option'] for a in self.served.answered()], ['A'])
+        # The option that was chosen is withdrawn: the answer no longer counts, and the reader is asked again.
+        self.brief['decisions'][0]['options'][0]['key'] = 'C'
+        self.rewrite(self.brief)
+        self.refresh()
+        self.assertEqual(self.served.answered(), [])
+        self.assertEqual(self.served.state['D1']['choice'], 'A', 'kept, so that the page can say the options changed')
+
+    def test_a_correction_that_fails_the_checks_leaves_the_last_good_brief_in_place(self):
+        first, page = self.served.build, self.served.page
+        self.brief['decisions'][0]['today'] = 'It grows.'
+        self.rewrite(self.brief)
+        said = self.refresh()
+        self.assertEqual((self.served.build, self.served.page), (first, page))
+        self.assertIn('still serving the last good brief', said)
+
+    def test_the_file_is_not_read_again_within_the_same_moment(self):
+        first = self.served.build
+        self.brief['decisions'][0]['title'] = 'Another title'
+        self.rewrite(self.brief)
+        self.now -= 5
+        self.assertEqual(self.refresh(), '')
+        self.assertEqual(self.served.build, first, 'requests that arrive together cost one look at the file')
+
+    def test_a_server_started_again_carries_on_from_the_saved_answers(self):
+        self.served.merge({'D1': answer('A', 5, 'so far')}, 'here')
+        again = serve.Brief(str(self.path), str(self.answers), clock=lambda: self.now)
+        self.assertEqual(again.state['D1']['note'], 'so far')
+        self.assertEqual([a['option'] for a in again.answered()], ['A'])

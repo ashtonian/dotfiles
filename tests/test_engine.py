@@ -948,7 +948,8 @@ else:
                 self.assertTrue(codex.is_symlink(), 'one link to the folder')
                 self.assertTrue((codex / 'SKILL.md').samefile(claude / 'SKILL.md'))
                 self.assertTrue((codex / 'agents/openai.yaml').samefile(claude / 'agents/openai.yaml'))
-        self.assertTrue((self.home / '.claude/skills/decision-brief/render.py').is_symlink(), 'the renderer comes with it')
+        for part in ('render.py', 'serve.py', 'page.css', 'page.js'):
+            self.assertTrue((self.home / '.claude/skills/decision-brief' / part).is_symlink(), f'{part} comes with it')
 
     def test_an_overlays_host_profile_sets_the_paths_features_here_declare(self):
         overlays = self.path / 'overlays'
