@@ -1208,7 +1208,13 @@ starts over SSH. While Muxy's own server copy `~/.local/bin/.muxy` exists, apply
 hand at a planned server restart only. Neither apply nor `muxy-reconcile` stops, restarts
 or upgrades a Muxy server. One Mac leaves out, adds or renames servers, or changes how one
 is reached, in files only it has (`muxy.exclude_servers` in `machine.toml`, a local list,
-`~/.ssh/config.local`). Once per Mac:
+`~/.ssh/config.local`).
+
+At a zsh prompt, `muxy` on its own opens the app with the spinners beside working agents
+turning, even while macOS's Reduce Motion is on; `muxy <command>` is the command line tool
+([The `muxy` shell function](docs/MUXY.md#the-muxy-shell-function)).
+
+Once per Mac:
 
 ```sh
 dotfiles doctor            # "waiting ~/.local/bin/muxy": Muxy's own server copy is here; leave it

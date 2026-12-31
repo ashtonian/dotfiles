@@ -10,6 +10,7 @@ updates servers by hand on each Mac. It installs:
 | Part | What it does |
 | --- | --- |
 | `~/.local/bin/muxy` | Runs the `muxy` command line tool inside the installed Muxy app (`~/Applications/Muxy.app`, else `/Applications/Muxy.app`) |
+| zsh function `muxy` | On its own, opens the app with its spinners turning; with arguments, runs `~/.local/bin/muxy` ([The `muxy` shell function](#the-muxy-shell-function)) |
 | `~/.local/bin/muxy-reconcile` | Brings `[[servers]]` in step with the server lists in `~/.config/muxy/servers.d/` |
 | LaunchAgent `com.ashtonian.muxy-reconcile` | Runs `muxy-reconcile` at load, when a list is added or removed, when `dotfiles apply` rewrites its generated files, and hourly |
 | Setting `muxy.reconcile` | `apply` (the default): a run makes the change; `report`: it logs what it would change and writes nothing ([Rollout](#rollout)) |
@@ -247,7 +248,9 @@ reload`.
 ## API / Interfaces
 
 ```sh
-muxy [args...]                           # the app's muxy; exit 69 if the app is missing
+muxy                                     # at a zsh prompt: open the app with its spinners turning
+muxy <args...>                           # the app's muxy; exit 69 if the app is missing
+command muxy                             # the app's muxy on its own: its terminal UI
 muxy-reconcile                           # as muxy.reconcile says: report or apply; one summary line
 muxy-reconcile --mode report             # print each decision and the diff it would make, checked by Muxy; write nothing
 muxy-reconcile --mode apply              # make the change this once, whatever muxy.reconcile says
@@ -286,6 +289,22 @@ Files:
 
 Never read or written: `remote.json` (it holds Muxy's TLS private key), `server.toml`,
 `desktop-state.json`, sessions, `~/.local/bin/.muxy`, and the `muxy-server` process.
+
+### The `muxy` shell function
+
+Muxy stops the spinners beside working agents while macOS's Reduce Motion is on, and has
+no setting of its own for it (2.7.1). A bare `muxy` in zsh runs
+`open -b com.muxy.app --args -reduceMotion 0`: AppKit takes `reduceMotion` from an app's
+arguments ahead of the system's value, so Muxy moves and the rest of the Mac stays still.
+Muxy's sidebar and Quick Terminal animations come back with the spinners. The
+same key saved in an app's own preferences with `defaults write` has no effect.
+
+- The argument lasts until Muxy quits. Opened from the Dock or Spotlight, Muxy follows
+  Reduce Motion again.
+- `open` drops the arguments when Muxy is already running, so the function says when the
+  running one was started without them. Quit it and run `muxy` again; the server keeps
+  its terminals.
+- In an SSH session a bare `muxy` is the command line tool.
 
 ## Build / Run / Test
 
@@ -444,9 +463,10 @@ Troubleshooting:
 | Path | Purpose |
 | --- | --- |
 | [features/tool.muxy/feature.toml](../features/tool.muxy/feature.toml) | The feature: the two links and the hold on `~/.local/bin/muxy`, Homebrew `python`, the LaunchAgent and when it installs, `muxy.reconcile`, `muxy.exclude_servers` |
+| [features/tool.muxy/zshrc.zsh](../features/tool.muxy/zshrc.zsh) | The `muxy` shell function |
 | [lib_sh/machine-setting.sh](../lib_sh/machine-setting.sh) | Reads the two settings as `dotfiles apply` generated them |
 | [features/tool.muxy/home/.local/bin/muxy](../features/tool.muxy/home/.local/bin/muxy) | The wrapper |
 | [features/tool.muxy/home/.local/bin/muxy-reconcile](../features/tool.muxy/home/.local/bin/muxy-reconcile) | The reconciler: list and settings parsing, resolution, matching, Muxy checks, the report or the write |
 | [features/tool.muxy/launchagents/com.ashtonian.muxy-reconcile.plist](../features/tool.muxy/launchagents/com.ashtonian.muxy-reconcile.plist) | The LaunchAgent template |
-| [tests/test_muxy.py](../tests/test_muxy.py) (`MuxyReconcile`) | Behaviour against Muxy's own parser |
+| [tests/test_muxy.py](../tests/test_muxy.py) (`MuxyReconcile`, `MuxyAtThePrompt`) | Behaviour against Muxy's own parser; the shell function |
 | [tests/test_engine.py](../tests/test_engine.py) (`RealFeatures`) | The feature applied by the engine |

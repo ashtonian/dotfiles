@@ -12,6 +12,7 @@ cask = ["muxy-app/tap/muxy", "font-fira-code-nerd-font"]
 brew = ["python"]
 # ~/.local/bin/muxy is what Muxy on another Mac runs over SSH.
 link = [".local/bin/muxy", ".local/bin/muxy-reconcile"]
+zshrc = "zshrc.zsh" # a bare muxy opens the app
 
 [provides.prefs]
 muxy = "muxy.toml"
