@@ -270,7 +270,8 @@ textarea{width:100%;font:inherit;color:inherit;background:var(--bg);border:1px s
 button{font:inherit;color:inherit;background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:.5rem .9rem;cursor:pointer}
 button.primary{background:var(--accent);border-color:var(--accent);color:var(--bg);font-weight:600}button:disabled{opacity:.5;cursor:default}
 #summary{list-style:none;padding:0}#summary li{border-bottom:1px solid var(--line);padding:.35rem 0}#summary li.open{color:var(--muted)}
-.status{margin-left:.6rem}.status.good{color:var(--good);font-weight:600}.status.bad{color:var(--bad)}
+.outcome{display:block;margin-top:.8rem;font-weight:600;border:1px solid;border-radius:8px;padding:.6rem .9rem}.outcome:empty{display:none}
+.outcome.good{color:var(--good)}.outcome.bad{color:var(--bad)}
 @media print{article{break-before:page}details{display:block}details>*{display:block}a{color:inherit}.bar,button,.how{display:none}}
 '''
 
@@ -361,18 +362,18 @@ SCRIPT = """
       return e.option ? { id: d.id, option: e.option, note: e.note || '' } : null;
     }).filter(Boolean);
     function failed(why) {
-      status.className = 'status bad';
+      status.className = 'outcome bad';
       status.textContent = why + ' Your choices are kept in this browser. They are below as text: copy them into the conversation.';
       document.getElementById('fallback').open = true;
       send.disabled = false;
     }
     if (location.protocol === 'file:') { failed('This copy was opened from a file, so it has nowhere to send.'); return; }
-    send.disabled = true; status.className = 'status'; status.textContent = 'Sending…';
+    send.disabled = true; status.className = 'outcome'; status.textContent = 'Sending…';
     fetch('answers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ answers: answers }) })
       .then(function (reply) { return reply.json().then(function (body) { return { ok: reply.ok, body: body }; }); })
       .then(function (result) {
         if (!result.ok) { failed('The answers were refused: ' + (result.body.error || 'unknown reason') + '.'); return; }
-        status.className = 'status good';
+        status.className = 'outcome good';
         status.textContent = 'Sent: ' + result.body.answered + ' answered, ' + result.body.unanswered + ' left open. You can close this page.';
       })
       .catch(function () { failed('The report is no longer being served, so nothing was sent.'); });
@@ -410,7 +411,7 @@ Your choices are kept in this browser as you go.</p>
 <section class="reply" id="answer"><h2>Review and send</h2>
 <p id="count"></p><ul id="summary"></ul>
 <p><button type="button" id="rest">Choose the recommendation for every decision I have not answered</button></p>
-<p><button type="button" id="send" class="primary" disabled>Send my answers</button> <span id="status" class="status" role="status"></span></p>
+<p><button type="button" id="send" class="primary" disabled>Send my answers</button> </p><p id="status" class="outcome" role="status" aria-live="polite"></p>
 <details id="fallback"><summary>The same answers as text</summary>
 <p>For a copy that is not being served: copy this into the conversation.</p>
 <textarea id="as-text" rows="{count + 1}" readonly></textarea><p><button type="button" id="copy">Copy</button></p></details>
