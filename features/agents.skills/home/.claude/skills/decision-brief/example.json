@@ -1,0 +1,67 @@
+{
+  "title": "Orders service: one decision before the next release",
+  "project": "example-org/orders",
+  "date": "2026-01-15",
+  "intro": "One decision is in front of you before the 2.4 release can be cut. It is yours because it changes what customers can look up about their own orders. Nothing here was built or run; each fact below says how it was established.",
+  "decisions": [
+    {
+      "id": "D1",
+      "title": "How long order audit records are kept",
+      "tracker": "issue 412",
+      "blocking": "high",
+      "question": "Should the service delete order audit records after 90 days or after one year?",
+      "what_it_is": "Every change to an order (created, paid, shipped, refunded) writes one row to the `order_audit` table: who did it, when, and what changed. Support staff read these rows on the order's History tab when a customer disputes a charge. The table is the only record of who changed an order.",
+      "today": "Nothing deletes rows from `order_audit`. The table has grown every day since launch and holds about 41 million rows. The nightly backup copies all of it, and the History tab loads an order's rows without a date limit.",
+      "example": {
+        "label": "An order's History tab today",
+        "code": "2024-03-02 09:14  created   by customer\n2024-03-02 09:15  paid      by payment-webhook\n2025-11-20 16:40  refunded  by support:lee\n-- every row since launch is kept"
+      },
+      "problem": "The table grows without a bound, which the project's own rule forbids for anything that stores records. Backups take longer each month, and a table that only grows is a bug even while it is small. The rule cannot be met until someone says how long a row must live.",
+      "why_yours": "How long a customer's history is kept is a product and legal choice, not an engineering one: it decides what support can answer and what a regulator can ask for.",
+      "blocks": ["The 2.4 release, whose checklist requires every table to have a retention bound", "The backup-window alert, which fires nightly until the table shrinks"],
+      "options": [
+        {
+          "key": "A",
+          "name": "Keep 90 days",
+          "what": "A nightly job deletes audit rows older than 90 days, in batches, and the History tab says how far back it goes.",
+          "after": "The table settles near 4 million rows. Support can answer a dispute raised within 90 days of the change; for anything older the tab shows that history is no longer held.",
+          "benefits": ["The smallest table and the shortest backups", "One number to explain to customers"],
+          "drawbacks": ["A chargeback can arrive up to 120 days after a payment, after its history is gone", "Deleted history cannot be recovered"],
+          "user_visible": "The History tab shows \"History is kept for 90 days\" under the last row.",
+          "risk": "A dispute about a change older than 90 days cannot be answered from the service.",
+          "cost": "One scheduled job and its test; one line of copy.",
+          "reversible": "The period can be lengthened later; rows already deleted stay deleted.",
+          "example": {
+            "label": "The same order after the job has run",
+            "code": "2025-11-20 16:40  refunded  by support:lee\n-- History is kept for 90 days"
+          }
+        },
+        {
+          "key": "B",
+          "name": "Keep one year",
+          "what": "The same nightly job with a 365-day limit, so every chargeback window is covered with room to spare.",
+          "after": "The table settles near 16 million rows. Support can answer any dispute a card network still accepts, and the tab shows a year of history.",
+          "benefits": ["Covers the 120-day chargeback window", "Matches what the finance team already keeps"],
+          "drawbacks": ["Four times the rows of option A, so backups shrink less", "A year of personal data to account for"],
+          "user_visible": "The History tab shows \"History is kept for one year\".",
+          "risk": "The backup window still needs watching until the first deletion pass has finished.",
+          "cost": "The same job and test as A.",
+          "reversible": "The period can be shortened or lengthened later."
+        }
+      ],
+      "if_nothing": "The table keeps growing, the 2.4 release stays blocked on its retention checklist, and the backup alert keeps firing every night.",
+      "recommendation": {
+        "option": "B",
+        "why": "One year is the shortest period that still covers the longest dispute a customer can raise, and it bounds the table, which is the actual defect. Option A saves storage the service does not need to save and gives up answers support is asked for every week.",
+        "assumptions": ["The 120-day chargeback window is the longest dispute period that applies"],
+        "would_change_if": ["Legal requires a shorter period for personal data", "Disputes older than a year turn out to be common"]
+      },
+      "after_answer": ["The retention job is built with the chosen period and a test that proves old rows go and new rows stay", "The History tab gains its one line of copy", "The 2.4 checklist item is ticked with the commit"],
+      "evidence": [
+        {"claim": "Nothing deletes from `order_audit`", "source": "a search of the repository for DELETE on that table", "status": "verified"},
+        {"claim": "The table holds about 41 million rows", "source": "last night's backup report", "status": "reported"}
+      ],
+      "not_checked": ["Whether any export or report reads audit rows older than a year"]
+    }
+  ]
+}

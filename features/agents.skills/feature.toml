@@ -1,5 +1,5 @@
 id = "agents.skills"
-description = "Skills Claude Code and Codex both load, naming nothing private: domain-research"
+description = "Skills Claude Code and Codex both load, naming nothing private: domain-research, decision-brief"
 category = "agents"
 
 [provides]
@@ -7,4 +7,6 @@ category = "agents"
 link = [
   ".claude/skills/domain-research",
   ".codex/skills/domain-research",
+  ".claude/skills/decision-brief",
+  ".codex/skills/decision-brief",
 ]

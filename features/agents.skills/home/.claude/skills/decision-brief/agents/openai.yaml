@@ -1,0 +1,5 @@
+# Codex reads this beside SKILL.md. Unlike a skill that runs only when named,
+# an agent reaches for this one itself whenever it has decisions to put to
+# the user, so implicit invocation stays on.
+policy:
+  allow_implicit_invocation: true
