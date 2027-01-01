@@ -39,8 +39,18 @@ ever put to the user as a line or a label.
    independent decisions separate; put a decision that depends on another
    after it and say so in its text. Past about a dozen, group them into
    `sections`, the most blocking section first.
-3. **Write the brief as JSON** in the session's scratch directory. The fields
-   are below; `example.json` beside this file is a complete one.
+3. **Write the brief as JSON in a directory of its own.** Make one inside
+   the session's scratch directory and write `brief.json` there:
+
+   ```bash
+   mktemp -d <scratch directory>/decision-brief.XXXXXX
+   ```
+
+   Sessions can share a scratch directory, and the server reads the brief
+   again whenever its file changes: a brief written over another session's is
+   served at that session's link. Never write it to a path you did not just
+   create. The fields are below; `example.json` beside this file is a
+   complete one.
 4. **Check it:**
 
    ```bash
@@ -49,11 +59,18 @@ ever put to the user as a line or a label.
 
    Exit status 2 lists every gap. Fix the content: a field that is too short
    is missing its explanation, and padding it defeats the check.
-5. **Serve it, in the background:**
+5. **Serve it on the LAN, in the background,** so the user can answer from
+   any of their devices:
 
    ```bash
-   python3 ~/.claude/skills/decision-brief/serve.py brief.json --once
+   python3 ~/.claude/skills/decision-brief/serve.py brief.json --once --bind <LAN address>
    ```
+
+   The address is this machine's own: `ipconfig getifaddr <interface>` on
+   macOS, with the interface `route -n get default` names (often `en0`), or
+   the first one `hostname -I` prints on Linux. Look it up before you start
+   the server. Never bind `0.0.0.0` or an empty address: both listen on every
+   network the machine is on.
 
    It prints the report's URL and where the answers are kept. The report
    saves each answer as the user gives it, so you can read the answers file
@@ -62,11 +79,16 @@ ever put to the user as a line or a label.
    started it in the background learns they are done. A server started again
    on the same brief carries on from the saved answers; give it the same
    `--port` and `--token` to keep the link.
+
+   One server keeps a brief's answers. A second one on them exits with
+   status 3 and names the process that holds them. When that process is not
+   a server this session started, another session's brief is at this path:
+   do not stop it. Tell the user, since that server may now be serving this
+   brief, and write this one in a directory of its own.
 6. **Put it in front of the user at once.** Give the URL as soon as the
    server prints it, before anything else you have to say, and repeat it in
    every status while they read. Open it where there is a display (`open
-   <url>` on macOS). For a user on another device, serve with `--bind <this
-   machine's address on that network>`, never `0.0.0.0`.
+   <url>` on macOS).
 7. **In the conversation, give an index only:** the URL, then each decision's
    id, its question and the recommended answer, most blocking first. The
    context is in the report: do not restate it or summarise the options. Never
@@ -132,16 +154,18 @@ Tell the user this much when you give the link; the page says the rest.
 
 ## Where it is served
 
-- From this machine only, on loopback unless the user reads from another
-  device or asks for the network.
-- The URL carries a random token, and that is all that protects it: on a
-  network, anyone given the link can read the brief and answer it. Stop the
-  server once the answers are in.
+- On the LAN, without waiting to be asked. Leave `--bind` out, which serves
+  on loopback, only where the machine has no LAN address or is on a network
+  that isn't the user's, such as a public or a client's one. Say so with the
+  link.
+- The URL carries a random token, and that is all that protects it: anyone
+  given the link can read the brief and answer it. Stop the server once the
+  answers are in.
 - Never on a hosted page or an outside service unless the user asks: a brief
   holds private project detail.
-- The brief, the answers file and any copy go in the session's scratch
-  directory, unless the repository keeps decision records and the user asks
-  for them there. A brief the user will answer over days goes where a reboot
+- The brief, the answers file and any copy go in the brief's own directory
+  inside the session's scratch directory, unless the repository keeps
+  decision records and the user asks for them there. A brief the user will answer over days goes where a reboot
   does not clear it; started again on the same brief and answers file, the
   server carries on from the saved answers.
 
