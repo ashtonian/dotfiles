@@ -951,7 +951,7 @@ else:
         for skill in ('decision-brief', 'html-report'):
             for part in ('render.py', 'serve.py', 'page.css', 'page.js'):
                 self.assertTrue((self.home / '.claude/skills' / skill / part).is_symlink(), f'{skill}: {part} comes with it')
-        for part in ('labels.json', 'labels.py', 'issue.py'):
+        for part in ('labels.json', 'labels.py', 'issue.py', 'board.py'):
             self.assertTrue((self.home / '.claude/skills/issue-ops' / part).is_symlink(), f'{part} comes with it')
         for part in ('__init__.py', 'text.py', 'checks.py', 'parts.py', 'server.py', 'base.css'):
             self.assertTrue((self.home / '.claude/skills/html-report/reportkit' / part).is_symlink(),

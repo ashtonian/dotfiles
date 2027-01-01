@@ -164,8 +164,21 @@ each with its evidence and a recommendation, and close what they choose.
 The first triage of a repository closes nothing: list what it would close and
 why, and what it would put to the user.
 
-## Showing where work stands
+## A board
 
-Write an `html-report`: one section for each lane with its tracker linked, and
-a `list` of the lane's issues in queue order, each led by its title with its
-status as the mark. Open decisions go to `decision-brief`.
+A board is a page made from a repository's open issues, for the user to see
+where work stands:
+
+```bash
+python3 ~/.claude/skills/issue-ops/board.py OWNER/REPO > report.json
+```
+
+It prints an `html-report` source: where work stands in a few sentences, one
+card for each open issue, and the issues that lack a label. Check it and serve
+it as the `html-report` skill says. The reader groups the cards by lane,
+status, priority, size or any other label family, filters on each and
+searches. `--group status` opens it grouped another way.
+
+Labels are the only record the board reads, so it is as right as they are: it
+keeps nothing between runs and is made again whenever the user wants it
+current. Open decisions go to `decision-brief`, not on a board.

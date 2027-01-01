@@ -1103,8 +1103,10 @@ installed beside it, so the two are one feature.
 lane label, and the spellings it renames. `labels.py plan OWNER/REPO` lists
 what holding a repository to it takes and changes nothing, `apply` makes the
 changes, and `audit` lists open issues that lack a label a work item needs.
-`issue.py check` refuses an issue that is only a title. Both read and write
-through `gh`. How lanes are cut and taken, how a design is tracked in an
+`issue.py check` refuses an issue that is only a title. `board.py OWNER/REPO`
+prints an `html-report` source with one card for each open issue, which the
+reader groups by lane, status or any label family, filters and searches. All
+three read and write through `gh`. How lanes are cut and taken, how a design is tracked in an
 issue, and what triage may close without asking are in the skill's
 [`SKILL.md`](features/agents.skills/home/.claude/skills/issue-ops/SKILL.md).
 

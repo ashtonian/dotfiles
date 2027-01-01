@@ -14,6 +14,7 @@ from tests.support import SKILLS, skill_module
 SKILL = SKILLS / 'issue-ops'
 labels = skill_module('issue-ops', 'labels')
 issue = skill_module('issue-ops', 'issue')
+board = skill_module('issue-ops', 'board')
 
 # A stand-in for gh: answers a listing from a file of canned replies and records every call it is given.
 GH_STUB = r'''#!/usr/bin/env python3
@@ -160,10 +161,14 @@ class Audit(unittest.TestCase):
         ], self.standard)
         self.assertEqual(found, [
             (2, 'Issue 2', ['no impact', 'no difficulty']),
-            (3, 'Issue 3', ['more than one priority', 'no lane']),
+            (3, 'Issue 3', ['more than one priority']),
             (4, 'Issue 4', ['more than one status', 'more than one lane']),
             (5, 'Issue 5', ['no priority', 'no impact', 'no size', 'no difficulty', 'no lane']),
         ])
+
+    def test_a_lane_label_in_any_form_is_the_issues_lane(self):
+        old_form = self.issue(8, 'priority:P1', 'impact:high', 'size:M', 'difficulty:low', 'lane:a')
+        self.assertEqual(labels.audit([old_form], self.standard), [], 'the plan, not the audit, says a lane label needs a name')
 
     def test_a_tracker_a_design_and_a_decision_need_no_size_or_difficulty(self):
         for kind in ('tracker', 'design', 'decision'):
@@ -251,6 +256,63 @@ class Commands(unittest.TestCase):
         self.assertEqual(run.returncode, 2)
         self.assertIn('example-org/orders#412: 4 gap(s); the issue cannot be done from its own text', run.stderr)
         self.assertEqual(self.calls(), [['issue', 'view', '412', '-R', 'example-org/orders', '--json', 'body']])
+
+
+class Board(unittest.TestCase):
+    """board.py turns a repository's open issues into a report the html-report skill renders."""
+
+    def setUp(self):
+        self.standard = labels.load_standard()
+        self.issues = [
+            {'number': 412, 'title': 'Page the History query', 'url': 'https://github.com/example-org/orders/issues/412',
+             'labels': [{'name': name} for name in ('priority:P1', 'impact:high', 'size:M', 'difficulty:low', 'lane:2-store',
+                                                    'status:ready', 'area:history', 'full-ci')]},
+            {'number': 413, 'title': 'Load older rows on scroll', 'url': 'https://github.com/example-org/orders/issues/413',
+             'labels': [{'name': name} for name in ('priority:P0', 'size:S', 'lane:10-web', 'status:blocked', 'area:web')]},
+            {'number': 414, 'title': 'Decide how long rows are kept', 'url': 'https://github.com/example-org/orders/issues/414',
+             'labels': [{'name': name} for name in ('priority:P1', 'impact:high', 'lane:owner', 'type:decision')]},
+        ]
+
+    def test_every_label_family_in_use_is_a_field_in_the_standards_order(self):
+        source = board.report('example-org/orders', self.issues, self.standard, '2026-01-15')
+        block = source['sections'][0]['blocks'][0]
+        self.assertEqual(block['fields'], {
+            'lane': ['2-store', '10-web', 'owner'], 'status': ['ready', 'blocked'], 'priority': ['P0', 'P1'], 'impact': ['high'],
+            'size': ['S', 'M'], 'difficulty': ['low'], 'type': ['decision'], 'area': ['history', 'web']})
+        self.assertEqual(block['group_by'], 'lane')
+        self.assertEqual(block['cards'][0], {'title': 'Page the History query', 'ref': '#412',
+                                             'url': 'https://github.com/example-org/orders/issues/412',
+                                             'fields': {'priority': 'P1', 'impact': 'high', 'size': 'M', 'difficulty': 'low',
+                                                        'lane': '2-store', 'status': 'ready', 'area': 'history'}})
+        self.assertEqual(board.report('example-org/orders', self.issues, self.standard, '2026-01-15', 'status')
+                         ['sections'][0]['blocks'][0]['group_by'], 'status')
+
+    def test_it_says_where_work_stands_and_lists_the_issues_that_lack_a_label(self):
+        source = board.report('example-org/orders', self.issues, self.standard, '2026-01-15')
+        self.assertIn('`example-org/orders` has 3 open issues, as read from GitHub on 2026-01-15. '
+                      'By status: 1 ready, 1 blocked, 1 with no status. 1 lack a label', source['summary'])
+        self.assertEqual([section['id'] for section in source['sections']], ['board', 'incomplete'])
+        self.assertEqual(source['sections'][1]['blocks'][0]['items'],
+                         [{'lead': '#413 Load older rows on scroll', 'text': 'No impact, no difficulty.'}])
+
+    def test_the_html_report_skill_renders_what_it_writes(self):
+        renderer = skill_module('html-report', 'render')
+        for issues in (self.issues, self.issues[:1], []):
+            with self.subTest(issues=len(issues)):
+                source = board.report('example-org/orders', issues, self.standard, '2026-01-15')
+                self.assertEqual(renderer.gaps(source), [])
+                self.assertIn('example-org/orders: open issues', renderer.render(source))
+        self.assertIn('has no open issue', board.report('example-org/orders', [], self.standard, '2026-01-15')['summary'])
+
+    def test_a_repository_labelled_before_the_standard_still_gets_a_board(self):
+        issues = [{'number': 7, 'title': 'Fix the reader', 'url': 'https://github.com/example-org/orders/issues/7',
+                   'labels': [{'name': 'lane:a'}, {'name': 'workflow:review'}, {'name': 'bug'}]},
+                  {'number': 8, 'title': 'Fix the writer', 'url': 'https://github.com/example-org/orders/issues/8',
+                   'labels': [{'name': 'lane:b'}, {'name': 'workflow:in-flight'}]},
+                  {'number': 9, 'title': 'Untagged', 'url': 'https://github.com/example-org/orders/issues/9', 'labels': []}]
+        block = board.report('example-org/orders', issues, self.standard, '2026-01-15')['sections'][0]['blocks'][0]
+        self.assertEqual(block['fields'], {'lane': ['a', 'b'], 'workflow': ['in-flight', 'review']})
+        self.assertEqual(block['cards'][2]['fields'], {})
 
 
 COMPLETE = '''## Why

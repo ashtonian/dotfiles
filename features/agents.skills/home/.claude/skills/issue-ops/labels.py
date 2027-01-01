@@ -130,7 +130,6 @@ def lane_renames(pairs, standard):
 def audit(issues, standard):
     """Each open issue that lacks a label a work item needs, as (number, title, what is wrong)."""
     rules = standard['work_item']
-    form = re.compile(standard['lane']['pattern'])
     out = []
     for issue in issues:
         names = [label['name'] for label in issue.get('labels') or []]
@@ -152,7 +151,8 @@ def audit(issues, standard):
             if len(held.get(family, [])) > 1:
                 wrong.append(f'more than one {family}')
         if rules['lane']:
-            lanes = [name for name in names if form.fullmatch(name)]
+            # A lane label in any form is the issue's lane. Whether its form is the standard's is the plan's to say.
+            lanes = [name for name in names if is_lane(name)]
             if not lanes:
                 wrong.append('no lane')
             elif len(lanes) > 1:
