@@ -6,7 +6,7 @@
 
 A report is what the user asked to read: findings, where work stands, an explanation. It opens with the answer and
 goes on section by section, each made of blocks: text, an example, today beside after, a list of findings, a table,
-a note. It ends with what it rests on and what was not checked. A report that is only its headings does not render:
+a note, a board of cards. It ends with what it rests on and what was not checked. A report that is only its headings does not render:
 exit status 2 lists every gap.
 
 The page's stylesheet and script are page.css and page.js beside this file, after reportkit's base.css.
@@ -34,6 +34,10 @@ PAGE_IDS = frozenset(('nav', 'navbtn', 'scrim', 'stale', 'reload', 'limits', 're
 # Below this many sections the page drops the list beside the text.
 NAV_FROM = 3
 LIMITS = 'Evidence and limits'
+# A board's field is part of an attribute's name in the page.
+FIELD = re.compile(r'[a-z][a-z0-9-]*')
+# The group of cards that have no value for the field the board is grouped by.
+NO_VALUE = 'None'
 
 
 def side_gaps(where, name, side, out):
@@ -80,6 +84,33 @@ def note_gaps(where, block, out):
         out.append(f'{where}: `kind` is one of {", ".join(NOTES)}')
 
 
+def board_gaps(where, block, out):
+    fields = block.get('fields')
+    if (not isinstance(fields, dict) or not fields
+            or not all(isinstance(name, str) and FIELD.fullmatch(name) for name in fields)
+            or not all(isinstance(values, list) and all(isinstance(v, str) for v in values) for values in fields.values())):
+        out.append(f'{where}: `fields` maps each field a card can be grouped by to its values in order, '
+                   'such as {"status": ["ready", "blocked"]}; a field\'s name is lower-case letters, digits and "-"')
+        return
+    if block.get('group_by') not in fields:
+        out.append(f'{where}: `group_by` names one of the fields {sorted(fields)}')
+    cards = block.get('cards')
+    if not isinstance(cards, list) or not cards:
+        out.append(f'{where}: `cards` lists at least one card, each with a `title`')
+        return
+    for number, card in enumerate(cards, 1):
+        here = f'{where} card {number}'
+        if not isinstance(card, dict) or not text_of(card.get('title')):
+            out.append(f'{here}: a card needs a `title`')
+            continue
+        held = card.get('fields', {})
+        if not isinstance(held, dict) or not all(name in fields and isinstance(value, str) for name, value in held.items()):
+            out.append(f'{here}: `fields` gives a text value for fields the board names {sorted(fields)}')
+        url = card.get('url')
+        if url is not None and not (isinstance(url, str) and re.fullmatch(r'https?://\S+', url)):
+            out.append(f'{here}: `url` is an http or https address')
+
+
 def example_block_gaps(where, block, out):
     checks.example_gaps(where, block, out)
 
@@ -120,6 +151,57 @@ def note_html(block):
     return f'<aside class="note {block.get("kind", "note")}">{title}{prose(block["text"])}</aside>'
 
 
+def grouped(cards, field, order):
+    """The cards' numbers by their value for a field: the values in the field's order, then any others, then none."""
+    found = {}
+    for number, card in enumerate(cards):
+        found.setdefault(text_of(card.get('fields', {}).get(field)), []).append(number)
+    values = [v for v in order if v in found] + sorted(v for v in found if v and v not in order)
+    if '' in found:
+        values.append('')
+    return [(value, found[value]) for value in values]
+
+
+def card_html(card, fields, number):
+    held = card.get('fields', {})
+    data = ''.join(f' data-f-{name}="{html.escape(text_of(held.get(name)), quote=True)}"' for name in fields)
+    ref = text_of(card.get('ref'))
+    if ref and card.get('url'):
+        ref = f'<a href="{html.escape(card["url"], quote=True)}" target="_blank" rel="noopener noreferrer">{plain(ref)}</a> '
+    elif ref:
+        ref = f'{plain(ref)} '
+    # A chip names its field: "medium" alone could be an impact or a difficulty.
+    chips = ''.join(f'<span class="mark" data-chip="{name}"><span class="of">{name}</span> {plain(held[name])}</span>'
+                    for name in fields if text_of(held.get(name)))
+    text = prose(card['text']) if text_of(card.get('text')) else ''
+    return (f'<article class="bcard" data-n="{number}"{data}><p class="lead">{ref}<strong>{inline(card["title"])}</strong></p>'
+            f'<p class="chips">{chips}</p>{text}</article>')
+
+
+def board_html(block):
+    """Cards in groups, one for each value of a field. The page's script regroups and filters them in place."""
+    fields, first = block['fields'], block['group_by']
+    cards = [card_html(card, fields, number) for number, card in enumerate(block['cards'])]
+    columns = []
+    for value, mine in grouped(block['cards'], first, fields[first]):
+        inside = ''.join(cards[number] for number in mine)
+        columns.append(f'<section class="col" data-value="{html.escape(value, quote=True)}"><h3>{plain(value) or NO_VALUE}'
+                       f' <span class="n">{len(mine)}</span></h3><div class="cards">{inside}</div></section>')
+    groups = ''.join(f'<option value="{name}"{" selected" if name == first else ""}>{name.capitalize()}</option>' for name in fields)
+    filters = ''
+    for name, order in fields.items():
+        seen = [value for value, _ in grouped(block['cards'], name, order) if value]
+        options = ''.join(f'<option value="{html.escape(v, quote=True)}">{plain(v)}</option>' for v in seen)
+        filters += (f'<label>{name.capitalize()} <select class="bfilter" data-field="{name}"><option value="">All</option>'
+                    f'{options}</select></label>')
+    order = html.escape(json.dumps(fields), quote=True)
+    return (f'<div class="board" data-group="{first}" data-fields="{order}">'
+            f'<div class="boardbar"><label>Group by <select class="bgroup">{groups}</select></label>{filters}'
+            '<input type="search" class="bsearch" placeholder="Search" aria-label="Search the cards">'
+            '<span class="bcount" role="status"></span></div>'
+            f'<div class="cols">{"".join(columns)}</div></div>')
+
+
 # Each kind of block: what is wrong with one, and its HTML.
 BLOCKS = {
     'text': (text_gaps, text_html),
@@ -128,6 +210,7 @@ BLOCKS = {
     'list': (items_gaps, list_html),
     'table': (table_gaps, table_html),
     'note': (note_gaps, note_html),
+    'board': (board_gaps, board_html),
 }
 
 
@@ -219,7 +302,9 @@ def render(report):
     limits = limits_html(report)
     sections = ''.join(section_html(section) for section in report['sections'])
     project = f' · {inline(report["project"])}' if text_of(report.get('project')) else ''
-    looks = 'nonav' if len(report['sections']) < NAV_FROM else ''
+    boards = any(block['type'] == 'board' for section in report['sections'] for block in section['blocks'])
+    # A board's groups sit side by side, so its page is not held to the width text reads well at.
+    looks = ' '.join(name for name, on in (('nonav', len(report['sections']) < NAV_FROM), ('wide', boards)) if on)
     style, script = reportkit.stylesheet() + page_part('page.css'), page_part('page.js')
     # What the page's script needs, and nothing more. "</" is escaped so no string can close the element early.
     data = json.dumps({'build': build(report)}).replace('</', '<\\/')

@@ -940,7 +940,7 @@ else:
 
     def test_claude_code_and_codex_read_one_copy_of_each_shared_skill(self):
         self.converge('base,dev')
-        for skill in ('domain-research', 'decision-brief', 'html-report'):
+        for skill in ('domain-research', 'decision-brief', 'html-report', 'issue-ops'):
             with self.subTest(skill=skill):
                 claude = self.home / '.claude/skills' / skill
                 codex = self.home / '.codex/skills' / skill
@@ -951,6 +951,8 @@ else:
         for skill in ('decision-brief', 'html-report'):
             for part in ('render.py', 'serve.py', 'page.css', 'page.js'):
                 self.assertTrue((self.home / '.claude/skills' / skill / part).is_symlink(), f'{skill}: {part} comes with it')
+        for part in ('labels.json', 'labels.py', 'issue.py', 'board.py'):
+            self.assertTrue((self.home / '.claude/skills/issue-ops' / part).is_symlink(), f'{part} comes with it')
         for part in ('__init__.py', 'text.py', 'checks.py', 'parts.py', 'server.py', 'base.css'):
             self.assertTrue((self.home / '.claude/skills/html-report/reportkit' / part).is_symlink(),
                             f'{part}: both reports render with it')

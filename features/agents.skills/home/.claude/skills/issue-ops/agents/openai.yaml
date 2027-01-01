@@ -1,0 +1,5 @@
+# Codex reads this beside SKILL.md. An agent reaches for this skill itself
+# whenever it is asked to label, organise or prune issues, so implicit
+# invocation stays on.
+policy:
+  allow_implicit_invocation: true

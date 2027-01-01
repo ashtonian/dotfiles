@@ -1,9 +1,11 @@
 """The HTML report renders a complete report, refuses one that is only its headings, and is served at a link."""
 import contextlib
 import copy
+import html
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -139,6 +141,73 @@ class Report(unittest.TestCase):
                                  capture_output=True, text=True, timeout=30, check=False)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertTrue(target.read_text().startswith('<!DOCTYPE html>'))
+
+
+class Board(unittest.TestCase):
+    """A board block shows many items of one kind as cards, in groups the reader can change."""
+
+    def setUp(self):
+        self.report = json.loads((SKILL / 'example.json').read_text())
+        self.board = {'type': 'board', 'group_by': 'status',
+                      'fields': {'status': ['ready', 'blocked'], 'lane': ['1-api', '2-store']},
+                      'cards': [
+                          {'title': 'Page the History query', 'ref': '#412', 'url': 'https://example.com/i/412',
+                           'fields': {'status': 'blocked', 'lane': '2-store'}, 'text': 'Waits on #409.'},
+                          {'title': 'Load older rows on scroll', 'ref': '#413', 'fields': {'status': 'ready', 'lane': '1-api'}},
+                          {'title': 'Retire the <old> export', 'fields': {'status': 'parked'}},
+                          {'title': 'Write the runbook'},
+                      ]}
+        self.report['sections'].append({'id': 'work', 'title': 'Open work', 'blocks': [self.board]})
+
+    def page(self):
+        self.assertEqual(render.gaps(self.report), [])
+        page = render.render(self.report)
+        parser = Balance()
+        parser.feed(page)
+        self.assertEqual((parser.errors, parser.open), ([], []))
+        return page
+
+    def test_cards_are_grouped_in_the_fields_order_then_other_values_then_none(self):
+        page = self.page()
+        groups = [(value, int(count)) for value, count in
+                  re.findall(r'<section class="col" data-value="([^"]*)"><h3>[^<]* <span class="n">(\d+)</span>', page)]
+        self.assertEqual(groups, [('ready', 1), ('blocked', 1), ('parked', 1), ('', 1)])
+        self.assertIn('<h3>None <span class="n">1</span></h3>', page, 'cards with no value for the field come last')
+        self.assertIn('<body class="wide">', page, 'a page with a board is not held to the width of text')
+
+    def test_a_card_carries_its_fields_its_link_and_its_text(self):
+        page = self.page()
+        self.assertIn('<article class="bcard" data-n="0" data-f-status="blocked" data-f-lane="2-store">', page)
+        self.assertIn('<a href="https://example.com/i/412" target="_blank" rel="noopener noreferrer">#412</a> '
+                      '<strong>Page the History query</strong>', page)
+        self.assertIn('<span class="mark" data-chip="lane"><span class="of">lane</span> 2-store</span>', page, 'a chip names its field')
+        self.assertIn('<p>Waits on #409.</p>', page)
+        self.assertIn('Retire the &lt;old&gt; export', page)
+        self.assertIn('<article class="bcard" data-n="3" data-f-status="" data-f-lane="">', page, 'a card may have no fields at all')
+
+    def test_the_reader_can_group_by_any_field_and_filter_by_the_values_in_use(self):
+        page = self.page()
+        self.assertIn('<select class="bgroup"><option value="status" selected>Status</option><option value="lane">Lane</option></select>', page)
+        self.assertIn('<select class="bfilter" data-field="status"><option value="">All</option><option value="ready">ready</option>'
+                      '<option value="blocked">blocked</option><option value="parked">parked</option></select>', page)
+        order = page.split('data-fields="', 1)[1].split('"', 1)[0]
+        self.assertEqual(json.loads(html.unescape(order)), self.board['fields'], 'the script regroups in the same order')
+
+    def test_a_board_that_does_not_hold_together_is_refused_by_name(self):
+        cases = {
+            '`group_by` names one of the fields': lambda b: b.update(group_by='priority'),
+            '`fields` maps each field': lambda b: b.update(fields={'Status': ['ready']}),
+            '`cards` lists at least one card': lambda b: b.update(cards=[]),
+            'card 2: a card needs a `title`': lambda b: b['cards'][1].pop('title'),
+            'card 1: `fields` gives a text value for fields the board names': lambda b: b['cards'][0]['fields'].update(size='M'),
+            'card 1: `url` is an http or https address': lambda b: b['cards'][0].update(url='javascript:alert(1)'),
+        }
+        for name, spoil in cases.items():
+            with self.subTest(wrong=name):
+                report = copy.deepcopy(self.report)
+                spoil(report['sections'][-1]['blocks'][0])
+                found = render.gaps(report)
+                self.assertTrue(any(name in line and 'section work block 1' in line for line in found), found)
 
 
 class Served(unittest.TestCase):

@@ -108,6 +108,15 @@ Each block has a `type`:
 | `list` | `items`, each with a `lead` and a `text`, optionally a `mark`; `ordered` | Findings or actions, each led by its point in bold; numbered when `ordered` is true |
 | `table` | `columns`, `rows`, optionally `caption` | Values side by side |
 | `note` | `text`, optionally `title` and `kind` (`note` or `warning`) | What the reader must not miss |
+| `board` | `fields`, `group_by`, `cards` | Many items of one kind as cards in groups, which the reader regroups, filters and searches |
+
+A `board` is for many items of one kind, such as a repository's open issues.
+`fields` maps each field a reader can group and filter by to its values in
+order (`{"status": ["ready", "blocked"], "lane": [...]}`), and `group_by` is
+the field it opens grouped by. Each card has a `title`, and may have a `ref`
+such as `#412`, a `url` the ref links to, `fields` (its value for each field)
+and a line of `text`. A card with no value for the grouping field goes in a
+last group.
 
 Text fields take `` `code` ``, `**bold**`, `*emphasis*` and
 `[text](https://…)` links. A blank line starts a paragraph; a block of lines
