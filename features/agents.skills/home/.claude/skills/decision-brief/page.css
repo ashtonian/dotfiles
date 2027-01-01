@@ -1,33 +1,10 @@
-/* The decision report's page. render.py puts this file into the report: the report stays one file and fetches nothing. */
+/* The decision report's page. render.py puts this file into the report after reportkit's base.css, which has the
+   colours, the text and the parts every report shares: the report stays one file and fetches nothing. */
 :root {
-  --bg: #f7f7f5; --panel: #fff; --fg: #1c1d1f; --muted: #5d6066; --line: #dcdcd6; --soft: #efeeea;
-  --accent: #1f5fbf; --accent-soft: #e6eefb; --good: #1a7f4b; --good-soft: #e4f4ea; --warn: #a15c00; --warn-soft: #fbf0dc;
-  --bad: #b3261e; --code: #f0efe9; --shadow: 0 1px 2px rgba(0, 0, 0, .06);
   /* The header's height, measured by the script, and the bottom bar's. Everything sticky sits between them. */
   --top: 52px; --dock: 56px;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #15171a; --panel: #1d2024; --fg: #e7e8ea; --muted: #a1a5ad; --line: #32363d; --soft: #24282d;
-    --accent: #7fb0ff; --accent-soft: #1d2b44; --good: #6fd39b; --good-soft: #17301f; --warn: #f0b560; --warn-soft: #3a2c12;
-    --bad: #ff8a80; --code: #2a2e34; --shadow: none;
-  }
-}
-* { box-sizing: border-box; }
 html { scroll-padding-top: calc(var(--top) + 14px); }
-body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; overflow-wrap: anywhere; }
-a { color: var(--accent); }
-p { margin: 0 0 .5rem; } ul { margin: .15rem 0 .5rem; padding-left: 1.2rem; } li { margin: .12rem 0; }
-code { background: var(--code); padding: .08em .32em; border-radius: 4px; font: .86em/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
-pre { background: var(--code); border: 1px solid var(--line); border-radius: 8px; padding: .6rem .8rem; margin: .4rem 0; overflow-x: auto; overflow-wrap: normal; }
-pre code { background: none; padding: 0; }
-button, select, input, textarea { font: inherit; color: inherit; }
-button { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 5px 11px; cursor: pointer; }
-button:hover { border-color: var(--accent); }
-button:disabled { opacity: .5; cursor: default; }
-button.primary { background: var(--accent); border-color: var(--accent); color: var(--panel); font-weight: 600; }
-kbd { font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--soft); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
-.hidden { display: none !important; }
 
 /* ---- the header: where the reader is in the whole brief, and the controls for the whole page ---- */
 header.top { position: sticky; top: 0; z-index: 30; background: var(--panel); border-bottom: 1px solid var(--line); padding: 8px 16px; display: flex; gap: 8px 10px; align-items: center; flex-wrap: wrap; }
@@ -132,8 +109,6 @@ details.bg > summary { cursor: pointer; font-weight: 600; }
 .body h4 { margin: 0 0 2px; font-size: 11.5px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
 .body h5 { margin: 0 0 1px; font-size: 11px; letter-spacing: .03em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
 .two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 24px; }
-.example { margin: .4rem 0 .6rem; border-left: 3px solid var(--line); padding: 2px 0 2px 12px; }
-.example figcaption { font-size: 11px; letter-spacing: .03em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
 
 /* ---- the options: side by side where there is room, so their parts line up row by row ---- */
 .opts { margin: 4px 0 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
@@ -171,12 +146,6 @@ details.bg > summary { cursor: pointer; font-weight: 600; }
 
 .recommendation { background: var(--good-soft); border-radius: 8px; padding: 9px 13px 4px; margin: 0 0 12px; }
 .recommendation h4 { color: var(--good); }
-details.evidence { border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; margin: 0 0 12px; }
-details.evidence summary { cursor: pointer; color: var(--muted); }
-ul.evidence { list-style: none; padding: 0; }
-.status { font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; border: 1px solid; border-radius: 4px; padding: 0 .3rem; margin-right: .3rem; }
-.status.verified { color: var(--good); } .status.reported { color: var(--warn); } .status.inferred { color: var(--bad); }
-.source { color: var(--muted); font-size: 13px; }
 .yours { border-top: 1px dashed var(--line); margin-top: 4px; padding-top: 10px; }
 .chosen { font-weight: 600; margin: 0 0 8px; }
 .chosen.ok { color: var(--good); } .chosen.ch { color: var(--warn); }

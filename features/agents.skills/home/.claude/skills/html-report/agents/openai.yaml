@@ -1,0 +1,4 @@
+# Codex reads this beside SKILL.md. An agent reaches for this skill itself
+# whenever the user asks for a report to read, so implicit invocation stays on.
+policy:
+  allow_implicit_invocation: true

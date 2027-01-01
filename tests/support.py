@@ -1,18 +1,50 @@
 """What the test files share: where the checkout is, the fixture every test starts from,
 and the repositories, engine sources and stand-ins more than one of them builds on.
 """
+import importlib.util
 import os
 import shutil
 import subprocess
 import tempfile
 import time
 import unittest
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Final
 
 ROOT = Path(__file__).resolve().parents[1]
 FEATURES = ROOT / 'features'
 ZSH_DIR = FEATURES / 'shell.zsh/home/.config/zsh'
+SKILLS = FEATURES / 'agents.skills/home/.claude/skills'
+
+
+def skill_module(skill, name):
+    """A shared skill's script, loaded under a name of its own: every report's folder has a render.py."""
+    spec = importlib.util.spec_from_file_location(f'{skill.replace("-", "_")}_{name}', SKILLS / skill / f'{name}.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class Balance(HTMLParser):
+    """Collects a page's text and fails on a tag closed out of order."""
+
+    VOID: Final = frozenset(('meta', 'br', 'hr', 'img', 'input', 'link'))
+
+    def __init__(self):
+        super().__init__()
+        self.open, self.text, self.errors = [], [], []
+
+    def handle_starttag(self, tag, attrs):
+        if tag not in self.VOID:
+            self.open.append(tag)
+
+    def handle_endtag(self, tag):
+        if not self.open or self.open.pop() != tag:
+            self.errors.append(tag)
+
+    def handle_data(self, data):
+        self.text.append(data)
 
 
 def cached_eval_helper():

@@ -1051,6 +1051,7 @@ repositories, such as `review`, live in that context's overlay instead.
 | ----- | ------ | ------------ |
 | `domain-research` | `/domain-research <domain> [focus areas]` in Claude Code, `$domain-research` in Codex | Researches a technical domain across standards, papers and implementations and writes a cited Markdown reference: concepts, the dimensions they vary along, term-by-term mapping matrices, semantic distinctions and open questions |
 | `decision-brief` | The agent starts it when it has more than three decisions, or one complex one, to put to you; by name it is `/decision-brief` in Claude Code and `$decision-brief` in Codex | Writes the decisions as one self-contained HTML report you answer in: what each thing is, how it behaves today, the problem, the options with before and after, the trade-offs and a recommendation. Every decision is open until you answer it, an answer collapses it to one line, and each answer is saved as you give it. Its renderer refuses a decision that lacks that context |
+| `html-report` | The agent starts it when you ask for an HTML or web report, or for a report served over the LAN; by name it is `/html-report` in Claude Code and `$html-report` in Codex | Writes findings, where work stands or an explanation as one self-contained HTML page: the answer first, then sections of text, examples, today beside after, lists of findings, tables and notes, and what it rests on. Its renderer refuses a report that is only its headings |
 
 `domain-research` runs only when invoked by name. Claude Code keeps its
 description out of the model's context (`disable-model-invocation: true`), so
@@ -1060,8 +1061,9 @@ The document goes where the current repository keeps research or design
 documents; the skill asks where to save it when there is no such place and
 never commits or publishes it unasked.
 
-`decision-brief` is the one shared skill an agent starts by itself, so its
-description rides in the model's context. The agent writes the brief as JSON.
+`decision-brief` and `html-report` are the shared skills an agent starts by
+itself, so their descriptions ride in the model's context. For
+`decision-brief` the agent writes the brief as JSON.
 `render.py` turns it into the report, or lists what is missing and exits with
 status 2: a decision without its background, an example, two options and a
 reasoned recommendation does not render. The report is one file with no
@@ -1079,6 +1081,20 @@ and the server's routes are in the first lines of `serve.py`. The report is
 never published unasked; the answers are recorded where the project tracks its
 decisions. It serves the rule *Decision prompts carry their own context* in
 the shared rules, which covers decisions asked in the conversation.
+
+`html-report` is for what you read and do not answer. The agent writes the
+report as JSON; `render.py` turns it into one file with no outside assets, or
+lists what is missing and exits with status 2. `serve.py` serves it at a URL
+with a random token, on the LAN with `--bind`, takes a corrected report
+without a restart and runs until it is stopped. The report's format is in the
+skill's
+[`SKILL.md`](features/agents.skills/home/.claude/skills/html-report/SKILL.md).
+
+Both reports are built on `reportkit`, in `html-report`'s folder: the text a
+field may hold, the checks on a source, the parts both pages draw, the
+stylesheet both start from (`base.css`), and the server's link, page and
+reading of a changed file. `decision-brief` imports it from the skill
+installed beside it, so the two are one feature.
 
 If `/domain-research` is missing from Claude Code's `/` menu, check that
 `~/.claude/skills/domain-research/SKILL.md` exists and links into the dotfiles
