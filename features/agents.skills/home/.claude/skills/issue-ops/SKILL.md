@@ -59,6 +59,11 @@ changes the label's name everywhere at once: search the repository's
 documents, templates and workflows for the old names and change them in the
 same piece of work.
 
+Agents working a repository find their issues by label, so rename nothing
+under them. `apply --additive` creates and corrects only and lists the renames
+as held. Make the renames when the repository's documents change with them and
+the agents in its lanes have been told.
+
 ## A work item
 
 An issue is written for someone who has never worked in the repository.

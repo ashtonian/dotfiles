@@ -3,6 +3,7 @@
 
     labels.py plan  OWNER/REPO [--lane OLD=NEW]... [--skip NAME]...   what would change; changes nothing
     labels.py apply OWNER/REPO [--lane OLD=NEW]... [--skip NAME]...   make those changes
+    labels.py apply OWNER/REPO --additive                             only create and update; rename nothing
     labels.py audit OWNER/REPO                                        open issues that lack a label they need
 
 The standard is families of labels written `family:value` (priority, impact, size, difficulty, status, type) and
@@ -17,6 +18,10 @@ one lane label per lane, written `lane:<number>-<name>`. A plan lists, for one r
 
 --lane OLD=NEW renames one lane label, since only the repository knows its lanes' names. --skip NAME leaves one
 label out of the renames. Both may be given more than once.
+
+--additive holds every rename and merge back and lists them as held. Agents that are working a repository find
+their issues by label, so a rename under them breaks their queries: add first, and rename when the repository's
+documents change with the labels and its agents have been told.
 
 An audit lists each open issue that lacks a label a work item needs, or carries two of one family.
 
@@ -91,6 +96,13 @@ def plan(existing, standard, lanes=None, skip=()):
     unknown = sorted(name for name in kept if family_of(name, standard) and name not in want)
     unnamed = sorted(name for name in kept if is_lane(name) and not form.fullmatch(name))
     return {'rename': rename, 'merge': merge, 'create': create, 'update': update, 'unknown': unknown, 'lanes': unnamed}
+
+
+def hold_renames(planned):
+    """The plan with its renames and merges set aside. The labels they would make are not created in their place."""
+    held = dict(planned, rename=[], merge=[])
+    held['held'] = planned['rename'] + planned['merge']
+    return held
 
 
 def differs(label, look):
@@ -206,6 +218,8 @@ def show(planned, say):
         say(f'create   {name}')
     for name in planned['update']:
         say(f'update   {name}')
+    for old, new in planned.get('held', []):
+        say(f'held     {old} -> {new}   (a rename; not made with --additive)')
     for name in planned['unknown']:
         say(f'unknown  {name}   (not in the standard; left alone)')
     for name in planned['lanes']:
@@ -218,6 +232,7 @@ def main(argv):
     parser.add_argument('repo', help='OWNER/REPO')
     parser.add_argument('--lane', action='append', metavar='OLD=NEW', help='rename one lane label')
     parser.add_argument('--skip', action='append', default=[], metavar='NAME', help='leave one label out of the renames')
+    parser.add_argument('--additive', action='store_true', help='only create and update; hold every rename and merge')
     try:
         args = parser.parse_args(argv[1:])
     except SystemExit as stopped:
@@ -241,6 +256,8 @@ def main(argv):
             sys.stderr.write(refusal + '\n')
             return 64
         planned = plan(read_labels(args.repo), standard, lanes, args.skip)
+        if args.additive:
+            planned = hold_renames(planned)
         if args.command == 'plan':
             show(planned, say)
             say(f'{args.repo}: {changes(planned)} changes; {len(planned["unknown"])} unknown and '

@@ -124,6 +124,13 @@ class Plan(unittest.TestCase):
         self.assertEqual(planned['lanes'], ['lane:a'])
         self.assertEqual(planned['merge'], [], 'bug was left out')
 
+    def test_held_renames_are_not_made_and_their_labels_are_not_created_instead(self):
+        planned = labels.hold_renames(labels.plan([label('P1'), label('bug'), label('type:bug')], self.standard))
+        self.assertEqual((planned['rename'], planned['merge']), ([], []))
+        self.assertEqual(planned['held'], [('P1', 'priority:P1'), ('bug', 'type:bug')])
+        self.assertNotIn('priority:P1', planned['create'], 'the rename will make it: a second label is not made now')
+        self.assertIn('priority:P2', planned['create'])
+
     def test_a_lane_rename_is_refused_unless_it_names_a_lane(self):
         self.assertEqual(labels.lane_renames(['lane:1=lane:1-foundation'], self.standard), ({'lane:1': 'lane:1-foundation'}, None))
         for bad, reason in (('lane:1=lane:one', 'is not a lane label'), ('lane:1', 'OLD=NEW'), ('bug=lane:1-bugs', 'a lane label on the left')):
@@ -213,6 +220,17 @@ class Commands(unittest.TestCase):
         deleted = calls.index(['label', 'delete', 'bug', '-R', 'example-org/orders', '--yes'])
         self.assertGreater(deleted, calls.index(added[-1]), 'the old label goes only after its issues have the new one')
         self.assertIn('merged   bug -> type:bug (2 issues and pull requests)', run.stdout)
+
+    def test_an_additive_apply_creates_and_updates_and_renames_nothing(self):
+        run = self.run_script('labels.py', 'apply', 'example-org/orders', '--additive')
+        self.assertEqual(run.returncode, 0, run.stderr)
+        calls = self.calls()
+        self.assertFalse([call for call in calls if '--name' in call or call[:2] == ['label', 'delete'] or call[0] == 'api'],
+                         'nothing is renamed, moved or deleted')
+        self.assertIn(['label', 'create', 'size:M', '-R', 'example-org/orders', '--color', '80ccff', '--description',
+                       'One package or component, with its tests'], calls)
+        self.assertNotIn('priority:P1', [call[2] for call in calls if call[:2] == ['label', 'create']])
+        self.assertIn('held     P1 -> priority:P1', self.run_script('labels.py', 'plan', 'example-org/orders', '--additive').stdout)
 
     def test_a_lane_name_that_is_not_one_is_refused_before_anything_is_read(self):
         run = self.run_script('labels.py', 'apply', 'example-org/orders', '--lane', 'lane:1=lane:one')
