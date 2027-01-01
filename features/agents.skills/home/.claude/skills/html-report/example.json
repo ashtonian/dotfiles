@@ -1,0 +1,57 @@
+{
+  "title": "Orders service: why the History tab slowed down",
+  "project": "example-org/orders",
+  "date": "2026-01-15",
+  "summary": "The History tab takes about four seconds to open for long-standing customers because it loads every audit row an order has ever had, and nothing deletes those rows. The fix is one query change and is ready for review. Nothing is broken for new customers, and no data was lost.\n\nWhat was read and run is listed at the end, with what was not checked.",
+  "sections": [
+    {
+      "id": "what-happens",
+      "title": "What happens today",
+      "intro": "One order, opened by a support agent.",
+      "blocks": [
+        {"type": "text", "text": "Every change to an order writes one row to the `order_audit` table. The History tab asks for all of an order's rows at once and sorts them in the browser. An order that was changed often, or that is years old, has thousands of rows."},
+        {"type": "example", "label": "Opening order 88121, which has 3,904 audit rows", "code": "GET /orders/88121/history      200   4.1 s   1.8 MB\n-- the same request for an order with 12 rows takes 40 ms"}
+      ]
+    },
+    {
+      "id": "the-fix",
+      "title": "The fix",
+      "blocks": [
+        {"type": "compare", "label": "The query behind the History tab",
+         "before": {"code": "SELECT * FROM order_audit\nWHERE order_id = $1"},
+         "after": {"code": "SELECT * FROM order_audit\nWHERE order_id = $1\nORDER BY changed_at DESC\nLIMIT 50 OFFSET $2"}},
+        {"type": "text", "text": "The tab shows the 50 most recent changes and loads older ones as the agent scrolls. The index on `(order_id, changed_at)` that the new query needs already exists."},
+        {"type": "note", "kind": "warning", "title": "This does not bound the table", "text": "The table still grows without limit. How long a row is kept is a product and legal choice, and is put to you separately as a decision."}
+      ]
+    },
+    {
+      "id": "findings",
+      "title": "Findings, most important first",
+      "blocks": [
+        {"type": "list", "ordered": true, "items": [
+          {"lead": "The History tab loads every row an order has.", "mark": "fixed in review", "text": "One request returned 3,904 rows and 1.8 MB. The change above limits it to 50 and is in pull request 418."},
+          {"lead": "Nothing deletes from `order_audit`.", "mark": "needs a decision", "text": "A search of the repository finds no DELETE on the table. The table holds about 41 million rows. The retention period is yours to set."},
+          {"lead": "The nightly backup copies the whole table.", "text": "It takes 38 minutes of a 60 minute window, by last night's backup report. It shrinks only when rows are deleted."}
+        ]}
+      ]
+    },
+    {
+      "id": "timings",
+      "title": "Timings before and after",
+      "blocks": [
+        {"type": "table", "caption": "Opening the History tab, median of 20 requests on staging",
+         "columns": ["Order", "Audit rows", "Before", "After"],
+         "rows": [["88121", "3,904", "4.1 s", "55 ms"], ["90233", "640", "0.7 s", "48 ms"], ["91004", "12", "40 ms", "41 ms"]]}
+      ]
+    }
+  ],
+  "evidence": [
+    {"claim": "Nothing deletes from `order_audit`", "source": "a search of the repository for DELETE on that table", "status": "verified"},
+    {"claim": "The timings in the table", "source": "20 requests for each order against staging, on the day above", "status": "verified"},
+    {"claim": "The table holds about 41 million rows", "source": "last night's backup report", "status": "reported"}
+  ],
+  "not_checked": [
+    "Production timings: only staging was measured",
+    "Whether any export reads the History endpoint and expects every row"
+  ]
+}

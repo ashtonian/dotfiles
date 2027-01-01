@@ -1,7 +1,6 @@
 """The decision brief renders a complete brief, refuses one a reader could not decide from, and keeps the answers."""
 import contextlib
 import copy
-import importlib.util
 import io
 import json
 import os
@@ -11,42 +10,13 @@ import tempfile
 import unittest
 import urllib.error
 import urllib.request
-from html.parser import HTMLParser
 from pathlib import Path
 
-SKILL = Path(__file__).resolve().parents[1] / 'features/agents.skills/home/.claude/skills/decision-brief'
+from tests.support import SKILLS, Balance, skill_module
 
-
-def load(name):
-    spec = importlib.util.spec_from_file_location(f'decision_brief_{name}', SKILL / f'{name}.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-render = load('render')
-serve = load('serve')
-
-VOID = {'meta', 'br', 'hr', 'img', 'input', 'link'}
-
-
-class Balance(HTMLParser):
-    """Collects text and fails on a tag closed out of order."""
-
-    def __init__(self):
-        super().__init__()
-        self.open, self.text, self.errors = [], [], []
-
-    def handle_starttag(self, tag, attrs):
-        if tag not in VOID:
-            self.open.append(tag)
-
-    def handle_endtag(self, tag):
-        if not self.open or self.open.pop() != tag:
-            self.errors.append(tag)
-
-    def handle_data(self, data):
-        self.text.append(data)
+SKILL = SKILLS / 'decision-brief'
+render = skill_module('decision-brief', 'render')
+serve = skill_module('decision-brief', 'serve')
 
 
 class Brief(unittest.TestCase):

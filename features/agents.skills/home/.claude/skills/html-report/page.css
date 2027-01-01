@@ -1,0 +1,75 @@
+/* The report's page. render.py puts this file into the report after reportkit's base.css, which has the colours, the
+   text and the parts every report shares: the report stays one file and fetches nothing. */
+:root {
+  /* The header's height, measured by the script. Everything sticky sits under it. */
+  --top: 46px;
+}
+html { scroll-padding-top: calc(var(--top) + 14px); }
+
+/* ---- the header: which report this is, and the way to the list of sections on a narrow screen ---- */
+header.top { position: sticky; top: 0; z-index: 30; background: var(--panel); border-bottom: 1px solid var(--line); padding: 8px 16px; display: flex; gap: 8px 10px; align-items: center; flex-wrap: wrap; }
+header.top .name { font-size: 15px; font-weight: 700; min-width: 0; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#navbtn { display: none; }
+#stale { display: none; flex-basis: 100%; background: var(--warn-soft); color: var(--warn); border-radius: 7px; padding: 5px 10px; font-size: 13px; align-items: center; gap: 10px; }
+#stale.on { display: flex; }
+
+/* ---- the list of sections: beside the text, marking the one the reader is in ---- */
+.layout { display: grid; grid-template-columns: 264px minmax(0, 1fr); }
+body.nonav .layout { grid-template-columns: minmax(0, 1fr); }
+body.nonav nav.side, body.nonav #navbtn { display: none !important; }
+nav.side { position: sticky; top: var(--top); align-self: start; height: calc(100vh - var(--top)); height: calc(100dvh - var(--top)); overflow: auto; overscroll-behavior: contain; padding: 14px 8px 24px 12px; border-right: 1px solid var(--line); background: var(--bg); }
+nav.side ol { list-style: none; margin: 0; padding: 0; }
+nav.side li { margin: 0; }
+nav.side a { display: block; padding: 6px 8px; border-radius: 6px; border-left: 3px solid transparent; color: var(--muted); text-decoration: none; font-size: 13px; line-height: 1.3; }
+nav.side a:hover { background: var(--soft); color: var(--fg); }
+nav.side a.cur { background: var(--accent-soft); border-left-color: var(--accent); color: var(--fg); font-weight: 600; }
+.scrim { display: none; }
+main { padding: 22px 28px 80px; max-width: 980px; min-width: 0; }
+body.nonav main { margin: 0 auto; }
+
+/* ---- the answer first, then the sections ---- */
+.intro { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 20px 10px; margin-bottom: 8px; box-shadow: var(--shadow); }
+.intro h1 { margin: 0 0 4px; font-size: 22px; line-height: 1.25; }
+.intro .meta { color: var(--muted); font-size: 13px; }
+section.sec { margin: 0 0 14px; }
+section.sec > h2 { font-size: 20px; line-height: 1.3; margin: 30px 0 8px; padding-top: 8px; border-top: 2px solid var(--fg); }
+section.sec > h3, .compare > h4 { margin: 14px 0 2px; font-size: 11.5px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+section.sec > .secintro { color: var(--muted); margin: 0 0 10px; }
+
+/* ---- the blocks ---- */
+.compare { margin: .4rem 0 .8rem; }
+.sides { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 20px; }
+.sides .example { margin: .2rem 0 0; min-width: 0; }
+.sides .example + .example { border-left-color: var(--good); }
+ol.items, ul.items { margin: .3rem 0 .8rem; padding-left: 1.5rem; }
+.items > li { margin: 0 0 .55rem; }
+.lead { margin: 0 0 .1rem; }
+.mark { font-size: 11px; font-weight: 600; border-radius: 20px; padding: 1px 8px; margin-left: 4px; white-space: nowrap; background: var(--soft); color: var(--muted); }
+figure.table { margin: .5rem 0 .9rem; }
+figure.table figcaption { font-size: 11.5px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); font-weight: 600; margin-bottom: 3px; }
+.scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+table { border-collapse: collapse; width: 100%; font-size: 14px; overflow-wrap: normal; }
+th, td { text-align: left; vertical-align: top; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+th { background: var(--soft); font-size: 12px; white-space: nowrap; }
+tbody tr:last-child td { border-bottom: 0; }
+.note { background: var(--accent-soft); border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0; padding: 8px 14px 3px; margin: .5rem 0 .8rem; }
+.note.warning { background: var(--warn-soft); border-left-color: var(--warn); }
+
+/* ---- narrower screens: the list becomes a drawer, then the two sides of a comparison stack ---- */
+@media (max-width: 980px) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  #navbtn { display: inline-block; }
+  nav.side { position: fixed; top: var(--top); bottom: 0; left: 0; height: auto; align-self: auto; width: min(320px, 88vw); z-index: 28; background: var(--panel); transform: translateX(-104%); transition: transform .14s ease-out; box-shadow: 4px 0 14px rgba(0, 0, 0, .18); }
+  body.navopen nav.side { transform: none; }
+  body.navopen .scrim { display: block; position: fixed; inset: var(--top) 0 0 0; z-index: 27; background: rgba(0, 0, 0, .28); }
+  main { padding: 16px 12px 70px; }
+}
+@media (max-width: 760px) { .sides { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 640px) { header.top { padding: 7px 10px; } #navbtn .lbl { display: none; } }
+@media (prefers-reduced-motion: reduce) { nav.side { transition: none; } }
+@media print {
+  header.top, nav.side, .scrim { display: none !important; }
+  .layout { display: block; } main { max-width: none; padding: 0; }
+  .intro { box-shadow: none; } .example, .note, figure.table, .items > li { break-inside: avoid; }
+  .scroll { overflow: visible; } a { color: inherit; }
+}

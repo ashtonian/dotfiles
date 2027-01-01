@@ -17,7 +17,8 @@ reader clicks it or confirms it. serve.py keeps the answers as they are given;
 a copy opened from disk has nowhere to send, so it keeps them in the browser
 and offers them as text.
 
-The page's stylesheet and script are page.css and page.js beside this file.
+The page's stylesheet and script are page.css and page.js beside this file. What every report shares (the text a
+field may hold, the checks on it, the first stylesheet) is reportkit, in the html-report skill.
 """
 import hashlib
 import html
@@ -28,15 +29,19 @@ import sys
 
 # The files beside this one, wherever a link to it was run from.
 HERE = os.path.dirname(os.path.realpath(__file__))
+# reportkit is kept once, in the html-report skill installed beside this one.
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'html-report'))
+import reportkit
+from reportkit import checks
+from reportkit.checks import example_gaps, list_gaps, short
+from reportkit.parts import evidence_html, example_html
+from reportkit.text import bare, bullets, inline, plain, prose, text_of
 
 # The least a field can hold and still explain something. Below these a
 # decision is a label, which is the failure this renderer exists to refuse.
 MIN_CHARS = {'intro': 80, 'what_it_is': 150, 'today': 100, 'problem': 100, 'why_yours': 40, 'if_nothing': 40,
              'option.what': 80, 'option.after': 60, 'recommendation.why': 100}
 BLOCKING = ('high', 'medium', 'low')
-EVIDENCE = ('verified', 'reported', 'inferred')
-# An id is a link target and a key in the answers, so it holds nothing a URL would need escaped.
-ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 TAG = re.compile(r'[a-z0-9][a-z0-9-]*')
 # Ids the page gives its own parts. A decision with one of them would be found in its place.
 PAGE_IDS = frozenset(('nav', 'navbtn', 'scrim', 'pbar', 'ptext', 'filter', 'q', 'expandall', 'collapseall', 'keysbtn',
@@ -51,30 +56,6 @@ ONE_SECTION = {'id': 'all', 'title': 'The decisions'}
 NAV_FROM = 4
 FILTER_FROM = 8
 INDEX_OPEN_UP_TO = 12
-
-
-def text_of(value):
-    return value.strip() if isinstance(value, str) else ''
-
-
-def short(where, name, value, floor, out):
-    size = len(text_of(value))
-    if size < floor:
-        out.append(f'{where}: `{name}` has {size} characters; it needs at least {floor} to explain itself')
-
-
-def list_gaps(where, name, value, out):
-    """A field that is shown as a list is a list of text, when it is given at all."""
-    if value is not None and not (isinstance(value, list) and all(isinstance(item, str) for item in value)):
-        out.append(f'{where}: `{name}` is a list of text')
-
-
-def example_gaps(where, example, out):
-    if not isinstance(example, dict) or not text_of(example.get('label')):
-        out.append(f'{where}: `example` needs a `label` and a `text` or `code`')
-        return
-    if not text_of(example.get('text')) and not text_of(example.get('code')):
-        out.append(f'{where}: `example` needs a `text` or `code` that shows the case')
 
 
 def option_gaps(where, option, out):
@@ -96,13 +77,8 @@ def option_gaps(where, option, out):
 
 
 def id_gaps(where, name, value, out):
-    found = text_of(value)
-    if not found:
-        out.append(f'{where}: `{name}` is required')
-    elif not ID.fullmatch(found):
-        out.append(f'{where}: `{name}` is letters, digits, ".", "_" and "-", starting with a letter or digit')
-    elif found in PAGE_IDS or found.startswith(PAGE_PREFIXES):
-        out.append(f'{where}: `{name}` {found!r} is a name the page uses for one of its own parts; choose another')
+    """An id is a decision's link and its key in the answers."""
+    checks.id_gaps(where, name, value, PAGE_IDS, PAGE_PREFIXES, out)
 
 
 def decision_gaps(decision, sections, out):
@@ -150,15 +126,7 @@ def decision_gaps(decision, sections, out):
     after = decision.get('after_answer')
     if not isinstance(after, list) or not [a for a in after if text_of(a)]:
         out.append(f'{where}: `after_answer` lists what happens once it is answered')
-    evidence = decision.get('evidence', [])
-    if not isinstance(evidence, list):
-        out.append(f'{where}: `evidence` is a list of entries, each with `claim`, `source` and `status`')
-        evidence = []
-    for item in evidence:
-        if not isinstance(item, dict) or not text_of(item.get('claim')) or not text_of(item.get('source')):
-            out.append(f'{where}: an `evidence` entry needs `claim` and `source`')
-        elif item.get('status') not in EVIDENCE:
-            out.append(f'{where}: evidence `status` is one of {", ".join(EVIDENCE)}')
+    checks.evidence_gaps(where, decision.get('evidence', []), out)
 
 
 def section_gaps(brief, out):
@@ -206,65 +174,6 @@ def gaps(brief):
     return out
 
 
-def inline(value):
-    """Escape, then allow `code`, **bold**, *emphasis* and [text](https://…) links, which open beside the report."""
-    codes = []
-
-    def held(match):
-        codes.append(match.group(1))
-        return f'\x00{len(codes) - 1}\x00'
-
-    # Code is set aside first and put back last: an asterisk in it is an asterisk, and bold may run across it.
-    text = re.sub(r'`([^`]+)`', held, html.escape(text_of(value).replace('\x00', ''), quote=True))
-    text = re.sub(r'\*\*([^*]+)\*\*', r'<strong>\1</strong>', text)
-    text = re.sub(r'(?<![\w*])\*([^\s*](?:[^*]*[^\s*])?)\*(?![\w*])', r'<em>\1</em>', text)
-    text = re.sub(r'\[([^\]]+)\]\((https?://[^\s)]+)\)',
-                  r'<a href="\2" target="_blank" rel="noopener noreferrer">\1</a>', text)
-    return re.sub(r'\x00(\d+)\x00', lambda match: f'<code>{codes[int(match.group(1))]}</code>', text)
-
-
-def bare(value):
-    """The text without its markup: for the bottom bar, the review and the answers."""
-    text = re.sub(r'\[([^\]]+)\]\([^)]*\)', r'\1', text_of(value)).replace('`', '').replace('**', '')
-    return re.sub(r'(?<![\w*])\*([^\s*](?:[^*]*[^\s*])?)\*(?![\w*])', r'\1', text)
-
-
-def plain(value):
-    """The text without its markup, escaped: for the list beside the text."""
-    return html.escape(bare(value), quote=True)
-
-
-def prose(value):
-    """Blank lines separate paragraphs; a block of "- " lines is a list."""
-    blocks = []
-    for block in re.split(r'\n\s*\n', text_of(value)):
-        lines = [line for line in block.split('\n') if line.strip()]
-        if not lines:
-            continue
-        if all(line.lstrip().startswith('- ') for line in lines):
-            items = ''.join(f'<li>{inline(line.lstrip()[2:])}</li>' for line in lines)
-            blocks.append(f'<ul>{items}</ul>')
-        else:
-            blocks.append(f'<p>{inline(" ".join(line.strip() for line in lines))}</p>')
-    return ''.join(blocks)
-
-
-def bullets(items):
-    kept = [i for i in items or [] if text_of(i)]
-    if not kept:
-        return ''
-    return '<ul>' + ''.join(f'<li>{inline(i)}</li>' for i in kept) + '</ul>'
-
-
-def example_html(example):
-    parts = [f'<figcaption>{inline(example["label"])}</figcaption>']
-    if text_of(example.get('text')):
-        parts.append(prose(example['text']))
-    if text_of(example.get('code')):
-        parts.append(f'<pre><code>{html.escape(example["code"].strip(chr(10)))}</code></pre>')
-    return '<figure class="example">' + ''.join(parts) + '</figure>'
-
-
 def field(label, value):
     if not text_of(value):
         return ''
@@ -293,19 +202,6 @@ def option_html(option, recommended, index):
 <div class="part"><h5>Drawbacks</h5>{bullets(option['drawbacks'])}</div>
 <dl class="part facts">{facts}</dl>
 </section>'''
-
-
-def evidence_html(decision):
-    rows = decision.get('evidence') or []
-    unchecked = [u for u in decision.get('not_checked') or [] if text_of(u)]
-    if not rows and not unchecked:
-        return ''
-    items = ''.join(f'<li><span class="status {r["status"]}">{r["status"]}</span> {inline(r["claim"])} '
-                    f'<span class="source">{inline(r["source"])}</span></li>' for r in rows)
-    out = f'<h4>What this rests on</h4><ul class="evidence">{items}</ul>' if rows else ''
-    if unchecked:
-        out += '<h4>Not checked</h4>' + bullets(unchecked)
-    return f'<details class="evidence"><summary>Evidence and limits</summary>{out}</details>'
 
 
 def decision_html(decision, index, section, first):
@@ -343,7 +239,7 @@ def decision_html(decision, index, section, first):
 {'<h5>It assumes</h5>' + extras if extras else ''}
 {'<h5>It would change if</h5>' + changes if changes else ''}</section>
 <div class="field"><h4>After you answer</h4>{bullets(decision['after_answer'])}</div>
-{evidence_html(decision)}
+{evidence_html(decision.get('evidence'), decision.get('not_checked'))}
 <div class="yours"><h4>Your answer</h4><p class="chosen" aria-live="polite"></p>
 <label for="note{index}">A note for this decision (optional)</label>
 <textarea id="note{index}" data-note="{index}" rows="2" maxlength="2000"></textarea>
@@ -427,7 +323,7 @@ def page_part(name):
 def build(brief):
     """Names this rendering: a page that is open asks the server for it to learn that the brief was corrected."""
     digest = hashlib.sha256()
-    for part in (json.dumps(brief, sort_keys=True), page_part('page.css'), page_part('page.js')):
+    for part in (json.dumps(brief, sort_keys=True), reportkit.stylesheet(), page_part('page.css'), page_part('page.js')):
         digest.update(part.encode())
     return digest.hexdigest()[:12]
 
@@ -465,7 +361,7 @@ def render(brief):
     decisions = [d for _, mine in layout for d in mine]
     count = len(decisions)
     flat = 'sections' not in brief
-    style, script = page_part('page.css'), page_part('page.js')
+    style, script = reportkit.stylesheet() + page_part('page.css'), page_part('page.js')
     sections, start = [], 0
     for section, mine in layout:
         sections.append(section_html(section, mine, start, flat))
@@ -533,9 +429,7 @@ def main(argv):
         brief = json.load(handle)
     missing = gaps(brief)
     if missing:
-        sys.stderr.write(f'{source}: {len(missing)} gap(s); the brief cannot be decided from as written\n')
-        for line in missing:
-            sys.stderr.write(f'  - {line}\n')
+        checks.write_gaps(source, missing, 'the brief cannot be decided from as written')
         return 2
     if check_only:
         return 0

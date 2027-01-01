@@ -35,47 +35,42 @@ ends, so a server that was killed never refuses the next one.
 The token is a capability: only someone given the printed URL can read the
 brief or answer it. The default address is loopback; pass --bind with a LAN
 address for a reader on another device.
+
+The link, the page, the build and the reading of a changed brief are
+reportkit's, in the html-report skill, which every report's server shares.
+What is here is the answers.
 """
 import argparse
 import contextlib
-import datetime
 import fcntl
-import http.server
 import json
 import os
 import re
 import secrets
-import signal
 import sys
 import threading
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-import render  # the module beside this file
+# reportkit is kept once, in the html-report skill installed beside this one.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'html-report'))
+import reportkit
+from reportkit import checks, server
+
+render = reportkit.beside(__file__, 'render')
 
 MAX_NOTE = 2000          # matches the note field's maxlength in the page
 ENTRY_BYTES = 8192       # the most one decision's answer takes on the wire: a note of MAX_NOTE in UTF-8, and its fields
-REQUEST_SECONDS = 30     # a client that stalls does not hold a thread for ever
-RELOAD_SECONDS = 1.0     # how often, at most, the brief's file is looked at for a change
 HELD = 3                 # exit status when another server keeps the same answers
 # When an answer was given, as the page writes it. Two of these compare as text in the order of the times they name.
 GIVEN_AT = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z')
 
 
-def now():
-    return datetime.datetime.now().astimezone().isoformat(timespec='seconds')
-
-
-class Brief:
+class Brief(server.Source):
     """The brief being served, its rendering, and the answers given to it."""
 
     def __init__(self, path, answers_path, clock=time.monotonic):
-        self.path, self.answers_path, self.clock = path, answers_path, clock
-        self.lock = threading.Lock()
-        self.changed = None
-        self.checked = self.clock()
-        with open(path, encoding='utf-8') as handle:
-            self.adopt(json.load(handle), os.stat(path).st_mtime_ns)
+        super().__init__(path, render, 'brief', clock)
+        self.answers_path = answers_path
         self.state, self.sent = {}, None
         if os.path.exists(answers_path):
             with open(answers_path, encoding='utf-8') as handle:
@@ -85,41 +80,17 @@ class Brief:
             self.sent = record.get('sent')
 
     def adopt(self, brief, changed):
-        # Rendered first: a brief that cannot be rendered leaves everything as it was.
-        page, build = render.render(brief).encode(), render.build(brief)
-        self.brief, self.changed, self.page, self.build = brief, changed, page, build
+        super().adopt(brief, changed)
+        self.brief = brief
         self.decisions = {d['id']: d for d in brief['decisions']}
 
     def refresh(self):
         """Take the brief's file again if it changed and still passes the checks. Called with the lock held."""
-        clock = self.clock()
-        if clock - self.checked < RELOAD_SECONDS:
-            return
-        self.checked = clock
-        try:
-            changed = os.stat(self.path).st_mtime_ns
-            if changed == self.changed:
-                return
-            with open(self.path, encoding='utf-8') as handle:
-                brief = json.load(handle)
-        except (OSError, ValueError) as problem:
-            sys.stderr.write(f'{self.path} changed and cannot be read ({problem}); still serving the last good brief\n')
-            return
-        missing = render.gaps(brief)
-        if missing:
-            self.changed = changed
-            sys.stderr.write(f'{self.path} changed and has {len(missing)} gap(s); still serving the last good brief\n')
-            for line in missing[:20]:
-                sys.stderr.write(f'  - {line}\n')
-            return
-        try:
-            self.adopt(brief, changed)
-        except Exception as problem:  # noqa: BLE001  whatever the checks let through, the reader keeps a page
-            self.changed = changed
-            sys.stderr.write(f'{self.path} changed and cannot be rendered ({problem!r}); still serving the last good brief\n')
-            return
+        if not super().refresh():
+            return False
+        # An answer to a decision the corrected brief no longer has goes with the decision.
         self.state = {k: v for k, v in self.state.items() if k in self.decisions}
-        sys.stderr.write(f'{self.path} changed: serving it as build {self.build}\n')
+        return True
 
     def max_body(self):
         return ENTRY_BYTES * (len(self.decisions) + 1)
@@ -171,7 +142,7 @@ class Brief:
         # A note on a decision the reader did not answer is often the question that stops them answering it.
         notes = [{'id': k, 'title': self.decisions[k]['title'], 'note': self.state[k]['note'].strip()}
                  for k in unanswered if k in self.state and self.state[k]['note'].strip()]
-        return {'brief': self.brief['title'], 'date': self.brief['date'], 'saved': now(), 'sent': self.sent,
+        return {'brief': self.brief['title'], 'date': self.brief['date'], 'saved': server.now(), 'sent': self.sent,
                 'from': sender, 'answers': answers, 'unanswered': unanswered, 'open_notes': notes,
                 'state': self.state}
 
@@ -221,70 +192,17 @@ def release(handle, path):
 
 
 def handler_for(served, token, sent):
-    home = f'/{token}/'
-    routes = {f'{home}api/answers', f'{home}api/build', f'{home}api/send'}
+    class Answers(server.Handler):
+        """The report's own routes: the answers so far, answers from one tab, and the reader being done."""
 
-    class Handler(http.server.BaseHTTPRequestHandler):
-        timeout = REQUEST_SECONDS
-        server_version = 'decision-brief'
+        gets = server.Handler.gets | {'api/answers'}
 
-        def send(self, status, body, kind):
-            self.send_response(status)
-            self.send_header('Content-Type', kind)
-            self.send_header('Content-Length', str(len(body)))
-            self.send_header('Cache-Control', 'no-store')
-            self.send_header('X-Content-Type-Options', 'nosniff')
-            self.send_header('Referrer-Policy', 'no-referrer')
-            self.end_headers()
-            self.wfile.write(body)
-
-        def reply(self, status, value):
-            self.send(status, json.dumps(value).encode(), 'application/json')
-
-        def missing(self):
-            self.send(404, b'not found\n', 'text/plain; charset=utf-8')
-
-        def do_GET(self):
-            path = self.path.split('?', 1)[0]
-            if path == home[:-1]:
-                self.send_response(301)
-                self.send_header('Location', home)
-                self.send_header('Content-Length', '0')
-                self.end_headers()
-                return
-            if path != home and path not in routes:
-                self.missing()
-                return
-            with served.lock:
-                served.refresh()
-                if path == home:
-                    self.send(200, served.page, 'text/html; charset=utf-8')
-                elif path == f'{home}api/build':
-                    self.send(200, served.build.encode(), 'text/plain; charset=utf-8')
-                elif path == f'{home}api/answers':
-                    self.reply(200, served.state)
-                else:
-                    self.missing()
-
-        def body(self, limit):
-            """Whether the request has a JSON body, and the body. When it has none, the refusal has been sent."""
-            try:
-                length = int(self.headers.get('Content-Length', ''))
-            except ValueError:
-                self.reply(411, {'error': 'Content-Length is required'})
-                return False, None
-            if not 0 < length <= limit:
-                self.reply(413, {'error': f'the body is 1 to {limit} bytes'})
-                return False, None
-            try:
-                return True, json.loads(self.rfile.read(length))
-            except ValueError:
-                self.reply(400, {'error': 'the body is not JSON'})
-                return False, None
+        def get(self, route):
+            self.reply(200, served.state)
 
         def do_POST(self):
-            path = self.path.split('?', 1)[0]
-            if path not in (f'{home}api/answers', f'{home}api/send'):
+            route = self.route()
+            if route not in ('api/answers', 'api/send'):
                 self.missing()
                 return
             read, payload = self.body(served.max_body())
@@ -292,7 +210,7 @@ def handler_for(served, token, sent):
                 return
             with served.lock:
                 served.refresh()
-                if path == f'{home}api/answers':
+                if route == 'api/answers':
                     state, refusal = served.merge(payload, self.client_address[0])
                     if refusal:
                         self.reply(400, {'error': refusal})
@@ -303,38 +221,26 @@ def handler_for(served, token, sent):
                 if not answers:
                     self.reply(400, {'error': 'no decision is answered'})
                     return
-                served.sent = now()
+                served.sent = server.now()
                 served.write(self.client_address[0])
                 self.reply(200, {'ok': True, 'answered': len(answers), 'unanswered': len(served.decisions) - len(answers)})
             sent.set()
 
-        def log_message(self, pattern, *args):
-            # A page that is open asks for the build and saves answers for as long as it is open: only what was
-            # refused is worth a line. The token is the only secret here: keep it out of the log.
-            if len(args) > 1 and str(args[1]).startswith(('2', '3')):
-                return
-            line = (pattern % args).replace(token, '<token>')
-            sys.stderr.write(f'{self.client_address[0]} {line}\n')
-
-    return Handler
+    return server.handler_for(served, token, 'decision-brief', base=Answers)
 
 
 def main(argv):
     parser = argparse.ArgumentParser(description='Serve a decision brief and keep the answers given to it.')
     parser.add_argument('brief', help='the brief, as JSON')
-    parser.add_argument('--bind', default='127.0.0.1', help='address to listen on (default: loopback)')
-    parser.add_argument('--port', type=int, default=0, help='port to listen on (default: any free port)')
+    server.add_options(parser)
     parser.add_argument('--answers', help='where the answers are kept (default: <brief>.answers.json)')
-    parser.add_argument('--token', help='the URL token (default: a random one)')
     parser.add_argument('--once', action='store_true', help='exit once the reader sends their answers')
     args = parser.parse_args(argv[1:])
 
     with open(args.brief, encoding='utf-8') as handle:
         missing = render.gaps(json.load(handle))
     if missing:
-        sys.stderr.write(f'{args.brief}: {len(missing)} gap(s); the brief cannot be decided from as written\n')
-        for line in missing:
-            sys.stderr.write(f'  - {line}\n')
+        checks.write_gaps(args.brief, missing, 'the brief cannot be decided from as written')
         return 2
     stem = args.brief.removesuffix('.json')
     answers_path = args.answers or f'{stem}.answers.json'
@@ -355,25 +261,18 @@ def run(args, answers_path):
     token = args.token or secrets.token_urlsafe(6)
     served = Brief(args.brief, answers_path)
     sent = threading.Event()
-    stop = threading.Event()
-    server = http.server.ThreadingHTTPServer((args.bind, args.port), handler_for(served, token, sent))
-    server.daemon_threads = True
-    for name in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(name, lambda *_: stop.set())
-    host, port = server.server_address[:2]
-    print(f'serving "{served.brief["title"]}" at http://{host}:{port}/{token}/', flush=True)
+    listener = server.listen(args.bind, args.port, handler_for(served, token, sent))
+    stop = server.stop_on_signals()
+    print(f'serving "{served.brief["title"]}" at {server.link(listener, token)}', flush=True)
     print(f'answers are kept in {answers_path}', flush=True)
-    serving = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.2}, daemon=True)
-    serving.start()
+    serving = server.start(listener)
     while not stop.is_set():
         if sent.wait(timeout=0.5):
             if args.once:
                 break
             sent.clear()
             print(f'answers sent: {answers_path}', flush=True)
-    server.shutdown()
-    serving.join(timeout=5)
-    server.server_close()
+    server.close(listener, serving)
     if sent.is_set():
         with open(answers_path, encoding='utf-8') as handle:
             record = json.load(handle)

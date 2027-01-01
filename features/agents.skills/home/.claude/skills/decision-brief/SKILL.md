@@ -21,7 +21,8 @@ lacks its context, so a brief cannot be a list of one-liners.
 
 For fewer and simpler decisions, ask in the conversation, each in full, as the
 decision-prompt rule in the shared agent rules says. Either way no decision is
-ever put to the user as a line or a label.
+ever put to the user as a line or a label. Findings, a status or an
+explanation with nothing to decide go in an `html-report`.
 
 ## Steps
 
