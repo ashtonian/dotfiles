@@ -1,5 +1,5 @@
 id = "agents.skills"
-description = "Skills Claude Code and Codex both load, naming nothing private: domain-research, decision-brief, html-report"
+description = "Skills Claude Code and Codex both load, naming nothing private: domain-research, decision-brief, html-report, issue-ops"
 category = "agents"
 
 [provides]
@@ -12,4 +12,6 @@ link = [
   # decision-brief renders with html-report's reportkit: the two are installed together.
   ".claude/skills/html-report",
   ".codex/skills/html-report",
+  ".claude/skills/issue-ops",
+  ".codex/skills/issue-ops",
 ]

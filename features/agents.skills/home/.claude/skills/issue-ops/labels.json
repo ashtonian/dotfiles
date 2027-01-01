@@ -1,0 +1,98 @@
+{
+  "families": {
+    "priority": {
+      "meaning": "The order issues are taken in",
+      "values": {
+        "P0": {"color": "b60205", "description": "Drop everything: an active incident, lost data or a broken main branch"},
+        "P1": {"color": "d93f0b", "description": "Next: correctness, data integrity, security, a release blocker or a critical path"},
+        "P2": {"color": "fbca04", "description": "Soon: an important improvement or a contained defect"},
+        "P3": {"color": "c5def5", "description": "Later: polish, or work deliberately put off"}
+      }
+    },
+    "impact": {
+      "meaning": "What breaks if the issue is left",
+      "values": {
+        "critical": {"color": "7f1d1d", "description": "A security breach, or accepted data lost on the default path"},
+        "high": {"color": "b60205", "description": "A headline path does not work, or data is lost or stalled by a failure production will meet"},
+        "medium": {"color": "e99695", "description": "Contained: a narrower path, a degraded mode, or a failure that needs an unusual condition"},
+        "low": {"color": "f9d0c4", "description": "Docs, comments, dead code or polish with no runtime effect"}
+      }
+    },
+    "size": {
+      "meaning": "How much the work touches; never a duration",
+      "values": {
+        "XS": {"color": "ddf4ff", "description": "One place: a line, a flag or a sentence"},
+        "S": {"color": "b6e3ff", "description": "One file or one function, with its test"},
+        "M": {"color": "80ccff", "description": "One package or component, with its tests"},
+        "L": {"color": "218bff", "description": "Several packages, or a contract between them"},
+        "XL": {"color": "0550ae", "description": "Cross-cutting or an umbrella: split it and size the parts"}
+      }
+    },
+    "difficulty": {
+      "meaning": "How much judgement the work needs, which decides who can take it",
+      "values": {
+        "low": {"color": "ecd8ff", "description": "Mechanical: the issue names the files and the steps; no design choice is left open"},
+        "medium": {"color": "c297ff", "description": "Judgement inside one package, or a new test rig; the approach is stated, the details are not"},
+        "high": {"color": "8250df", "description": "Crosses packages, changes a contract or a schema, or needs a design decision before code"}
+      }
+    },
+    "status": {
+      "meaning": "What an open issue is waiting on",
+      "values": {
+        "ready": {"color": "2da44e", "description": "Can be taken: nothing it waits on is open"},
+        "in-flight": {"color": "1a7f37", "description": "Claimed and being worked; the claim comment says by whom"},
+        "review": {"color": "bf8700", "description": "Ready for review or merge, or a named acceptance check is pending"},
+        "verify": {"color": "9a6700", "description": "Believed done: run the check the issue names, then close it"},
+        "blocked": {"color": "cf222e", "description": "Waits on another issue or an outside dependency, which it names"},
+        "downstream": {"color": "8c959f", "description": "Done here: waits only on a consuming repository to adopt or accept it"},
+        "needs-owner": {"color": "a40e26", "description": "Waits on an owner decision the issue names"},
+        "needs-design": {"color": "6e7781", "description": "Needs an accepted design before any code"},
+        "parked": {"color": "afb8c1", "description": "Deliberately not now; the issue says what would bring it back"}
+      }
+    },
+    "type": {
+      "meaning": "What kind of issue it is",
+      "values": {
+        "bug": {"color": "d73a4a", "description": "Behaviour that is wrong today"},
+        "feature": {"color": "a2eeef", "description": "Behaviour that does not exist yet"},
+        "design": {"color": "5319e7", "description": "Tracks a design or RFC: links the document and the issues that implement it"},
+        "decision": {"color": "a40e26", "description": "A decision for the owner, with its options"},
+        "tracker": {"color": "0e8a16", "description": "Orders a lane's or a project's issues; holds no work itself"},
+        "docs": {"color": "0075ca", "description": "Documentation only"},
+        "ci": {"color": "6e7781", "description": "Build, test and release machinery"},
+        "deps": {"color": "0366d6", "description": "A dependency or toolchain change"},
+        "test": {"color": "bfd4f2", "description": "Tests only: no change to behaviour"},
+        "restructure": {"color": "d4c5f9", "description": "Moves or reshapes code without changing behaviour"}
+      }
+    }
+  },
+  "lane": {
+    "meaning": "The lane that owns the issue's code",
+    "pattern": "lane:(owner|[0-9]+-[a-z0-9]+(-[a-z0-9]+)*)",
+    "color": "1d76db"
+  },
+  "work_item": {
+    "exactly_one": ["priority", "impact", "size", "difficulty"],
+    "at_most_one": ["status", "type"],
+    "lane": true,
+    "not_sized": ["tracker", "design", "decision"]
+  },
+  "renames": {
+    "P0": "priority:P0",
+    "P1": "priority:P1",
+    "P2": "priority:P2",
+    "P3": "priority:P3",
+    "needs-decision": "status:needs-owner",
+    "needs-owner": "status:needs-owner",
+    "needs review": "status:needs-owner",
+    "blocked": "status:blocked",
+    "deferred": "status:parked",
+    "workflow:in-flight": "status:in-flight",
+    "workflow:review": "status:review",
+    "workflow:downstream": "status:downstream",
+    "tracking": "type:tracker",
+    "bug": "type:bug",
+    "enhancement": "type:feature",
+    "documentation": "type:docs"
+  }
+}
