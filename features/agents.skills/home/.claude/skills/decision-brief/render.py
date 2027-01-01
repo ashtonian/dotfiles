@@ -9,14 +9,25 @@ skill's rule that a reader who has not seen the project in a month can decide
 from the report alone. Exit status 2 lists every gap; fix the content, never
 pad it.
 
-The reader answers in the report: each option is a choice, each decision takes
-a note, and one button sends the answers. serve.py receives them; a copy opened
-from disk has nowhere to send, so it offers the same answers as text instead.
+The reader answers in the report. Every decision is open until it is answered;
+a click on an option answers it and collapses it to its title, a click on a
+title opens or collapses it, and a list beside the text shows where the reader
+is. The recommended option is preselected and is not an answer until the
+reader clicks it or confirms it. serve.py keeps the answers as they are given;
+a copy opened from disk has nowhere to send, so it keeps them in the browser
+and offers them as text.
+
+The page's stylesheet and script are page.css and page.js beside this file.
 """
+import hashlib
 import html
 import json
+import os
 import re
 import sys
+
+# The files beside this one, wherever a link to it was run from.
+HERE = os.path.dirname(os.path.realpath(__file__))
 
 # The least a field can hold and still explain something. Below these a
 # decision is a label, which is the failure this renderer exists to refuse.
@@ -24,6 +35,22 @@ MIN_CHARS = {'intro': 80, 'what_it_is': 150, 'today': 100, 'problem': 100, 'why_
              'option.what': 80, 'option.after': 60, 'recommendation.why': 100}
 BLOCKING = ('high', 'medium', 'low')
 EVIDENCE = ('verified', 'reported', 'inferred')
+# An id is a link target and a key in the answers, so it holds nothing a URL would need escaped.
+ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
+TAG = re.compile(r'[a-z0-9][a-z0-9-]*')
+# Ids the page gives its own parts. A decision with one of them would be found in its place.
+PAGE_IDS = frozenset(('nav', 'navbtn', 'scrim', 'pbar', 'ptext', 'filter', 'q', 'expandall', 'collapseall', 'keysbtn',
+                      'review', 'stale', 'reload', 'empty', 'endnote', 'prev', 'nextc', 'dTitle', 'dSub', 'save', 'nextopen',
+                      'cnext', 'dlg', 'dlgtitle', 'count', 'summary', 'rest', 'send', 'status', 'fallback', 'as-text',
+                      'copy', 'close', 'keysdlg', 'keystitle', 'keysclose', 'brief-data'))
+PAGE_PREFIXES = ('sec-', 'bg-', 'note')
+# A brief with no sections is shown as one, under this heading.
+ONE_SECTION = {'id': 'all', 'title': 'The decisions'}
+# Below these counts the page drops what only a long brief needs: the list beside the text (which a brief with
+# sections always has), then filter and search.
+NAV_FROM = 4
+FILTER_FROM = 8
+INDEX_OPEN_UP_TO = 12
 
 
 def text_of(value):
@@ -34,6 +61,12 @@ def short(where, name, value, floor, out):
     size = len(text_of(value))
     if size < floor:
         out.append(f'{where}: `{name}` has {size} characters; it needs at least {floor} to explain itself')
+
+
+def list_gaps(where, name, value, out):
+    """A field that is shown as a list is a list of text, when it is given at all."""
+    if value is not None and not (isinstance(value, list) and all(isinstance(item, str) for item in value)):
+        out.append(f'{where}: `{name}` is a list of text')
 
 
 def example_gaps(where, example, out):
@@ -62,23 +95,40 @@ def option_gaps(where, option, out):
         example_gaps(here, option['example'], out)
 
 
-def decision_gaps(decision, out):
+def id_gaps(where, name, value, out):
+    found = text_of(value)
+    if not found:
+        out.append(f'{where}: `{name}` is required')
+    elif not ID.fullmatch(found):
+        out.append(f'{where}: `{name}` is letters, digits, ".", "_" and "-", starting with a letter or digit')
+    elif found in PAGE_IDS or found.startswith(PAGE_PREFIXES):
+        out.append(f'{where}: `{name}` {found!r} is a name the page uses for one of its own parts; choose another')
+
+
+def decision_gaps(decision, sections, out):
     if not isinstance(decision, dict):
         out.append('a decision is an object')
         return
     where = f'decision {text_of(decision.get("id")) or "?"}'
-    for name in ('id', 'title'):
-        if not text_of(decision.get(name)):
-            out.append(f'{where}: `{name}` is required')
+    id_gaps(where, 'id', decision.get('id'), out)
+    if not text_of(decision.get('title')):
+        out.append(f'{where}: `title` is required')
+    if sections is not None and text_of(decision.get('section')) not in sections:
+        out.append(f'{where}: `section` names one of the brief\'s sections {sorted(sections)}')
     question = text_of(decision.get('question'))
     if not question.endswith('?'):
         out.append(f'{where}: `question` states the decision as one question ending in "?"')
     for name in ('what_it_is', 'today', 'problem', 'why_yours', 'if_nothing'):
         short(where, name, decision.get(name), MIN_CHARS[name], out)
     example_gaps(where, decision.get('example'), out)
+    for name in ('blocks', 'not_checked'):
+        list_gaps(where, name, decision.get(name), out)
     blocking = decision.get('blocking', 'medium')
     if blocking not in BLOCKING:
         out.append(f'{where}: `blocking` is one of {", ".join(BLOCKING)}')
+    tags = decision.get('tags', [])
+    if not isinstance(tags, list) or not all(isinstance(t, str) and TAG.fullmatch(t) for t in tags):
+        out.append(f'{where}: `tags` is a list of short lower-case words, such as "user-visible"')
     options = decision.get('options')
     if not isinstance(options, list) or len(options) < 2:
         out.append(f'{where}: a decision has at least two options; with one there is nothing to decide')
@@ -95,14 +145,39 @@ def decision_gaps(decision, out):
         if text_of(recommendation.get('option')) not in keys:
             out.append(f'{where}: `recommendation.option` names one of the option keys {keys}')
         short(where, 'recommendation.why', recommendation.get('why'), MIN_CHARS['recommendation.why'], out)
+        for name in ('assumptions', 'would_change_if'):
+            list_gaps(where, f'recommendation.{name}', recommendation.get(name), out)
     after = decision.get('after_answer')
     if not isinstance(after, list) or not [a for a in after if text_of(a)]:
         out.append(f'{where}: `after_answer` lists what happens once it is answered')
-    for item in decision.get('evidence', []):
+    evidence = decision.get('evidence', [])
+    if not isinstance(evidence, list):
+        out.append(f'{where}: `evidence` is a list of entries, each with `claim`, `source` and `status`')
+        evidence = []
+    for item in evidence:
         if not isinstance(item, dict) or not text_of(item.get('claim')) or not text_of(item.get('source')):
             out.append(f'{where}: an `evidence` entry needs `claim` and `source`')
         elif item.get('status') not in EVIDENCE:
             out.append(f'{where}: evidence `status` is one of {", ".join(EVIDENCE)}')
+
+
+def section_gaps(brief, out):
+    """The ids of the brief's sections, or None when it has none."""
+    if 'sections' not in brief:
+        return None
+    sections = brief['sections']
+    if not isinstance(sections, list) or not sections or not all(isinstance(s, dict) for s in sections):
+        out.append('`sections`, when given, lists at least one section, each an object with `id` and `title`')
+        return set()
+    for section in sections:
+        where = f'section {text_of(section.get("id")) or "?"}'
+        id_gaps(where, 'id', section.get('id'), out)
+        if not text_of(section.get('title')):
+            out.append(f'{where}: `title` is required')
+    ids = [text_of(s.get('id')) for s in sections]
+    if len(set(ids)) != len(ids):
+        out.append('section ids repeat')
+    return set(ids)
 
 
 def gaps(brief):
@@ -115,25 +190,48 @@ def gaps(brief):
     if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', text_of(brief.get('date'))):
         out.append('`date` is the day the facts were read, as YYYY-MM-DD')
     short('brief', 'intro', brief.get('intro'), MIN_CHARS['intro'], out)
+    sections = section_gaps(brief, out)
     decisions = brief.get('decisions')
     if not isinstance(decisions, list) or not decisions:
         out.append('`decisions` lists at least one decision')
         return out
     for decision in decisions:
-        decision_gaps(decision, out)
+        decision_gaps(decision, sections, out)
     ids = [text_of(d.get('id')) for d in decisions if isinstance(d, dict)]
     if len(set(ids)) != len(ids):
         out.append('decision ids repeat')
+    used = {text_of(d.get('section')) for d in decisions if isinstance(d, dict)}
+    for unused in sorted((sections or set()) - used):
+        out.append(f'section {unused}: no decision is in it')
     return out
 
 
 def inline(value):
-    """Escape, then allow `code`, **bold** and [text](https://…) links."""
-    escaped = html.escape(text_of(value), quote=True)
-    escaped = re.sub(r'`([^`]+)`', r'<code>\1</code>', escaped)
-    escaped = re.sub(r'\*\*([^*]+)\*\*', r'<strong>\1</strong>', escaped)
-    escaped = re.sub(r'\[([^\]]+)\]\((https?://[^\s)]+)\)', r'<a href="\2">\1</a>', escaped)
-    return escaped
+    """Escape, then allow `code`, **bold**, *emphasis* and [text](https://…) links, which open beside the report."""
+    codes = []
+
+    def held(match):
+        codes.append(match.group(1))
+        return f'\x00{len(codes) - 1}\x00'
+
+    # Code is set aside first and put back last: an asterisk in it is an asterisk, and bold may run across it.
+    text = re.sub(r'`([^`]+)`', held, html.escape(text_of(value).replace('\x00', ''), quote=True))
+    text = re.sub(r'\*\*([^*]+)\*\*', r'<strong>\1</strong>', text)
+    text = re.sub(r'(?<![\w*])\*([^\s*](?:[^*]*[^\s*])?)\*(?![\w*])', r'<em>\1</em>', text)
+    text = re.sub(r'\[([^\]]+)\]\((https?://[^\s)]+)\)',
+                  r'<a href="\2" target="_blank" rel="noopener noreferrer">\1</a>', text)
+    return re.sub(r'\x00(\d+)\x00', lambda match: f'<code>{codes[int(match.group(1))]}</code>', text)
+
+
+def bare(value):
+    """The text without its markup: for the bottom bar, the review and the answers."""
+    text = re.sub(r'\[([^\]]+)\]\([^)]*\)', r'\1', text_of(value)).replace('`', '').replace('**', '')
+    return re.sub(r'(?<![\w*])\*([^\s*](?:[^*]*[^\s*])?)\*(?![\w*])', r'\1', text)
+
+
+def plain(value):
+    """The text without its markup, escaped: for the list beside the text."""
+    return html.escape(bare(value), quote=True)
 
 
 def prose(value):
@@ -170,25 +268,30 @@ def example_html(example):
 def field(label, value):
     if not text_of(value):
         return ''
-    return f'<div class="fact"><dt>{label}</dt><dd>{prose(value)}</dd></div>'
+    return f'<div class="field"><h4>{label}</h4>{prose(value)}</div>'
+
+
+def fact(label, value):
+    if not text_of(value):
+        return ''
+    return f'<dt>{label}</dt><dd>{prose(value)}</dd>'
 
 
 def option_html(option, recommended, index):
-    mark = ' <span class="pick">recommended</span>' if recommended else ''
-    facts = ''.join(field(label, option.get(name)) for label, name in (
+    """One option: five parts under its choice, in the same order in every option so that they line up side by side."""
+    mark = '<span class="tag rec">Recommended</span>' if recommended else ''
+    facts = ''.join(fact(label, option.get(name)) for label, name in (
         ('What the user sees', 'user_visible'), ('Compatibility', 'compatibility'), ('Risk', 'risk'),
         ('What it costs', 'cost'), ('Can it be undone', 'reversible')))
     example = example_html(option['example']) if 'example' in option else ''
     key = html.escape(option['key'], quote=True)
-    return f'''<section class="option{' chosen' if recommended else ''}" data-option="{key}">
-<h4><label class="choose"><input type="radio" name="d{index}" value="{key}"> <span class="key">{inline(option['key'])}</span>
-{inline(option['name'])}</label>{mark}</h4>
-{prose(option['what'])}
-<div class="after"><h5>After</h5>{prose(option['after'])}</div>
-{example}
-<div class="pair"><div><h5>Benefits</h5>{bullets(option['benefits'])}</div>
-<div><h5>Drawbacks</h5>{bullets(option['drawbacks'])}</div></div>
-<dl>{facts}</dl>
+    return f'''<section class="opt" data-option="{key}">
+<label class="pick"><input type="radio" name="d{index}" value="{key}"><span class="key">{inline(option['key'])}</span><span class="name">{inline(option['name'])}</span>{mark}<span class="tag yours">Your answer</span></label>
+<div class="part">{prose(option['what'])}</div>
+<div class="part"><h5>After</h5>{prose(option['after'])}{example}</div>
+<div class="part"><h5>Benefits</h5>{bullets(option['benefits'])}</div>
+<div class="part"><h5>Drawbacks</h5>{bullets(option['drawbacks'])}</div>
+<dl class="part facts">{facts}</dl>
 </section>'''
 
 
@@ -202,221 +305,221 @@ def evidence_html(decision):
     out = f'<h4>What this rests on</h4><ul class="evidence">{items}</ul>' if rows else ''
     if unchecked:
         out += '<h4>Not checked</h4>' + bullets(unchecked)
-    return f'<details><summary>Evidence and limits</summary>{out}</details>'
+    return f'<details class="evidence"><summary>Evidence and limits</summary>{out}</details>'
 
 
-def decision_html(decision, index):
+def decision_html(decision, index, section, first):
     recommendation = decision['recommendation']
     picked = recommendation['option']
+    names = {o['key']: o['name'] for o in decision['options']}
     options = ''.join(option_html(o, o['key'] == picked, index) for o in decision['options'])
+    blocking = decision.get('blocking', 'medium')
+    badge = '<span class="badge high">Blocks work</span>' if blocking == 'high' else ''
     tracker = decision.get('tracker')
-    tracked = f' <span class="tracker">{inline(tracker)}</span>' if text_of(tracker) else ''
+    tracked = f'<p class="source">Tracked in {inline(tracker)}</p>' if text_of(tracker) else ''
+    # The section's background is shown once, above its first decision. Each later decision offers it in place,
+    # filled by the page when it is opened, so that a long brief does not carry it once per decision.
+    section_id = html.escape(section['id'], quote=True)
+    background = ''
+    if text_of(section.get('background')) and not first:
+        background = (f'<details class="bg" data-from="bg-{section_id}"><summary>Background for this section: '
+                      f'{inline(section["title"])}</summary></details>')
     waits = bullets(decision.get('blocks'))
     extras = bullets(recommendation.get('assumptions'))
     changes = bullets(recommendation.get('would_change_if'))
-    return f'''<article id="{html.escape(decision['id'], quote=True)}" data-decision="{index}">
-<header><p class="id">{inline(decision['id'])}{tracked}</p><h2>{inline(decision['title'])}</h2>
-<p class="question">{inline(decision['question'])}</p></header>
-<h3>What this is</h3>{prose(decision['what_it_is'])}
-<h3>How it works today</h3>{prose(decision['today'])}
-{example_html(decision['example'])}
-<h3>The problem</h3>{prose(decision['problem'])}
-<h3>Why it is yours to decide</h3>{prose(decision['why_yours'])}
-{'<h3>What waits on it</h3>' + waits if waits else ''}
-<h3>The options</h3>{options}
-<h3>If nothing is decided</h3>{prose(decision['if_nothing'])}
-<section class="recommendation"><h3>Recommendation: {inline(picked)}</h3>{prose(recommendation['why'])}
+    ident = html.escape(decision['id'], quote=True)
+    tags = html.escape(' '.join(decision.get('tags', [])), quote=True)
+    return f'''<article class="card" id="{ident}" data-section="{section_id}" data-blocking="{blocking}" data-tags="{tags}">
+<h3 class="head" title="Click to collapse or open this decision"><button type="button" class="tw" aria-expanded="true" aria-label="Collapse or open {ident}"></button><span class="id">{inline(decision['id'])}</span><span class="ttl">{inline(decision['title'])}</span>{badge}<span class="chip">To decide</span><span class="sum"></span></h3>
+<div class="body">
+<p class="question">{inline(decision['question'])}</p>{tracked}{background}
+<div class="two"><div class="field"><h4>What this is</h4>{prose(decision['what_it_is'])}</div>
+<div class="field"><h4>How it works today</h4>{prose(decision['today'])}{example_html(decision['example'])}</div></div>
+<div class="two">{field('The problem', decision['problem'])}{field('Why it is yours to decide', decision['why_yours'])}</div>
+{'<div class="field"><h4>What waits on it</h4>' + waits + '</div>' if waits else ''}
+<h4>The options</h4><div class="opts n{len(decision['options'])}">{options}</div>
+{field('If nothing is decided', decision['if_nothing'])}
+<section class="recommendation"><h4>Recommendation: {inline(picked)}, {inline(names[picked])}</h4>{prose(recommendation['why'])}
 {'<h5>It assumes</h5>' + extras if extras else ''}
 {'<h5>It would change if</h5>' + changes if changes else ''}</section>
-<h3>After you answer</h3>{bullets(decision['after_answer'])}
+<div class="field"><h4>After you answer</h4>{bullets(decision['after_answer'])}</div>
 {evidence_html(decision)}
-<div class="yours"><h3>Your answer</h3><p class="chosen-line" data-chosen="{index}">Nothing chosen yet: pick an option above.</p>
+<div class="yours"><h4>Your answer</h4><p class="chosen" aria-live="polite"></p>
 <label for="note{index}">A note for this decision (optional)</label>
-<textarea id="note{index}" data-note="{index}" rows="2" maxlength="2000"></textarea></div>
-</article>'''
+<textarea id="note{index}" data-note="{index}" rows="2" maxlength="2000"></textarea>
+<div class="act"><button type="button" class="confirm primary">Confirm</button><button type="button" class="confirm-next">Confirm and next</button></div></div>
+</div></article>'''
 
 
-STYLE = '''
-:root{--bg:#fff;--fg:#1c1e21;--muted:#5b6370;--line:#d9dde3;--soft:#f5f6f8;--accent:#0b5fa5;--good:#1a7f37;--bad:#b3261e;--warn:#9a6700}
-@media(prefers-color-scheme:dark){:root{--bg:#15171a;--fg:#e6e8eb;--muted:#9aa3ae;--line:#30353c;--soft:#1e2126;--accent:#6cb6ff;--good:#57c26b;--bad:#ff8a80;--warn:#e3b341}}
-*{box-sizing:border-box}body{margin:0;overflow-wrap:break-word;background:var(--bg);color:var(--fg);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
-main{max-width:58rem;margin:0 auto;padding:2rem 1.25rem 5rem}h1{font-size:1.9rem;line-height:1.2;margin:0 0 .4rem}
-h2{font-size:1.5rem;line-height:1.25;margin:.2rem 0 .3rem}h3{font-size:1.05rem;margin:1.7rem 0 .4rem;color:var(--accent)}
-h4{font-size:1.05rem;margin:0 0 .5rem}h5{font-size:.8rem;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin:.9rem 0 .25rem}
-p{margin:.5rem 0}ul{margin:.4rem 0;padding-left:1.25rem}li{margin:.2rem 0}a{color:var(--accent)}
-code{font:.9em ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--soft);padding:.08em .3em;border-radius:4px}
-code{overflow-wrap:anywhere}pre{background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:.8rem 1rem;overflow-x:auto;max-width:100%}pre code{background:none;padding:0;overflow-wrap:normal}
-.meta,.id,.source,.tracker{color:var(--muted);font-size:.9rem}.question{font-size:1.1rem;font-weight:600;margin:.3rem 0 0}
-table{border-collapse:collapse;width:100%;margin:1rem 0;font-size:.95rem}th,td{border-bottom:1px solid var(--line);padding:.5rem .6rem;text-align:left;vertical-align:top}
-th{color:var(--muted);font-weight:600}article{border-top:3px solid var(--line);margin-top:3rem;padding-top:1.5rem}
-.option{border:1px solid var(--line);border-radius:10px;padding:1rem 1.1rem;margin:.8rem 0}.option.chosen{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}
-.key{display:inline-block;min-width:1.7rem;text-align:center;border:1px solid var(--line);border-radius:6px;padding:0 .35rem;margin-right:.3rem;font-weight:700}
-.pick{font-size:.75rem;color:var(--accent);border:1px solid var(--accent);border-radius:999px;padding:.05rem .5rem;margin-left:.4rem;vertical-align:middle}
-.after{border-left:3px solid var(--line);padding-left:.8rem;margin:.6rem 0}.pair{display:grid;grid-template-columns:1fr 1fr;gap:1.2rem}
-@media(max-width:40rem){.pair{grid-template-columns:1fr}table,tbody,tr,td{display:block}thead{display:none}tr{border-bottom:1px solid var(--line);padding:.5rem 0}td{border:0;padding:.1rem 0}td[data-label]::before{content:attr(data-label) ": ";color:var(--muted)}}.pair>div{min-width:0}.fact{display:grid;grid-template-columns:11rem 1fr;gap:.6rem;border-top:1px solid var(--line);padding:.35rem 0}
-@media(max-width:40rem){.fact{grid-template-columns:1fr;gap:0}}dl{margin:.6rem 0 0}dt{color:var(--muted);font-size:.9rem}dd{margin:0}dd p{margin:0}
-.example{margin:.8rem 0;background:var(--soft);border-radius:8px;padding:.7rem 1rem}.example figcaption{font-size:.8rem;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
-.example pre{background:var(--bg)}.recommendation{background:var(--soft);border-left:4px solid var(--accent);border-radius:0 8px 8px 0;padding:.4rem 1.1rem 1rem;margin-top:1.5rem}
-.recommendation h3{margin-top:.8rem}details{margin-top:1.2rem;border:1px solid var(--line);border-radius:8px;padding:.5rem 1rem}summary{cursor:pointer;color:var(--muted)}
-.evidence{list-style:none;padding:0}.status{font-size:.72rem;text-transform:uppercase;letter-spacing:.04em;border-radius:4px;padding:.05rem .35rem;margin-right:.3rem;border:1px solid}
-.status.verified{color:var(--good)}.status.reported{color:var(--warn)}.status.inferred{color:var(--bad)}
-.badge{font-size:.75rem;border:1px solid var(--line);border-radius:999px;padding:.05rem .5rem;white-space:nowrap}.badge.high{color:var(--bad);border-color:var(--bad)}
-.reply{margin-top:3rem;border-top:3px solid var(--line);padding-top:1.5rem}
-.bar{position:sticky;top:0;z-index:2;display:flex;gap:1rem;justify-content:space-between;align-items:center;background:var(--bg);border-bottom:1px solid var(--line);padding:.5rem 1.25rem;font-size:.9rem}
-.how{background:var(--soft);border-radius:8px;padding:.6rem 1rem}.choose{cursor:pointer;display:inline}.choose input{width:1.15rem;height:1.15rem;vertical-align:-.15rem;margin-right:.35rem;accent-color:var(--accent)}
-.option.picked{border-color:var(--good);box-shadow:inset 4px 0 0 var(--good);background:var(--soft)}.yours{margin-top:1.5rem;border-top:1px dashed var(--line);padding-top:.2rem}
-.chosen-line{font-weight:600}label[for]{display:block;color:var(--muted);font-size:.9rem;margin-top:.6rem}
-textarea{width:100%;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:.5rem .6rem}
-button{font:inherit;color:inherit;background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:.5rem .9rem;cursor:pointer}
-button.primary{background:var(--accent);border-color:var(--accent);color:var(--bg);font-weight:600}button:disabled{opacity:.5;cursor:default}
-#summary{list-style:none;padding:0}#summary li{border-bottom:1px solid var(--line);padding:.35rem 0}#summary li.open{color:var(--muted)}
-.outcome{display:block;margin-top:.8rem;font-weight:600;border:1px solid;border-radius:8px;padding:.6rem .9rem}.outcome:empty{display:none}
-.outcome.good{color:var(--good)}.outcome.bad{color:var(--bad)}
-@media print{article{break-before:page}details{display:block}details>*{display:block}a{color:inherit}.bar,button,.how{display:none}}
-'''
+def laid_out(brief):
+    """The brief's sections, each with its decisions, in the order the page shows them."""
+    sections = brief.get('sections') or [ONE_SECTION]
+    out = []
+    for section in sections:
+        mine = [d for d in brief['decisions'] if 'sections' not in brief or d['section'] == section['id']]
+        out.append((section, mine))
+    return out
 
 
-SCRIPT = """
-(function () {
-  var brief = JSON.parse(document.getElementById('brief-data').textContent);
-  var slot = 'decision-brief:' + brief.key;
-  var state = {};
-  try { state = JSON.parse(localStorage.getItem(slot) || '{}'); } catch (e) { state = {}; }
-  var send = document.getElementById('send');
-  var status = document.getElementById('status');
-  var asText = document.getElementById('as-text');
+def section_html(section, decisions, start, whole):
+    ident = html.escape(section['id'], quote=True)
+    intro = f'<p class="secintro">{inline(section["intro"])}</p>' if text_of(section.get('intro')) else ''
+    background = ''
+    if text_of(section.get('background')):
+        background = (f'<details class="bg" id="bg-{ident}" open><summary>Background for this section</summary>'
+                      f'{prose(section["background"])}</details>')
+    cards = ''.join(decision_html(d, start + i, section, i == 0) for i, d in enumerate(decisions))
+    here = 'in this brief' if whole else 'in this section'
+    return f'''<section class="sec" id="sec-{ident}" data-section="{ident}">
+<h2>{inline(section['title'])}</h2>{intro}{background}
+<div class="secbar"><span class="count"></span><button type="button" class="confirmall">Answer every decision {here} with its selected option</button></div>
+{cards}</section>'''
 
-  function save() { try { localStorage.setItem(slot, JSON.stringify(state)); } catch (e) { /* private mode */ } }
-  function entry(i) { return state[brief.decisions[i].id] || {}; }
-  function set(i, values) {
-    var id = brief.decisions[i].id, now = state[id] || {};
-    Object.keys(values).forEach(function (k) { now[k] = values[k]; });
-    state[id] = now; save(); show();
-  }
-  function lines() {
-    return brief.decisions.map(function (d, i) {
-      var e = entry(i);
-      if (!e.option) { return null; }
-      return d.id + ': ' + e.option + (e.note ? '  (' + e.note.replace(/\\s+/g, ' ') + ')' : '');
-    }).filter(Boolean);
-  }
-  function show() {
-    var answered = 0, summary = document.getElementById('summary');
-    summary.innerHTML = '';
-    brief.decisions.forEach(function (d, i) {
-      var e = entry(i), article = document.querySelector('article[data-decision="' + i + '"]');
-      article.querySelectorAll('.option').forEach(function (card) {
-        card.classList.toggle('picked', card.getAttribute('data-option') === e.option);
-      });
-      var line = document.querySelector('[data-chosen="' + i + '"]');
-      var item = document.createElement('li'), link = document.createElement('a');
-      link.href = '#' + d.id; link.textContent = d.id; item.appendChild(link);
-      if (e.option) {
-        answered += 1;
-        var name = d.names[e.option];
-        line.textContent = 'You chose ' + e.option + ': ' + name + (e.option === d.recommended ? ' (the recommendation).' : '.');
-        item.appendChild(document.createTextNode(': ' + e.option + ', ' + name + (e.note ? ' · note: ' + e.note : '')));
-      } else {
-        line.textContent = 'Nothing chosen yet: pick an option above.';
-        item.appendChild(document.createTextNode(': not answered'));
-        item.className = 'open';
-      }
-      summary.appendChild(item);
-    });
-    var total = brief.decisions.length;
-    document.getElementById('progress').textContent = answered + ' of ' + total + ' answered';
-    document.getElementById('count').textContent = answered === total
-      ? 'All ' + total + ' are answered.'
-      : answered + ' of ' + total + ' answered. The rest stay open: you can send now and answer them later.';
-    send.disabled = answered === 0;
-    asText.value = lines().join('\\n');
-  }
 
-  brief.decisions.forEach(function (d, i) {
-    var e = entry(i);
-    document.querySelectorAll('input[name="d' + i + '"]').forEach(function (radio) {
-      radio.checked = radio.value === e.option;
-      radio.addEventListener('change', function () { set(i, { option: radio.value }); });
-    });
-    var note = document.querySelector('[data-note="' + i + '"]');
-    note.value = e.note || '';
-    note.addEventListener('input', function () { set(i, { note: note.value.trim() }); });
-  });
-  document.getElementById('rest').addEventListener('click', function () {
-    brief.decisions.forEach(function (d, i) {
-      if (!entry(i).option) {
-        set(i, { option: d.recommended });
-        document.querySelectorAll('input[name="d' + i + '"]').forEach(function (radio) {
-          radio.checked = radio.value === d.recommended;
-        });
-      }
-    });
-  });
-  document.getElementById('copy').addEventListener('click', function () {
-    asText.focus(); asText.select();
-    try { document.execCommand('copy'); } catch (e) { /* the text stays selected */ }
-  });
-  send.addEventListener('click', function () {
-    var answers = brief.decisions.map(function (d, i) {
-      var e = entry(i);
-      return e.option ? { id: d.id, option: e.option, note: e.note || '' } : null;
-    }).filter(Boolean);
-    function failed(why) {
-      status.className = 'outcome bad';
-      status.textContent = why + ' Your choices are kept in this browser. They are below as text: copy them into the conversation.';
-      document.getElementById('fallback').open = true;
-      send.disabled = false;
-    }
-    if (location.protocol === 'file:') { failed('This copy was opened from a file, so it has nowhere to send.'); return; }
-    send.disabled = true; status.className = 'outcome'; status.textContent = 'Sending…';
-    fetch('answers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ answers: answers }) })
-      .then(function (reply) { return reply.json().then(function (body) { return { ok: reply.ok, body: body }; }); })
-      .then(function (result) {
-        if (!result.ok) { failed('The answers were refused: ' + (result.body.error || 'unknown reason') + '.'); return; }
-        status.className = 'outcome good';
-        status.textContent = 'Sent: ' + result.body.answered + ' answered, ' + result.body.unanswered + ' left open. You can close this page.';
-      })
-      .catch(function () { failed('The report is no longer being served, so nothing was sent.'); });
-  });
-  show();
-})();
-"""
+def nav_html(layout, flat):
+    groups = []
+    for section, decisions in layout:
+        ident = html.escape(section['id'], quote=True)
+        links = ''.join(
+            f'<li><a href="#{html.escape(d["id"], quote=True)}" data-card="{html.escape(d["id"], quote=True)}">'
+            f'<span class="dot"></span><span class="ci">{plain(d["id"])}</span><span class="ct">{plain(d["title"])}</span></a></li>'
+            for d in decisions)
+        head = '' if flat else (f'<a class="sec" href="#sec-{ident}"><span>{plain(section["title"])}</span>'
+                                '<span class="n"></span></a><div class="mini"><i></i></div>')
+        # Only the section the reader is in lists its decisions; the page's script opens that one.
+        folded = '' if flat else ' class="hidden"'
+        groups.append(f'<div class="ns" data-section="{ident}">{head}<ol{folded}>{links}</ol></div>')
+    return f'<nav class="side{" flat" if flat else ""}" id="nav" aria-label="Decisions">{"".join(groups)}</nav>'
+
+
+def index_html(layout, flat, count):
+    rows = []
+    for section, decisions in layout:
+        if not flat:
+            rows.append(f'<li class="group">{inline(section["title"])}</li>')
+        for d in decisions:
+            picked = d['recommendation']['option']
+            name = next(o['name'] for o in d['options'] if o['key'] == picked)
+            blocks = ' · blocks work' if d.get('blocking', 'medium') == 'high' else ''
+            rows.append(f'<li><a href="#{html.escape(d["id"], quote=True)}">{inline(d["id"])}</a> {inline(d["question"])}'
+                        f'<span class="rec">Recommended: <strong>{inline(picked)}</strong>, {inline(name)}{blocks}</span></li>')
+    opened = ' open' if count <= INDEX_OPEN_UP_TO else ''
+    noun = 'decision' if count == 1 else f'{count} decisions'
+    return (f'<details class="index"{opened}><summary>The {noun} at a glance</summary>'
+            f'<ol class="index">{"".join(rows)}</ol></details>')
+
+
+def filter_html(decisions):
+    choices = [('all', 'All decisions'), ('todo', 'Not answered'), ('done', 'Answered'),
+               ('changed', 'Changed from the recommendation'), ('noted', 'With a note')]
+    if any(d.get('blocking', 'medium') == 'high' for d in decisions):
+        choices.append(('high', 'Blocks work'))
+    for tag in sorted({t for d in decisions for t in d.get('tags', [])}):
+        choices.append((f'tag:{tag}', f'Tagged: {tag}'))
+    return ''.join(f'<option value="{value}">{label}</option>' for value, label in choices)
+
+
+def page_part(name):
+    with open(os.path.join(HERE, name), encoding='utf-8') as handle:
+        return handle.read()
+
+
+def build(brief):
+    """Names this rendering: a page that is open asks the server for it to learn that the brief was corrected."""
+    digest = hashlib.sha256()
+    for part in (json.dumps(brief, sort_keys=True), page_part('page.css'), page_part('page.js')):
+        digest.update(part.encode())
+    return digest.hexdigest()[:12]
+
+
+HOW = '''<div class="how"><ul>
+<li><strong>Every decision you have not answered is open.</strong> Click an option to answer it: the decision collapses to one line that shows your answer, and the next one moves up. The recommended option is preselected, and counts only once you click it or confirm it.</li>
+<li><strong>Click a title</strong> to collapse or open a decision. Pressing <kbd>u</kbd> undoes the answer you just gave; <kbd>?</kbd> lists the other keys.</li>
+<li><strong>Your answers are saved as you go.</strong> When you are done, or want to stop, choose <strong>Review and send</strong>. What you leave open stays open.</li>
+</ul></div>'''
+
+KEYS = '''<dialog id="keysdlg" aria-labelledby="keystitle"><h2 id="keystitle">Keyboard</h2><dl class="keys">
+<dt><kbd>j</kbd> <kbd>k</kbd></dt><dd>The next and the previous decision</dd>
+<dt><kbd>1</kbd> to <kbd>9</kbd></dt><dd>Answer the current decision with that option</dd>
+<dt><kbd>c</kbd></dt><dd>Answer with the selected option and go to the next decision to answer</dd>
+<dt><kbd>n</kbd></dt><dd>The next decision you have not answered</dd>
+<dt><kbd>u</kbd></dt><dd>Undo the answer you just gave</dd>
+<dt><kbd>o</kbd></dt><dd>Collapse or open the current decision</dd>
+<dt><kbd>/</kbd></dt><dd>Search</dd>
+<dt><kbd>Esc</kbd></dt><dd>Leave a field, or close the list of decisions</dd></dl>
+<div class="row"><button type="button" id="keysclose">Close</button></div></dialog>'''
+
+REVIEW = '''<dialog id="dlg" aria-labelledby="dlgtitle"><h2 id="dlgtitle">Review and send</h2>
+<p id="count"></p><ul id="summary"></ul>
+<p><button type="button" id="rest">Choose the recommendation for every decision I have not answered</button></p>
+<p>Your answers are saved as you go. Sending tells the agent that you are done; you can keep answering and send again.</p>
+<p><button type="button" id="send" class="primary" disabled>Send my answers</button></p><p id="status" class="outcome" role="status" aria-live="polite"></p>
+<details id="fallback"><summary>The same answers as text</summary>
+<p>To paste into the conversation or a tracker. A copy of the report that is not being served has nowhere else to send them.</p>
+<textarea id="as-text" rows="3" readonly></textarea><p><button type="button" id="copy">Copy</button></p></details>
+<div class="row"><button type="button" id="close">Back to the decisions</button></div></dialog>'''
 
 
 def render(brief):
-    decisions = brief['decisions']
-    rows = ''.join(
-        f'<tr><td><a href="#{html.escape(d["id"], quote=True)}">{inline(d["id"])}</a></td><td>{inline(d["question"])}</td>'
-        f'<td data-label="Recommended"><strong>{inline(d["recommendation"]["option"])}</strong></td>'
-        f'<td data-label="Blocks work"><span class="badge {d.get("blocking", "medium")}">{d.get("blocking", "medium")}</span></td></tr>'
-        for d in decisions)
-    project = f' · {inline(brief["project"])}' if text_of(brief.get('project')) else ''
+    layout = laid_out(brief)
+    decisions = [d for _, mine in layout for d in mine]
     count = len(decisions)
+    flat = 'sections' not in brief
+    style, script = page_part('page.css'), page_part('page.js')
+    sections, start = [], 0
+    for section, mine in layout:
+        sections.append(section_html(section, mine, start, flat))
+        start += len(mine)
+    project = f' · {inline(brief["project"])}' if text_of(brief.get('project')) else ''
+    looks = ' '.join(name for name, on in (('few', count < FILTER_FROM), ('nonav', flat and count < NAV_FROM)) if on)
     # What the page's script needs, and nothing more. "</" is escaped so no
     # string in a brief can close the element early.
-    data = json.dumps({'key': f'{brief["title"]}|{brief["date"]}', 'decisions': [
-        {'id': d['id'], 'recommended': d['recommendation']['option'],
-         'names': {o['key']: o['name'] for o in d['options']}} for d in decisions]}).replace('</', '<\\/')
+    data = json.dumps({
+        'key': f'{brief["title"]}|{brief["date"]}', 'build': build(brief),
+        'sections': [{'id': s['id']} for s, _ in layout],
+        'decisions': [{'id': d['id'], 'section': s['id'], 'title': bare(d['title']),
+                       'recommended': d['recommendation']['option'],
+                       'names': {o['key']: bare(o['name']) for o in d['options']}}
+                      for s, mine in layout for d in mine]}).replace('</', '<\\/')
     return f'''<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{html.escape(brief['title'])}</title><style>{STYLE}</style></head><body>
-<nav class="bar"><span id="progress">0 of {count} answered</span><a href="#answer">Review and send</a></nav><main>
-<h1>{inline(brief['title'])}</h1>
+<meta name="robots" content="noindex,nofollow">
+<title>{html.escape(brief['title'])}</title><style>{style}</style></head><body class="{looks}">
+<header class="top">
+<button type="button" id="navbtn" aria-expanded="false" aria-controls="nav" aria-label="The list of decisions">&#9776;<span class="lbl"> Decisions</span></button>
+<span class="name">{inline(brief['title'])}</span>
+<div class="progress"><div class="bar"><i id="pbar"></i></div><span id="ptext">0 of {count} answered</span></div>
+<select id="filter" aria-label="Which decisions to show">{filter_html(decisions)}</select>
+<input type="search" id="q" placeholder="Search" aria-label="Search the decisions">
+<button type="button" id="expandall">Expand all</button><button type="button" id="collapseall">Collapse all</button>
+<span class="spacer"></span>
+<button type="button" id="keysbtn" aria-label="Keyboard shortcuts">?</button>
+<button type="button" id="review" class="review primary">Review and send</button>
+<div id="stale" role="status"><span>This report was updated after you opened it. Your answers are saved.</span><button type="button" id="reload">Reload</button></div>
+</header>
+<div class="layout">
+{nav_html(layout, flat)}
+<div class="scrim" id="scrim"></div>
+<main>
+<div class="intro"><h1>{inline(brief['title'])}</h1>
 <p class="meta">{count} decision{'s' if count != 1 else ''} · facts read {inline(brief['date'])}{project}</p>
 {prose(brief['intro'])}
-<p class="how">Choose an option in each decision, add a note where you want one, then send them all from the end of the page.
-Your choices are kept in this browser as you go.</p>
-<table><thead><tr><th>Decision</th><th>The question</th><th>Recommended</th><th>Blocks work</th></tr></thead><tbody>{rows}</tbody></table>
-{''.join(decision_html(d, i) for i, d in enumerate(decisions))}
-<section class="reply" id="answer"><h2>Review and send</h2>
-<p id="count"></p><ul id="summary"></ul>
-<p><button type="button" id="rest">Choose the recommendation for every decision I have not answered</button></p>
-<p><button type="button" id="send" class="primary" disabled>Send my answers</button> </p><p id="status" class="outcome" role="status" aria-live="polite"></p>
-<details id="fallback"><summary>The same answers as text</summary>
-<p>For a copy that is not being served: copy this into the conversation.</p>
-<textarea id="as-text" rows="{count + 1}" readonly></textarea><p><button type="button" id="copy">Copy</button></p></details>
-</section>
-</main><script type="application/json" id="brief-data">{data}</script><script>{SCRIPT}</script></body></html>
+{HOW}
+{index_html(layout, flat, count)}</div>
+{''.join(sections)}
+<p id="empty" class="hidden">No decision matches the filter or the search.</p>
+<div class="end"><p id="endnote"></p><button type="button" class="review primary">Review and send</button></div>
+</main></div>
+<footer class="dock" aria-label="The decision you are on">
+<button type="button" id="prev" title="The previous decision (k)">&#9664; Prev</button><button type="button" id="nextc" title="The next decision (j)">Next &#9654;</button>
+<div class="where"><b id="dTitle">&#160;</b><small id="dSub">&#160;</small></div>
+<span id="save" role="status"></span>
+<button type="button" id="nextopen" title="The next decision you have not answered (n)">Next to decide</button>
+<button type="button" id="cnext" class="primary" title="Answer with the selected option and go to the next decision you have not answered (c)">Confirm and next</button>
+</footer>
+{REVIEW}
+{KEYS}
+<script type="application/json" id="brief-data">{data}</script><script>{script}</script></body></html>
 '''
 
 
